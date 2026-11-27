@@ -1,0 +1,117 @@
+# Studio Soft Body
+
+Real-time soft-body breast physics for **Koikatsu CharaStudio** (BepInEx plugin).
+
+Hands, other characters, Studio items and the other breast press, squeeze and dent the
+skin. The tissue keeps its volume, and her own bra and top dent along with it. When
+nothing touches the breasts the simulation sleeps, and the game's own breast physics, or
+those of a bone-physics plugin, are shown unchanged.
+
+> **Status: experimental test build (0.3.7).** Bug reports with screenshots and
+> `BepInEx\LogOutput.log` are very welcome.
+
+## Download and install
+
+Get `StudioSoftBody-<version>.zip` from the **Releases** page, close CharaStudio, and
+unzip it into the game folder, the one that contains `CharaStudio.exe` and `BepInEx`.
+
+Full player instructions are in [docs/INSTALL.md](docs/INSTALL.md): install, requirements,
+supported bodies, usage and troubleshooting. In short:
+
+| Needed | Helpful |
+|---|---|
+| Koikatsu (KK, not KKS) with CharaStudio | ConfigurationManager (F1 settings) |
+| BepInEx 5 (tested 5.4.23) | A modpack such as BetterRepack |
+| KKAPI (tested 1.46.1) | |
+| A supported female body: all BP and SAC uncensors, Profundis, KK LO, Moderchan | |
+
+In Studio, press **F9**, select the character, and click **Enable selected**.
+
+## How it works
+
+- **Two layers.** The game's breast bones still do the large swing. On top of them, each
+  breast is a tetrahedral volume (1,873 nodes for both breasts) solved with **XPBD**:
+  goal springs to the animated pose, edge and volume constraints, friction contacts, and
+  a fixed 480 Hz substep. It runs on two CPU threads, one per breast, inside the game,
+  with about one frame of latency.
+- **Contacts.** Other characters are simple capsules along their bones, measured once
+  from their skin. Studio items are distance grids, and they push only from outside:
+  an item inside the breast never drags it from within. The two breasts collide with
+  each other where something presses them together.
+- **Rendering.** The body mesh is cloned per character, and solved node motion is
+  carried to the skin vertices through fixed barycentric frame bindings. Clothes within
+  3.5 cm of the skin are bound to the nearest skin vertices and follow them. They keep at
+  least their original clearance, so a press dents the bra instead of poking through it.
+- **Bodies.** The volume ("bank") was prepared on the BP Innie body. Other uncensor
+  bodies carry the same breast vertices in the same bind positions, numbered
+  differently. The plugin remaps them by position when a character is enabled
+  (`src/C2BodyRemap.cs`).
+- **Rest mode.** With *Simulate only on contact* on, nothing is captured or simulated
+  until something comes near the breasts.
+
+The development log with measurements and design decisions is in
+[docs/DEVLOG.md](docs/DEVLOG.md).
+
+## Building
+
+Requirements: Windows, .NET Framework 4 (its `csc.exe` is used), and a Koikatsu install
+with BepInEx and KKAPI. Game and mod assemblies are referenced from your install and are
+not part of this repository.
+
+```powershell
+.\build.ps1 -GameRoot "C:\Games\Koikatsu"     # -> build\KoikatsuStudioSoftBody.dll
+.\install.ps1 -GameRoot "C:\Games\Koikatsu"   # CharaStudio closed; backs up the old DLL
+.\package.ps1                                 # -> dist\StudioSoftBody-<version>.zip
+```
+
+You can also set `KK_GAME_ROOT` once instead of passing `-GameRoot`.
+`install.ps1 -Rollback` restores the previous DLL.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `src/` | Plugin source (C# 5, .NET 3.5 profile of the game) |
+| `src/SBPlugin.cs`, `SBPanel.cs` | Plugin entry, settings, F9 panel |
+| `src/C2FastSoftSolver.cs`, `C2FastSoftBackend.cs` | XPBD solver and its background thread |
+| `src/C2SoftMeshContact*.cs` | Mesh leases, capture, publication to the skin |
+| `src/C2PreparedNativeBank.cs`, `C2BodyRemap.cs` | Bank loading and remapping to other bodies |
+| `src/C2GarmentFollow.cs` | Clothes following the skin |
+| `src/C2NativeCollisionSnapshot.cs`, `C2BoneCapsules.cs`, `C2FastSdf.cs` | Contact world |
+| `src/breast-source-reference.txt` | Bind positions of the bank's source vertices (embedded in the DLL) |
+| `assets/` | Prepared breast bank, tested skin tuning and tested settings |
+| `tests/` | Offline harnesses that run the solver on the real bank without Unity |
+| `docs/` | Player instructions and the development log |
+
+The `C2Native*`/`C2Queued*` files belong to the legacy external Python/CUDA worker. It
+is off by default and not shipped; the in-process solver replaces it.
+
+## Tests
+
+The `tests/` harnesses are small console programs. Compile one together with
+`tests/HarnessStubs.cs` and the `src/` files it uses, then run it on
+`assets/isotropic10-native-bank.bin`. For example, the body remap check:
+
+```powershell
+$csc = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+& $csc /nologo /langversion:5 /nowarn:675 /out:tests\RemapHarness.exe `
+  /reference:"C:\Games\Koikatsu\CharaStudio_Data\Managed\UnityEngine.dll" `
+  "/resource:src\breast-source-reference.txt,StudioSoftBody.breast-source-reference.txt" `
+  tests\RemapHarness.cs tests\HarnessStubs.cs src\C2PreparedNativeBank.cs src\C2BodyRemap.cs
+.\tests\RemapHarness.exe assets\isotropic10-native-bank.bin <innie.mesh> <other.mesh>...
+```
+
+## Compatibility notes
+
+- Studio only. It doesn't run in the main game or in Maker.
+- Enabling is per character and is not saved in scenes or cards.
+- Bone-physics plugins can stay installed; the soft body replaces them only while
+  touching.
+- Not supported yet: the Default (censored) body, the Outlined Slit bodies and the EV
+  bodies.
+
+## License
+
+[MIT](LICENSE). Koikatsu, BepInEx, KKAPI and the uncensor bodies belong to their
+respective authors; none of their files are included here. The prepared breast bank
+contains numbers derived from the body mesh it was built on.

@@ -1,0 +1,1738 @@
+using System;
+using System.Threading;
+
+namespace StudioSoftBody
+{
+    // Live solver settings. Plain values, read once per step.
+    internal sealed class C2FastSoftParams
+    {
+        internal float GoalFrequency = 3.2f;     // Hz of the free tip around its animated shape
+        internal float GoalDampingRatio = .85f;  // damping relative to the animated shape
+        internal float Support = 1.4f;           // stiffening toward the chest wall
+        internal float CoreSupport = 1f;         // extra stiffening of interior nodes
+        internal float Elasticity = 1f;          // tissue stiffness multiplier
+        internal float VolumeStiffness = 1f;     // volume preservation multiplier
+        internal float DampingRate = 8f;         // absolute velocity damping per second
+        internal float GravityScale = .67f;
+        internal float MaxDeviation = .09f;      // hard safety clamp from the animated shape
+        internal float Friction = .35f;
+        internal float BulkFreedom = 0f;         // 0..0.95: share of the goal spring that follows the breast's own bulk motion
+        internal float SkinMargin = .0025f;
+        internal int SubstepHz = 480;
+        // Deformation only: no gravity sag, no damping against the world and no inertia from the
+        // body's own motion; the tissue follows the animated shape except where something presses it.
+        internal bool DeformationOnly;
+        // Left and right breast collide with each other (their skins meet instead of overlapping).
+        internal bool Separation = true;
+        internal float SeparationGap = .001f;
+        // 0..1: share of the overlap in the breasts' own animated shapes taken out of their targets
+        // (0.5 and above: all of it, they meet SeparationGap apart). 0 = the animated overlap is kept.
+        internal float SeparationStrength = 1f;
+        internal float[] ElasticityWeights, DampingWeights; // full node layout, optional
+    }
+
+    // Per-frame collision world in Unity world space. Built once, read by all regions.
+    internal sealed class C2FastColliders
+    {
+        internal int SphereCount, CapsuleCount, TriangleCount, VertexCount;
+        internal float[] Spheres = new float[4 * 32];       // cx cy cz r
+        internal float[] Capsules = new float[7 * 64];      // ax ay az bx by bz r
+        internal float[] Vertices = new float[3 * 4096];
+        internal int[] Triangles = new int[3 * 4096];
+        internal float[] Normals = new float[3 * 4096];
+        // Uniform grid over the query box.
+        internal float MinX, MinY, MinZ, Cell = .02f;
+        internal int Nx, Ny, Nz;
+        internal int[] CellStart = new int[1], CellItems = new int[1];
+        int[] cellCount = new int[1];
+
+        internal void Clear() { SphereCount = CapsuleCount = TriangleCount = VertexCount = SdfCount = 0; Nx = Ny = Nz = 0; }
+
+        // Rigid props as signed distance grids: rotation (row-major 3x3) and translation per instance.
+        internal int SdfCount;
+        internal C2FastSdf[] Sdfs = new C2FastSdf[8];
+        internal float[] SdfPose = new float[12 * 8];
+        internal float[] SdfBounds = new float[6 * 8]; // world AABB per instance, covering its sweep this frame
+        internal float[] SdfPose0 = new float[12 * 8]; // pose at the start of the frame (equal to SdfPose when it did not move)
+        internal void AddSdf(C2FastSdf sdf, float[] rotation, float tx, float ty, float tz) { AddSdf(sdf, rotation, tx, ty, tz, null); }
+        // start: the instance's pose last frame (12 values) or null. Substeps sweep it from there.
+        internal void AddSdf(C2FastSdf sdf, float[] rotation, float tx, float ty, float tz, float[] start)
+        {
+            if (SdfCount == Sdfs.Length) { Array.Resize(ref Sdfs, Sdfs.Length * 2); Array.Resize(ref SdfPose, SdfPose.Length * 2); Array.Resize(ref SdfBounds, SdfBounds.Length * 2); Array.Resize(ref SdfPose0, SdfPose0.Length * 2); }
+            int at = SdfCount * 12; Array.Copy(rotation, 0, SdfPose, at, 9); SdfPose[at + 9] = tx; SdfPose[at + 10] = ty; SdfPose[at + 11] = tz;
+            if (start != null && start.Length >= 12) Array.Copy(start, 0, SdfPose0, at, 12); else Array.Copy(SdfPose, at, SdfPose0, at, 12);
+            // World AABB of the local sampling box at both ends of the sweep.
+            float x0 = float.MaxValue, y0 = float.MaxValue, z0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue, z1 = float.MinValue;
+            for (int e = 0; e < 2; ++e)
+            {
+                float[] q = e == 0 ? SdfPose : SdfPose0;
+                for (int c = 0; c < 8; ++c)
+                {
+                    float lx = (c & 1) == 0 ? sdf.MinX : sdf.MaxX, ly = (c & 2) == 0 ? sdf.MinY : sdf.MaxY, lz = (c & 4) == 0 ? sdf.MinZ : sdf.MaxZ;
+                    float wx = q[at] * lx + q[at + 1] * ly + q[at + 2] * lz + q[at + 9];
+                    float wy = q[at + 3] * lx + q[at + 4] * ly + q[at + 5] * lz + q[at + 10];
+                    float wz = q[at + 6] * lx + q[at + 7] * ly + q[at + 8] * lz + q[at + 11];
+                    x0 = Math.Min(x0, wx); y0 = Math.Min(y0, wy); z0 = Math.Min(z0, wz); x1 = Math.Max(x1, wx); y1 = Math.Max(y1, wy); z1 = Math.Max(z1, wz);
+                }
+            }
+            int b = SdfCount * 6; SdfBounds[b] = x0; SdfBounds[b + 1] = y0; SdfBounds[b + 2] = z0; SdfBounds[b + 3] = x1; SdfBounds[b + 4] = y1; SdfBounds[b + 5] = z1;
+            Sdfs[SdfCount++] = sdf;
+        }
+
+        internal void AddSphere(float x, float y, float z, float r)
+        {
+            if (SphereCount * 4 + 4 > Spheres.Length) Array.Resize(ref Spheres, Spheres.Length * 2);
+            int at = SphereCount++ * 4; Spheres[at] = x; Spheres[at + 1] = y; Spheres[at + 2] = z; Spheres[at + 3] = r;
+        }
+        internal void AddCapsule(float ax, float ay, float az, float bx, float by, float bz, float r)
+        {
+            if (CapsuleCount * 7 + 7 > Capsules.Length) Array.Resize(ref Capsules, Capsules.Length * 2);
+            int at = CapsuleCount++ * 7;
+            Capsules[at] = ax; Capsules[at + 1] = ay; Capsules[at + 2] = az;
+            Capsules[at + 3] = bx; Capsules[at + 4] = by; Capsules[at + 5] = bz; Capsules[at + 6] = r;
+        }
+        internal int AddVertex(float x, float y, float z)
+        {
+            if (VertexCount * 3 + 3 > Vertices.Length) Array.Resize(ref Vertices, Vertices.Length * 2);
+            int at = VertexCount * 3; Vertices[at] = x; Vertices[at + 1] = y; Vertices[at + 2] = z; return VertexCount++;
+        }
+        internal void AddTriangle(int a, int b, int c)
+        {
+            int at = VertexCount; if (a >= at || b >= at || c >= at) return;
+            float[] v = Vertices; int ia = a * 3, ib = b * 3, ic = c * 3;
+            float ux = v[ib] - v[ia], uy = v[ib + 1] - v[ia + 1], uz = v[ib + 2] - v[ia + 2];
+            float wx = v[ic] - v[ia], wy = v[ic + 1] - v[ia + 1], wz = v[ic + 2] - v[ia + 2];
+            float nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+            float len = (float)Math.Sqrt(nx * nx + ny * ny + nz * nz);
+            if (!(len > 1e-12f)) return;
+            if (TriangleCount * 3 + 3 > Triangles.Length)
+            { Array.Resize(ref Triangles, Triangles.Length * 2); Array.Resize(ref Normals, Normals.Length * 2); }
+            int t = TriangleCount++ * 3;
+            Triangles[t] = a; Triangles[t + 1] = b; Triangles[t + 2] = c;
+            Normals[t] = nx / len; Normals[t + 1] = ny / len; Normals[t + 2] = nz / len;
+        }
+
+        // Bin triangles into a grid covering [min,max]. Triangles outside are dropped.
+        internal void BuildGrid(float minX, float minY, float minZ, float maxX, float maxY, float maxZ)
+        {
+            Nx = Ny = Nz = 0;
+            if (TriangleCount == 0) return;
+            MinX = minX; MinY = minY; MinZ = minZ;
+            Nx = Math.Max(1, Math.Min(64, (int)Math.Ceiling((maxX - minX) / Cell)));
+            Ny = Math.Max(1, Math.Min(64, (int)Math.Ceiling((maxY - minY) / Cell)));
+            Nz = Math.Max(1, Math.Min(64, (int)Math.Ceiling((maxZ - minZ) / Cell)));
+            int cells = Nx * Ny * Nz;
+            if (cellCount.Length < cells) { cellCount = new int[cells]; CellStart = new int[cells + 1]; }
+            Array.Clear(cellCount, 0, cells);
+            int total = 0;
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                if (pass == 1)
+                {
+                    int run = 0;
+                    for (int c = 0; c < cells; ++c) { CellStart[c] = run; run += cellCount[c]; cellCount[c] = 0; }
+                    CellStart[cells] = run; total = run;
+                    if (CellItems.Length < total) CellItems = new int[Math.Max(total, CellItems.Length * 2)];
+                }
+                for (int t = 0; t < TriangleCount; ++t)
+                {
+                    int i0, j0, k0, i1, j1, k1;
+                    if (!TriangleCells(t, out i0, out j0, out k0, out i1, out j1, out k1)) continue;
+                    for (int k = k0; k <= k1; ++k) for (int j = j0; j <= j1; ++j) for (int i = i0; i <= i1; ++i)
+                    {
+                        int c = (k * Ny + j) * Nx + i;
+                        if (pass == 0) cellCount[c]++;
+                        else CellItems[CellStart[c] + cellCount[c]++] = t;
+                    }
+                }
+            }
+        }
+        bool TriangleCells(int t, out int i0, out int j0, out int k0, out int i1, out int j1, out int k1)
+        {
+            int a = Triangles[t * 3] * 3, b = Triangles[t * 3 + 1] * 3, c = Triangles[t * 3 + 2] * 3;
+            float[] v = Vertices;
+            float x0 = Math.Min(v[a], Math.Min(v[b], v[c])), x1 = Math.Max(v[a], Math.Max(v[b], v[c]));
+            float y0 = Math.Min(v[a + 1], Math.Min(v[b + 1], v[c + 1])), y1 = Math.Max(v[a + 1], Math.Max(v[b + 1], v[c + 1]));
+            float z0 = Math.Min(v[a + 2], Math.Min(v[b + 2], v[c + 2])), z1 = Math.Max(v[a + 2], Math.Max(v[b + 2], v[c + 2]));
+            i0 = (int)Math.Floor((x0 - MinX) / Cell); i1 = (int)Math.Floor((x1 - MinX) / Cell);
+            j0 = (int)Math.Floor((y0 - MinY) / Cell); j1 = (int)Math.Floor((y1 - MinY) / Cell);
+            k0 = (int)Math.Floor((z0 - MinZ) / Cell); k1 = (int)Math.Floor((z1 - MinZ) / Cell);
+            if (i1 < 0 || j1 < 0 || k1 < 0 || i0 >= Nx || j0 >= Ny || k0 >= Nz) return false;
+            // Skip huge triangles (floors, walls spanning the box): they would fill every cell.
+            if ((i1 - i0) * (j1 - j0) * (k1 - k0) > 512) { i0 = Math.Max(0, i0); j0 = Math.Max(0, j0); k0 = Math.Max(0, k0);
+                i1 = Math.Min(Nx - 1, i1); j1 = Math.Min(Ny - 1, j1); k1 = Math.Min(Nz - 1, k1); return true; }
+            i0 = Math.Max(0, i0); j0 = Math.Max(0, j0); k0 = Math.Max(0, k0);
+            i1 = Math.Min(Nx - 1, i1); j1 = Math.Min(Ny - 1, j1); k1 = Math.Min(Nz - 1, k1);
+            return true;
+        }
+    }
+
+    // XPBD soft body for the prepared breast regions. Every node is held to its
+    // animated position by a goal spring that is stiff at the chest wall and soft
+    // at the tip; edges and tetrahedral volumes couple the nodes into one body.
+    // Rest lengths/volumes follow the current animated shape, so body sliders and
+    // animation never fight the simulation. Runs in-process in a few milliseconds.
+    internal sealed class C2FastSoftSolver : IDisposable
+    {
+        sealed class Region
+        {
+            internal int Offset, N;
+            internal int[] Pins, Edges, Tets, Surface, SurfaceIndex;
+            internal bool[] IsPin, IsInterior;
+            internal bool[] Pressed;
+            internal float[] PushAcc;           // prop push (normal correction) accumulated this substep
+            internal float AlphaPrev = 0f;      // blend at the start of the current substep
+            internal float Alpha = 1f;          // substep blend between last frame's and this frame's animated shape            // touched by a collider in the last contact pass of this substep
+            internal float[] Mass, InvMass, SupportRatio, EdgeRest0, TetRest0, EdgeLen, TetVol;
+            internal float Mu, Lambda;
+            internal float[] PinRest; // bank rest pin positions, for frame rotation
+            internal double Qx, Qy, Qz, Qw = 1; // rotation rest->current, warm-started
+            internal float Gx, Gy, Gz;          // effective gravity this frame
+            internal double Bx, By, Bz, Bw = 1; // bulk rotation target->current, warm-started
+            internal readonly float[] Bulk = new float[12];
+            internal float[] SdfPrevStep = new float[12 * 8]; // prop poses at the start of the current substep
+            internal float[] SdfNow = new float[12 * 8];     // prop poses at the current substep // bulk frame this substep: R (row-major), then current centre - R * target centre
+            internal int[] SideMemo;            // unused (kept for layout)
+            internal int[] CandStart, CandItems = new int[256]; // per surface node: nearby mesh triangles this frame
+            internal int[] PrimStart, PrimItems = new int[256]; // per node: nearby spheres (-1-k) and capsules (k) this frame
+            // The other breast: its outer faces (full node layout), their outward normals at frame start,
+            // and per node the nearest few of them with the signed distance at frame start.
+            internal int[] PartnerFaces; internal float[] PartnerNormal;
+            internal float[] SepCorr, SepCorrPrev; // per node (local layout): target moved out of the other breast's animated shape
+            internal float[] SepT;                // scratch: corrected end-of-frame targets
+            internal bool SepAny, SepAnyPrev;
+            internal int[] PCandStart, PCandItems = new int[256]; internal float[] PCandS0;
+            internal bool PartnerActive;
+            internal bool[] NearExternal;       // node within reach of a sphere, capsule, prop or mesh this frame
+            // One-sided contacts: outward direction of the tissue at every node (animated shape).
+            internal int[] OuterFaces;          // boundary faces off the chest wall, oriented outward
+            internal int[] NormalSource;        // interior node -> nearest surface node (itself for surface nodes)
+            internal float[] Outward;           // per node, unit outward direction this frame
+            internal uint[] InsideMask;         // per node: bit k = SDF prop k is inside the tissue here (ignored)
+            internal uint[] TouchMask;          // per node: bit k = SDF prop k touches here from outside
+            internal int[] NbrStart, NbrItems;  // edge neighbours
+            internal float[] SdfTravel = new float[8]; // per prop: surface travel per substep this frame
+            internal C2FastSdf[] MaskOwner = new C2FastSdf[32];
+        }
+
+        readonly Region[] regions;
+        [ThreadStatic] static double[] bulkCovStorage;
+        static double[] bulkCov { get { return bulkCovStorage ?? (bulkCovStorage = new double[9]); } }
+        readonly int nodeCount;
+        readonly float[] x, v, pPrev, tPrev, tCur, tVel;
+        // Capsules sweep from last frame's pose through the substeps, like props (0.3.6 rev 8b): the
+        // near-capsule list changes length and order between frames, so each capsule is matched to
+        // last frame's by radius and nearest end points. capStart: its pose at the start of this frame.
+        float[] capPrev = new float[0], capStart = new float[0]; int capPrevCount;
+        bool initialized;
+        internal int LastSubsteps;
+        internal double LastMilliseconds;
+        internal int LastContacts;
+        int contactCounter;
+
+        // Optional helper thread: region 1 solves in parallel with region 0.
+        readonly Thread helper;
+        readonly AutoResetEvent helperGo = new AutoResetEvent(false), helperDone = new AutoResetEvent(false);
+        volatile bool helperExit;
+        Region helperRegion; float helperDt; int helperSteps; C2FastSoftParams helperParams; C2FastColliders helperColliders;
+        Exception helperError;
+
+        internal C2FastSoftSolver(C2PreparedNativeBank.SolverRegion[] bankRegions, int totalNodes, bool parallel)
+        {
+            nodeCount = totalNodes;
+            x = new float[totalNodes * 3]; v = new float[totalNodes * 3]; pPrev = new float[totalNodes * 3];
+            tPrev = new float[totalNodes * 3]; tCur = new float[totalNodes * 3]; tVel = new float[totalNodes * 3];
+            regions = new Region[bankRegions.Length];
+            for (int r = 0; r < regions.Length; ++r) regions[r] = Build(bankRegions[r]);
+            if (regions.Length == 2)
+                for (int r = 0; r < 2; ++r)
+                {
+                    Region other = regions[1 - r]; int[] f = new int[other.OuterFaces.Length];
+                    for (int i = 0; i < f.Length; ++i) f[i] = other.OuterFaces[i] + other.Offset;
+                    regions[r].PartnerFaces = f; regions[r].PartnerNormal = new float[f.Length];
+                }
+            if (parallel && regions.Length > 1 && Environment.ProcessorCount > 1)
+            {
+                helper = new Thread(HelperLoop); helper.IsBackground = true; helper.Name = "Soft body region solver"; helper.Start();
+            }
+        }
+
+        public void Dispose()
+        {
+            helperExit = true;
+            if (helper != null) { helperGo.Set(); helper.Join(200); }
+        }
+
+        internal float[] Positions { get { return x; } }
+
+        // Largest distance of a node from its animated position, and largest speed relative to it.
+        internal void Settledness(out float maxDistance, out float maxRelativeSpeed)
+        {
+            float d2 = 0, s2 = 0;
+            for (int i = 0; i + 2 < x.Length; i += 3)
+            {
+                float dx = x[i] - tCur[i], dy = x[i + 1] - tCur[i + 1], dz = x[i + 2] - tCur[i + 2];
+                float vx = v[i] - tVel[i], vy = v[i + 1] - tVel[i + 1], vz = v[i + 2] - tVel[i + 2];
+                float a = dx * dx + dy * dy + dz * dz, b = vx * vx + vy * vy + vz * vz;
+                if (a > d2) d2 = a; if (b > s2) s2 = b;
+            }
+            maxDistance = (float)Math.Sqrt(d2); maxRelativeSpeed = (float)Math.Sqrt(s2);
+        }
+        internal bool Initialized { get { return initialized; } }
+        internal void Reset() { initialized = false; }
+
+        static Region Build(C2PreparedNativeBank.SolverRegion source)
+        {
+            Region g = new Region();
+            g.Offset = source.Offset; g.N = source.NodeCount; g.Tets = source.Tets; g.Pins = source.Pins;
+            g.Mu = source.Mu; g.Lambda = source.Lambda;
+            int n = g.N; float[] rest = source.Rest;
+            g.IsPin = new bool[n]; foreach (int p in g.Pins) g.IsPin[p] = true;
+            g.Pressed = new bool[n]; g.PushAcc = new float[n];
+            // Unique edges from tetrahedra.
+            var seen = new System.Collections.Generic.HashSet<long>();
+            var edges = new System.Collections.Generic.List<int>();
+            int[] tets = g.Tets;
+            for (int t = 0; t < tets.Length; t += 4)
+                for (int a = 0; a < 4; ++a) for (int b = a + 1; b < 4; ++b)
+                {
+                    int i = tets[t + a], j = tets[t + b]; if (i > j) { int s = i; i = j; j = s; }
+                    if (seen.Add((long)i * n + j)) { edges.Add(i); edges.Add(j); }
+                }
+            g.Edges = edges.ToArray();
+            g.NbrStart = new int[n + 1];
+            for (int e = 0; e < g.Edges.Length; ++e) ++g.NbrStart[g.Edges[e] + 1];
+            for (int i = 0; i < n; ++i) g.NbrStart[i + 1] += g.NbrStart[i];
+            g.NbrItems = new int[g.Edges.Length]; int[] fill = new int[n];
+            for (int e = 0; e < g.Edges.Length; e += 2)
+            {
+                int i = g.Edges[e], j = g.Edges[e + 1];
+                g.NbrItems[g.NbrStart[i] + fill[i]++] = j; g.NbrItems[g.NbrStart[j] + fill[j]++] = i;
+            }
+            // Boundary faces -> surface nodes.
+            var faces = new System.Collections.Generic.Dictionary<long, int>();
+            var faceOwner = new System.Collections.Generic.Dictionary<long, int>();
+            int[] fo = { 1, 2, 3, 0, 3, 2, 0, 1, 3, 0, 2, 1 };
+            for (int t = 0; t < tets.Length; t += 4)
+                for (int f = 0; f < 4; ++f)
+                {
+                    int p = tets[t + fo[f * 3]], q = tets[t + fo[f * 3 + 1]], s = tets[t + fo[f * 3 + 2]];
+                    int lo = Math.Min(p, Math.Min(q, s)), hi = Math.Max(p, Math.Max(q, s)), mid = p + q + s - lo - hi;
+                    long key = ((long)lo * n + mid) * n + hi; int count; faces.TryGetValue(key, out count); faces[key] = count + 1;
+                    faceOwner[key] = t + f;
+                }
+            var outer = new System.Collections.Generic.List<int>();
+            foreach (var pair in faces)
+            {
+                if (pair.Value != 1) continue;
+                int tf = faceOwner[pair.Key], t0 = tf - tf % 4, f0 = tf % 4;
+                int p = tets[t0 + fo[f0 * 3]], q = tets[t0 + fo[f0 * 3 + 1]], s = tets[t0 + fo[f0 * 3 + 2]], r = tets[t0 + f0];
+                if (g.IsPin[p] && g.IsPin[q] && g.IsPin[s]) continue; // chest wall
+                // Orient away from the tetrahedron's fourth node.
+                float ux = rest[q * 3] - rest[p * 3], uy = rest[q * 3 + 1] - rest[p * 3 + 1], uz = rest[q * 3 + 2] - rest[p * 3 + 2];
+                float vx = rest[s * 3] - rest[p * 3], vy = rest[s * 3 + 1] - rest[p * 3 + 1], vz = rest[s * 3 + 2] - rest[p * 3 + 2];
+                float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+                float ox = rest[p * 3] - rest[r * 3], oy = rest[p * 3 + 1] - rest[r * 3 + 1], oz = rest[p * 3 + 2] - rest[r * 3 + 2];
+                if (nx * ox + ny * oy + nz * oz < 0) { int sw = q; q = s; s = sw; }
+                outer.Add(p); outer.Add(q); outer.Add(s);
+            }
+            g.OuterFaces = outer.ToArray();
+            bool[] surface = new bool[n];
+            foreach (var pair in faces)
+                if (pair.Value == 1)
+                {
+                    long key = pair.Key; int hi = (int)(key % n); key /= n; int mid = (int)(key % n); int lo = (int)(key / n);
+                    surface[lo] = surface[mid] = surface[hi] = true;
+                }
+            var surfaceList = new System.Collections.Generic.List<int>();
+            g.IsInterior = new bool[n];
+            for (int i = 0; i < n; ++i) { if (surface[i]) surfaceList.Add(i); else g.IsInterior[i] = true; }
+            g.Surface = surfaceList.ToArray(); g.SideMemo = new int[g.Surface.Length]; g.CandStart = new int[g.Surface.Length + 1];
+            g.PrimStart = new int[n + 1]; g.PCandStart = new int[n + 1]; g.PCandS0 = new float[n]; g.NearExternal = new bool[n]; g.SepCorr = new float[n * 3]; g.SepCorrPrev = new float[n * 3]; g.SepT = new float[n * 3];
+            g.SurfaceIndex = new int[n]; for (int i = 0; i < n; ++i) g.SurfaceIndex[i] = -1; for (int i = 0; i < g.Surface.Length; ++i) g.SurfaceIndex[g.Surface[i]] = i;
+            // Interior nodes take the outward direction of the nearest outer-surface node.
+            bool[] outerNode = new bool[n]; foreach (int vi in g.OuterFaces) outerNode[vi] = true;
+            g.NormalSource = new int[n]; g.Outward = new float[n * 3]; g.InsideMask = new uint[n]; g.TouchMask = new uint[n];
+            for (int i = 0; i < n; ++i)
+            {
+                if (outerNode[i]) { g.NormalSource[i] = i; continue; }
+                int best = i; float bestD = float.MaxValue;
+                for (int j = 0; j < n; ++j)
+                {
+                    if (!outerNode[j]) continue;
+                    float dx = rest[i * 3] - rest[j * 3], dy = rest[i * 3 + 1] - rest[j * 3 + 1], dz = rest[i * 3 + 2] - rest[j * 3 + 2], dd = dx * dx + dy * dy + dz * dz;
+                    if (dd < bestD) { bestD = dd; best = j; }
+                }
+                g.NormalSource[i] = best;
+            }
+            // Lumped masses and rest measures from the bank rest shape.
+            g.Mass = new float[n]; g.InvMass = new float[n];
+            g.TetRest0 = new float[tets.Length / 4]; g.TetVol = new float[tets.Length / 4];
+            for (int t = 0; t < tets.Length; t += 4)
+            {
+                float vol = Math.Abs(Volume(rest, 0, tets[t], tets[t + 1], tets[t + 2], tets[t + 3]));
+                g.TetRest0[t / 4] = vol;
+                float m = vol * source.Density * .25f;
+                for (int c = 0; c < 4; ++c) g.Mass[tets[t + c]] += m;
+            }
+            for (int i = 0; i < n; ++i)
+            {
+                if (!(g.Mass[i] > 0)) g.Mass[i] = 1e-4f;
+                g.InvMass[i] = g.IsPin[i] ? 0f : 1f / g.Mass[i];
+            }
+            g.EdgeRest0 = new float[g.Edges.Length / 2]; g.EdgeLen = new float[g.Edges.Length / 2];
+            for (int e = 0; e < g.Edges.Length; e += 2)
+                g.EdgeRest0[e / 2] = Dist(rest, g.Edges[e], g.Edges[e + 1]);
+            // Graph distance from the pins: 0 at the chest wall, 1 at the farthest tip.
+            float[] d = new float[n]; bool[] done = new bool[n];
+            for (int i = 0; i < n; ++i) d[i] = float.MaxValue;
+            foreach (int p in g.Pins) d[p] = 0;
+            var adjacency = new System.Collections.Generic.List<int>[n];
+            for (int i = 0; i < n; ++i) adjacency[i] = new System.Collections.Generic.List<int>(12);
+            for (int e = 0; e < g.Edges.Length; e += 2) { adjacency[g.Edges[e]].Add(e / 2); adjacency[g.Edges[e + 1]].Add(e / 2); }
+            for (int iter = 0; iter < n; ++iter)
+            {
+                int best = -1; float bestD = float.MaxValue;
+                for (int i = 0; i < n; ++i) if (!done[i] && d[i] < bestD) { bestD = d[i]; best = i; }
+                if (best < 0) break; done[best] = true;
+                foreach (int e in adjacency[best])
+                {
+                    int o = g.Edges[e * 2] == best ? g.Edges[e * 2 + 1] : g.Edges[e * 2];
+                    float nd = bestD + g.EdgeRest0[e]; if (nd < d[o]) d[o] = nd;
+                }
+            }
+            float dmax = 0; for (int i = 0; i < n; ++i) if (d[i] < float.MaxValue) dmax = Math.Max(dmax, d[i]);
+            g.SupportRatio = new float[n];
+            for (int i = 0; i < n; ++i) g.SupportRatio[i] = d[i] == float.MaxValue || dmax <= 0 ? 1f : Math.Min(1f, d[i] / dmax);
+            g.PinRest = new float[g.Pins.Length * 3];
+            for (int i = 0; i < g.Pins.Length; ++i) Array.Copy(rest, g.Pins[i] * 3, g.PinRest, i * 3, 3);
+            return g;
+        }
+
+        // targets: animated node positions (full node layout). dt in seconds.
+        internal const int MaxSubsteps = 24;
+        float[] xFrame; float separationGap = .001f;
+        int[] pCellCount = new int[1], pCellStart = new int[2], pCellItems = new int[256];
+        float[] pCandDist = new float[256];
+        const float PartnerReach = .02f, PartnerCell = .02f; const int PartnerKeep = 6;
+
+        // Once per frame and region (before the regions solve): the other breast's outer faces at
+        // frame start, binned in a grid, and for each of this region's skin nodes near them the
+        // nearest few with the signed distance (negative = inside the other breast).
+        void PreparePartner(Region g)
+        {
+            int[] f = g.PartnerFaces; if (f == null || f.Length == 0) return;
+            float[] v = xFrame; int nf = f.Length / 3;
+            float bx0 = float.MaxValue, by0 = float.MaxValue, bz0 = float.MaxValue, bx1 = float.MinValue, by1 = float.MinValue, bz1 = float.MinValue;
+            for (int i = 0; i < f.Length; ++i)
+            {
+                int a = f[i] * 3;
+                if (v[a] < bx0) bx0 = v[a]; if (v[a] > bx1) bx1 = v[a]; if (v[a + 1] < by0) by0 = v[a + 1]; if (v[a + 1] > by1) by1 = v[a + 1];
+                if (v[a + 2] < bz0) bz0 = v[a + 2]; if (v[a + 2] > bz1) bz1 = v[a + 2];
+            }
+            float r = PartnerReach;
+            bx0 -= r; by0 -= r; bz0 -= r; bx1 += r; by1 += r; bz1 += r;
+            // Zone where the breasts can meet: this region's skin nodes inside the partner box.
+            int o = g.Offset; bool near = false;
+            float zx0 = float.MaxValue, zy0 = float.MaxValue, zz0 = float.MaxValue, zx1 = float.MinValue, zy1 = float.MinValue, zz1 = float.MinValue;
+            foreach (int si in g.Surface)
+            {
+                if (g.IsPin[si]) continue;
+                int a = (o + si) * 3;
+                if (v[a] < bx0 || v[a] > bx1 || v[a + 1] < by0 || v[a + 1] > by1 || v[a + 2] < bz0 || v[a + 2] > bz1) continue;
+                near = true;
+                if (v[a] < zx0) zx0 = v[a]; if (v[a] > zx1) zx1 = v[a]; if (v[a + 1] < zy0) zy0 = v[a + 1]; if (v[a + 1] > zy1) zy1 = v[a + 1];
+                if (v[a + 2] < zz0) zz0 = v[a + 2]; if (v[a + 2] > zz1) zz1 = v[a + 2];
+            }
+            if (!near) return;
+            bx0 = zx0 - r; by0 = zy0 - r; bz0 = zz0 - r; bx1 = zx1 + r; by1 = zy1 + r; bz1 = zz1 + r;
+            float[] nrm = g.PartnerNormal;
+            for (int t = 0; t < nf; ++t)
+            {
+                int a = f[t * 3] * 3, b = f[t * 3 + 1] * 3, c = f[t * 3 + 2] * 3;
+                if (Math.Max(v[a], Math.Max(v[b], v[c])) < bx0 || Math.Min(v[a], Math.Min(v[b], v[c])) > bx1 ||
+                    Math.Max(v[a + 1], Math.Max(v[b + 1], v[c + 1])) < by0 || Math.Min(v[a + 1], Math.Min(v[b + 1], v[c + 1])) > by1 ||
+                    Math.Max(v[a + 2], Math.Max(v[b + 2], v[c + 2])) < bz0 || Math.Min(v[a + 2], Math.Min(v[b + 2], v[c + 2])) > bz1)
+                { nrm[t * 3] = float.NaN; continue; }
+                float ux = v[b] - v[a], uy = v[b + 1] - v[a + 1], uz = v[b + 2] - v[a + 2], wx = v[c] - v[a], wy = v[c + 1] - v[a + 1], wz = v[c + 2] - v[a + 2];
+                float nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx, l = (float)Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                if (l > 1e-12f) { nx /= l; ny /= l; nz /= l; } else nx = ny = nz = 0;
+                nrm[t * 3] = nx; nrm[t * 3 + 1] = ny; nrm[t * 3 + 2] = nz;
+            }
+            int Nx = Math.Max(1, Math.Min(48, (int)Math.Ceiling((bx1 - bx0) / PartnerCell))), Ny = Math.Max(1, Math.Min(48, (int)Math.Ceiling((by1 - by0) / PartnerCell))), Nz = Math.Max(1, Math.Min(48, (int)Math.Ceiling((bz1 - bz0) / PartnerCell)));
+            float cx = (bx1 - bx0) / Nx, cy = (by1 - by0) / Ny, cz = (bz1 - bz0) / Nz;
+            int cells = Nx * Ny * Nz;
+            if (pCellCount.Length < cells) { pCellCount = new int[cells]; pCellStart = new int[cells + 1]; }
+            Array.Clear(pCellCount, 0, cells);
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                if (pass == 1)
+                {
+                    int run = 0; for (int q = 0; q < cells; ++q) { pCellStart[q] = run; run += pCellCount[q]; pCellCount[q] = 0; }
+                    pCellStart[cells] = run; if (pCellItems.Length < run) pCellItems = new int[Math.Max(run, pCellItems.Length * 2)];
+                }
+                for (int t = 0; t < nf; ++t)
+                {
+                    if (float.IsNaN(nrm[t * 3])) continue;
+                    int a = f[t * 3] * 3, b = f[t * 3 + 1] * 3, c = f[t * 3 + 2] * 3;
+                    int i0 = Clamp((int)((Math.Min(v[a], Math.Min(v[b], v[c])) - bx0) / cx), Nx), i1 = Clamp((int)((Math.Max(v[a], Math.Max(v[b], v[c])) - bx0) / cx), Nx);
+                    int j0 = Clamp((int)((Math.Min(v[a + 1], Math.Min(v[b + 1], v[c + 1])) - by0) / cy), Ny), j1 = Clamp((int)((Math.Max(v[a + 1], Math.Max(v[b + 1], v[c + 1])) - by0) / cy), Ny);
+                    int k0 = Clamp((int)((Math.Min(v[a + 2], Math.Min(v[b + 2], v[c + 2])) - bz0) / cz), Nz), k1 = Clamp((int)((Math.Max(v[a + 2], Math.Max(v[b + 2], v[c + 2])) - bz0) / cz), Nz);
+                    for (int k = k0; k <= k1; ++k) for (int j = j0; j <= j1; ++j) for (int i = i0; i <= i1; ++i)
+                    {
+                        int q = (k * Ny + j) * Nx + i;
+                        if (pass == 0) pCellCount[q]++; else pCellItems[pCellStart[q] + pCellCount[q]++] = t;
+                    }
+                }
+            }
+            int count = 0; int[] items = g.PCandItems; bool any = false;
+            for (int i = 0; i < g.N; ++i)
+            {
+                g.PCandStart[i] = count; g.PCandS0[i] = float.MaxValue;
+                if (g.IsPin[i] || g.IsInterior[i]) continue;
+                int a = (o + i) * 3; float px = v[a], py = v[a + 1], pz = v[a + 2];
+                if (px < bx0 || px > bx1 || py < by0 || py > by1 || pz < bz0 || pz > bz1) continue;
+                int ci = Clamp((int)((px - bx0) / cx), Nx), cj = Clamp((int)((py - by0) / cy), Ny), ck = Clamp((int)((pz - bz0) / cz), Nz);
+                int start = count; float bestD = float.MaxValue; int bestT = -1; float bqx = 0, bqy = 0, bqz = 0;
+                for (int k = Math.Max(0, ck - 1); k <= Math.Min(Nz - 1, ck + 1); ++k)
+                    for (int j = Math.Max(0, cj - 1); j <= Math.Min(Ny - 1, cj + 1); ++j)
+                        for (int ii = Math.Max(0, ci - 1); ii <= Math.Min(Nx - 1, ci + 1); ++ii)
+                        {
+                            int q = (k * Ny + j) * Nx + ii;
+                            for (int it = pCellStart[q], e = pCellStart[q + 1]; it < e; ++it)
+                            {
+                                int t = pCellItems[it]; bool dup = false;
+                                for (int z = start; z < count; ++z) if (items[z] == t) { dup = true; break; }
+                                if (dup) continue;
+                                float qx, qy, qz; ClosestOnFace(v, f, t, px, py, pz, out qx, out qy, out qz);
+                                float dx = px - qx, dy = py - qy, dz = pz - qz, d = (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                                if (d > PartnerReach) continue;
+                                if (count >= items.Length) { Array.Resize(ref g.PCandItems, items.Length * 2); items = g.PCandItems; }
+                                if (pCandDist.Length < items.Length) Array.Resize(ref pCandDist, items.Length);
+                                items[count] = t; pCandDist[count] = d; ++count;
+                                if (d < bestD) { bestD = d; bestT = t; bqx = qx; bqy = qy; bqz = qz; }
+                            }
+                        }
+                if (count - start > PartnerKeep)
+                {
+                    for (int z = 0; z < PartnerKeep; ++z)
+                    {
+                        int m = start + z;
+                        for (int w = m + 1; w < count; ++w) if (pCandDist[w] < pCandDist[m]) m = w;
+                        int ti = items[start + z]; items[start + z] = items[m]; items[m] = ti;
+                        float td = pCandDist[start + z]; pCandDist[start + z] = pCandDist[m]; pCandDist[m] = td;
+                    }
+                    count = start + PartnerKeep;
+                }
+                if (bestT >= 0)
+                {
+                    g.PCandS0[i] = (px - bqx) * nrm[bestT * 3] + (py - bqy) * nrm[bestT * 3 + 1] + (pz - bqz) * nrm[bestT * 3 + 2];
+                    any = true;
+                }
+            }
+            g.PCandStart[g.N] = count;
+            g.PartnerActive = any;
+        }
+
+        static int Clamp(int i, int n) { return i < 0 ? 0 : i >= n ? n - 1 : i; }
+
+        // Overlap in the animated shapes (0.3.6 rev 9). Very large breasts overlap at the cleavage in
+        // their own animation; the contact separation above only acts near something pressing (pushing
+        // two overlapping goals apart every step just jitters). Instead, once per frame, every node of
+        // this breast that lies inside the other breast's animated shape gets its target moved out
+        // along the other surface's normal by half the overlap (the other breast does the same), so the
+        // two meet gap apart and flatten against each other there. Nodes merely close are left alone.
+        // Only the targets move: rest lengths and volumes stay those of the animated shape, so the
+        // tissue bulges around the flattened part as the solver keeps its volume.
+        internal static float NativeSeparationReach = .03f; // deepest animated overlap handled
+        bool NativeSeparation(Region g, float[] v, float gap, float share)
+        {
+            int[] f = g.PartnerFaces; if (f == null || f.Length == 0) return false;
+            int nf = f.Length / 3, o = g.Offset; float r = NativeSeparationReach;
+            float bx0 = float.MaxValue, by0 = float.MaxValue, bz0 = float.MaxValue, bx1 = float.MinValue, by1 = float.MinValue, bz1 = float.MinValue;
+            for (int i = 0; i < f.Length; ++i)
+            {
+                int a = f[i] * 3;
+                if (v[a] < bx0) bx0 = v[a]; if (v[a] > bx1) bx1 = v[a]; if (v[a + 1] < by0) by0 = v[a + 1]; if (v[a + 1] > by1) by1 = v[a + 1];
+                if (v[a + 2] < bz0) bz0 = v[a + 2]; if (v[a + 2] > bz1) bz1 = v[a + 2];
+            }
+            // This breast's nodes inside the other's box (shrunk to where they overlap).
+            float zx0 = float.MaxValue, zy0 = float.MaxValue, zz0 = float.MaxValue, zx1 = float.MinValue, zy1 = float.MinValue, zz1 = float.MinValue; bool near = false;
+            for (int i = 0; i < g.N; ++i)
+            {
+                if (g.IsPin[i]) continue;
+                int a = (o + i) * 3;
+                if (v[a] < bx0 || v[a] > bx1 || v[a + 1] < by0 || v[a + 1] > by1 || v[a + 2] < bz0 || v[a + 2] > bz1) continue;
+                near = true;
+                if (v[a] < zx0) zx0 = v[a]; if (v[a] > zx1) zx1 = v[a]; if (v[a + 1] < zy0) zy0 = v[a + 1]; if (v[a + 1] > zy1) zy1 = v[a + 1];
+                if (v[a + 2] < zz0) zz0 = v[a + 2]; if (v[a + 2] > zz1) zz1 = v[a + 2];
+            }
+            if (!near) return false;
+            bx0 = zx0 - r; by0 = zy0 - r; bz0 = zz0 - r; bx1 = zx1 + r; by1 = zy1 + r; bz1 = zz1 + r;
+            if (sepNormal.Length < nf * 3) sepNormal = new float[nf * 3];
+            float[] nrm = sepNormal;
+            for (int t = 0; t < nf; ++t)
+            {
+                int a = f[t * 3] * 3, b = f[t * 3 + 1] * 3, c = f[t * 3 + 2] * 3;
+                if (Math.Max(v[a], Math.Max(v[b], v[c])) < bx0 || Math.Min(v[a], Math.Min(v[b], v[c])) > bx1 ||
+                    Math.Max(v[a + 1], Math.Max(v[b + 1], v[c + 1])) < by0 || Math.Min(v[a + 1], Math.Min(v[b + 1], v[c + 1])) > by1 ||
+                    Math.Max(v[a + 2], Math.Max(v[b + 2], v[c + 2])) < bz0 || Math.Min(v[a + 2], Math.Min(v[b + 2], v[c + 2])) > bz1)
+                { nrm[t * 3] = float.NaN; continue; }
+                float ux = v[b] - v[a], uy = v[b + 1] - v[a + 1], uz = v[b + 2] - v[a + 2], wx = v[c] - v[a], wy = v[c + 1] - v[a + 1], wz = v[c + 2] - v[a + 2];
+                float nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx, l = (float)Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                if (l > 1e-12f) { nx /= l; ny /= l; nz /= l; } else nx = ny = nz = 0;
+                nrm[t * 3] = nx; nrm[t * 3 + 1] = ny; nrm[t * 3 + 2] = nz;
+            }
+            float cell = .02f;
+            int Nx = Math.Max(1, Math.Min(48, (int)Math.Ceiling((bx1 - bx0) / cell))), Ny = Math.Max(1, Math.Min(48, (int)Math.Ceiling((by1 - by0) / cell))), Nz = Math.Max(1, Math.Min(48, (int)Math.Ceiling((bz1 - bz0) / cell)));
+            float cx = (bx1 - bx0) / Nx, cy = (by1 - by0) / Ny, cz = (bz1 - bz0) / Nz;
+            int cells = Nx * Ny * Nz;
+            if (pCellCount.Length < cells) { pCellCount = new int[cells]; pCellStart = new int[cells + 1]; }
+            Array.Clear(pCellCount, 0, cells);
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                if (pass == 1)
+                {
+                    int run = 0; for (int q = 0; q < cells; ++q) { pCellStart[q] = run; run += pCellCount[q]; pCellCount[q] = 0; }
+                    pCellStart[cells] = run; if (pCellItems.Length < run) pCellItems = new int[Math.Max(run, pCellItems.Length * 2)];
+                }
+                for (int t = 0; t < nf; ++t)
+                {
+                    if (float.IsNaN(nrm[t * 3])) continue;
+                    int a = f[t * 3] * 3, b = f[t * 3 + 1] * 3, c = f[t * 3 + 2] * 3;
+                    int i0 = Clamp((int)((Math.Min(v[a], Math.Min(v[b], v[c])) - bx0) / cx), Nx), i1 = Clamp((int)((Math.Max(v[a], Math.Max(v[b], v[c])) - bx0) / cx), Nx);
+                    int j0 = Clamp((int)((Math.Min(v[a + 1], Math.Min(v[b + 1], v[c + 1])) - by0) / cy), Ny), j1 = Clamp((int)((Math.Max(v[a + 1], Math.Max(v[b + 1], v[c + 1])) - by0) / cy), Ny);
+                    int k0 = Clamp((int)((Math.Min(v[a + 2], Math.Min(v[b + 2], v[c + 2])) - bz0) / cz), Nz), k1 = Clamp((int)((Math.Max(v[a + 2], Math.Max(v[b + 2], v[c + 2])) - bz0) / cz), Nz);
+                    for (int k = k0; k <= k1; ++k) for (int j = j0; j <= j1; ++j) for (int i = i0; i <= i1; ++i)
+                    {
+                        int q = (k * Ny + j) * Nx + i;
+                        if (pass == 0) pCellCount[q]++; else pCellItems[pCellStart[q] + pCellCount[q]++] = t;
+                    }
+                }
+            }
+            float[] corr = g.SepCorr; bool any = false;
+            for (int i = 0; i < g.N; ++i)
+            {
+                if (g.IsPin[i]) continue;
+                int a = (o + i) * 3; float px = v[a], py = v[a + 1], pz = v[a + 2];
+                if (px < bx0 || px > bx1 || py < by0 || py > by1 || pz < bz0 || pz > bz1) continue;
+                int ci = Clamp((int)((px - bx0) / cx), Nx), cj = Clamp((int)((py - by0) / cy), Ny), ck = Clamp((int)((pz - bz0) / cz), Nz);
+                float best = r * r; int bt = -1; float qx = 0, qy = 0, qz = 0;
+                for (int k = Math.Max(0, ck - 1); k <= Math.Min(Nz - 1, ck + 1); ++k)
+                    for (int j = Math.Max(0, cj - 1); j <= Math.Min(Ny - 1, cj + 1); ++j)
+                        for (int ii = Math.Max(0, ci - 1); ii <= Math.Min(Nx - 1, ci + 1); ++ii)
+                        {
+                            int q = (k * Ny + j) * Nx + ii;
+                            for (int it = pCellStart[q], e = pCellStart[q + 1]; it < e; ++it)
+                            {
+                                int t = pCellItems[it]; float hx, hy, hz; ClosestOnFace(v, f, t, px, py, pz, out hx, out hy, out hz);
+                                float dx = px - hx, dy = py - hy, dz = pz - hz, d2 = dx * dx + dy * dy + dz * dz;
+                                if (d2 < best) { best = d2; bt = t; qx = hx; qy = hy; qz = hz; }
+                            }
+                        }
+                if (bt < 0) continue;
+                float nx = nrm[bt * 3], ny = nrm[bt * 3 + 1], nz = nrm[bt * 3 + 2];
+                float sd = (px - qx) * nx + (py - qy) * ny + (pz - qz) * nz;
+                if (sd >= 0) continue; // outside the other breast: left alone
+                float m = (gap - sd) * .5f * share;
+                corr[i * 3] += nx * m; corr[i * 3 + 1] += ny * m; corr[i * 3 + 2] += nz * m; g.SepAny = true; any = true;
+            }
+            return any;
+        }
+        float[] sepNormal = new float[0], sepV, sepRef;
+        float sepGapUsed = -1, sepShareUsed = -1;
+        internal static float NativeSeparationRedo = .0005f; // recompute once the animated shapes moved this far
+        internal static int NativeSeparationPasses = 2;
+
+        void PrepareNativeSeparation(C2FastSoftParams p, bool separate, bool fresh)
+        {
+            foreach (Region g in regions)
+            {
+                float[] t = g.SepCorrPrev; g.SepCorrPrev = g.SepCorr; g.SepCorr = t; g.SepAnyPrev = g.SepAny;
+                if (fresh) { Array.Clear(g.SepCorrPrev, 0, g.SepCorrPrev.Length); g.SepAnyPrev = false; }
+            }
+            float gap = Math.Max(0f, p.SeparationGap), share = Math.Min(1f, Math.Max(0f, p.SeparationStrength) / .5f);
+            if (!separate || share <= 0) { foreach (Region g in regions) { Array.Clear(g.SepCorr, 0, g.SepCorr.Length); g.SepAny = false; } sepGapUsed = -1; return; }
+            // Same animated shapes as last time (within NativeSeparationRedo): keep last frame's correction.
+            bool same = !fresh && sepRef != null && sepRef.Length == tCur.Length && gap == sepGapUsed && share == sepShareUsed;
+            if (same)
+            {
+                float lim = NativeSeparationRedo * NativeSeparationRedo;
+                for (int i = 0; i + 2 < tCur.Length && same; i += 3)
+                {
+                    float dx = tCur[i] - sepRef[i], dy = tCur[i + 1] - sepRef[i + 1], dz = tCur[i + 2] - sepRef[i + 2];
+                    if (dx * dx + dy * dy + dz * dz > lim) same = false;
+                }
+            }
+            if (same) { foreach (Region g in regions) { Array.Copy(g.SepCorrPrev, g.SepCorr, g.SepCorr.Length); g.SepAny = g.SepAnyPrev; } return; }
+            if (sepRef == null || sepRef.Length != tCur.Length) { sepRef = new float[tCur.Length]; sepV = new float[tCur.Length]; }
+            Array.Copy(tCur, sepRef, tCur.Length); sepGapUsed = gap; sepShareUsed = share;
+            foreach (Region g in regions) { Array.Clear(g.SepCorr, 0, g.SepCorr.Length); g.SepAny = false; }
+            // Passes: the second one measures against the other breast's corrected shape.
+            for (int pass = 0; pass < NativeSeparationPasses; ++pass)
+            {
+                Array.Copy(tCur, sepV, tCur.Length);
+                foreach (Region g in regions)
+                    for (int i = 0; i < g.N; ++i) { int a = (g.Offset + i) * 3, l = i * 3; sepV[a] += g.SepCorr[l]; sepV[a + 1] += g.SepCorr[l + 1]; sepV[a + 2] += g.SepCorr[l + 2]; }
+                bool more = false;
+                foreach (Region g in regions) more |= NativeSeparation(g, sepV, gap, share);
+                if (!more) break;
+            }
+        }
+
+        // Test probe: largest target correction per region (mm).
+        internal string NativeSeparationState()
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (Region g in regions)
+            {
+                float m = 0; int count = 0; float[] c = g.SepCorr;
+                float moved = 0;
+                for (int i = 0; i < g.N; ++i)
+                {
+                    float l = (float)Math.Sqrt(c[i * 3] * c[i * 3] + c[i * 3 + 1] * c[i * 3 + 1] + c[i * 3 + 2] * c[i * 3 + 2]); if (l > 0) { ++count; if (l > m) m = l; }
+                    if (l > 0) { int a = (g.Offset + i) * 3; float dx = x[a] - tCur[a], dy = x[a + 1] - tCur[a + 1], dz = x[a + 2] - tCur[a + 2]; moved = Math.Max(moved, (float)Math.Sqrt(dx * dx + dy * dy + dz * dz)); }
+                }
+                sb.Append(count + " targets moved, most " + (m * 1000).ToString("F1") + " mm (tissue moved " + (moved * 1000).ToString("F1") + " mm); ");
+            }
+            return sb.ToString();
+        }
+        internal static float SeparationStep = .0003f; // largest separation move per contact pass (eases in)
+        internal static float SeparationReach = .08f;  // breasts are kept apart within this distance of anything touching them
+
+        // Breasts are kept apart only where something else touches them (a squeeze, a shaft between):
+        // elsewhere their animated shapes may overlap a little at the cleavage, and pushing that apart
+        // would change the look at rest and keep the soft body from resting.
+        void MarkNearExternal(Region g, C2FastColliders c)
+        {
+            int o = g.Offset; float reach = SeparationReach;
+            for (int i = 0; i < g.N; ++i)
+            {
+                bool near = false;
+                {
+                    int a = (o + i) * 3; float px = x[a], py = x[a + 1], pz = x[a + 2];
+                    for (int k = 0; k < c.SphereCount && !near; ++k)
+                    {
+                        int b = k * 4; float r = c.Spheres[b + 3] + reach, dx = px - c.Spheres[b], dy = py - c.Spheres[b + 1], dz = pz - c.Spheres[b + 2];
+                        near = dx * dx + dy * dy + dz * dz < r * r;
+                    }
+                    float[] q = c.Capsules;
+                    for (int k = 0; k < c.CapsuleCount && !near; ++k)
+                    {
+                        int b = k * 7; float r = q[b + 6] + reach;
+                        float abx = q[b + 3] - q[b], aby = q[b + 4] - q[b + 1], abz = q[b + 5] - q[b + 2], apx = px - q[b], apy = py - q[b + 1], apz = pz - q[b + 2];
+                        float ab2 = abx * abx + aby * aby + abz * abz, u = ab2 > 1e-12f ? (apx * abx + apy * aby + apz * abz) / ab2 : 0f; u = u < 0 ? 0 : u > 1 ? 1 : u;
+                        float dx = apx - abx * u, dy = apy - aby * u, dz = apz - abz * u;
+                        near = dx * dx + dy * dy + dz * dz < r * r;
+                    }
+                }
+                int si = g.SurfaceIndex[i];
+                if (!near && si >= 0 && g.CandStart[si + 1] > g.CandStart[si]) near = true;
+                if (!near && c != null && c.SdfCount > 0)
+                {
+                    int a = (o + i) * 3; float px = x[a], py = x[a + 1], pz = x[a + 2]; float[] B = c.SdfBounds;
+                    for (int k = 0; k < c.SdfCount && !near; ++k)
+                    {
+                        int b = k * 6;
+                        near = px > B[b] - reach && py > B[b + 1] - reach && pz > B[b + 2] - reach && px < B[b + 3] + reach && py < B[b + 4] + reach && pz < B[b + 5] + reach;
+                    }
+                }
+                g.NearExternal[i] = near;
+            }
+        }
+        internal static float SeparationShare = .5f; // share of the frame-start overlap each side resolves
+
+        // Test probe: movable skin nodes of each breast inside the other breast (current shapes).
+        internal string PartnerOverlap()
+        {
+            if (regions.Length != 2) return "n/a";
+            var sb = new System.Text.StringBuilder();
+            for (int r = 0; r < 2; ++r)
+            {
+                Region g = regions[r]; int[] f = g.PartnerFaces; int nf = f.Length / 3, count = 0; float deepest = 0;
+                for (int i = 0; i < g.N; ++i)
+                {
+                    if (g.IsPin[i] || g.IsInterior[i]) continue;
+                    int a = (g.Offset + i) * 3; float px = x[a], py = x[a + 1], pz = x[a + 2];
+                    float best = float.MaxValue, sd = 0;
+                    for (int t = 0; t < nf; ++t)
+                    {
+                        float qx, qy, qz; ClosestOnFace(x, f, t, px, py, pz, out qx, out qy, out qz);
+                        float dx = px - qx, dy = py - qy, dz = pz - qz, d2 = dx * dx + dy * dy + dz * dz;
+                        if (d2 >= best) continue;
+                        int fa = f[t * 3] * 3, fb = f[t * 3 + 1] * 3, fc = f[t * 3 + 2] * 3;
+                        float ux = x[fb] - x[fa], uy = x[fb + 1] - x[fa + 1], uz = x[fb + 2] - x[fa + 2], wx = x[fc] - x[fa], wy = x[fc + 1] - x[fa + 1], wz = x[fc + 2] - x[fa + 2];
+                        float nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx, l = (float)Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                        if (!(l > 1e-12f)) continue;
+                        best = d2; sd = (dx * nx + dy * ny + dz * nz) / l;
+                    }
+                    if (best < .03f * .03f && sd < -.001f) { count++; if (-sd > deepest) deepest = -sd; }
+                }
+                sb.Append("breast " + r + ": " + count + " skin nodes inside the other, deepest " + (deepest * 1000).ToString("F1") + " mm; ");
+            }
+            return sb.ToString();
+        }
+
+        static void ClosestOnFace(float[] v, int[] f, int t, float px, float py, float pz, out float rx, out float ry, out float rz)
+        {
+            int a = f[t * 3] * 3, b = f[t * 3 + 1] * 3, d = f[t * 3 + 2] * 3;
+            float ax = v[a], ay = v[a + 1], az = v[a + 2];
+            float abx = v[b] - ax, aby = v[b + 1] - ay, abz = v[b + 2] - az;
+            float acx = v[d] - ax, acy = v[d + 1] - ay, acz = v[d + 2] - az;
+            float apx = px - ax, apy = py - ay, apz = pz - az;
+            float d1 = abx * apx + aby * apy + abz * apz, d2 = acx * apx + acy * apy + acz * apz;
+            if (d1 <= 0 && d2 <= 0) { rx = ax; ry = ay; rz = az; return; }
+            float bpx = px - v[b], bpy = py - v[b + 1], bpz = pz - v[b + 2];
+            float d3 = abx * bpx + aby * bpy + abz * bpz, d4 = acx * bpx + acy * bpy + acz * bpz;
+            if (d3 >= 0 && d4 <= d3) { rx = v[b]; ry = v[b + 1]; rz = v[b + 2]; return; }
+            float vc = d1 * d4 - d3 * d2;
+            if (vc <= 0 && d1 >= 0 && d3 <= 0) { float w = d1 / (d1 - d3); rx = ax + w * abx; ry = ay + w * aby; rz = az + w * abz; return; }
+            float cpx = px - v[d], cpy = py - v[d + 1], cpz = pz - v[d + 2];
+            float d5 = abx * cpx + aby * cpy + abz * cpz, d6 = acx * cpx + acy * cpy + acz * cpz;
+            if (d6 >= 0 && d5 <= d6) { rx = v[d]; ry = v[d + 1]; rz = v[d + 2]; return; }
+            float vb = d5 * d2 - d1 * d6;
+            if (vb <= 0 && d2 >= 0 && d6 <= 0) { float w = d2 / (d2 - d6); rx = ax + w * acx; ry = ay + w * acy; rz = az + w * acz; return; }
+            float va = d3 * d6 - d5 * d4;
+            if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0)
+            {
+                float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+                rx = v[b] + w * (v[d] - v[b]); ry = v[b + 1] + w * (v[d + 1] - v[b + 1]); rz = v[b + 2] + w * (v[d + 2] - v[b + 2]); return;
+            }
+            float denom = 1f / (va + vb + vc), vv = vb * denom, ww = vc * denom;
+            rx = ax + abx * vv + acx * ww; ry = ay + aby * vv + acy * ww; rz = az + abz * vv + acz * ww;
+        }
+        internal static bool ExtraContactPass = true;
+        internal static bool ContactAfterClamp = true;
+        // One-sided contacts: a prop pushes the breast only from outside. A prop that got inside
+        // the tissue (placed there, or pushed through the skin) is ignored where it is inside, so
+        // moving it does not drag the breast from within. Distance-grid props (Studio items) keep
+        // a per-node contact history (see Collide); spheres, capsules and meshes (hands, bodies)
+        // are not affected (as in 0.3.5).
+        internal static bool OneSided = true;
+        internal static bool PropFriction = true; // friction relative to the moving prop surface (0.3.6)
+        internal static float PropGrip = .25f;       // 0..1: grip of firmly pressed skin on a Studio item (friction coefficient up to GripMaxMu)
+        internal static float GripMaxMu = 2f;
+        internal static float GripFrom = .015f, GripFull = .045f; // pressed this far from the animated shape: grip starts / is full
+        internal static float PressedDeviation = .30f; // deviation limit for tissue a collider is pressing (safety cap only)
+        internal static float OutwardLimit = .7f;      // skin projection: largest cosine between a push and the tissue's outward direction
+        internal static float StartOutwardLimit = .7f; // a skin contact with no history is from outside unless it pushes the skin this far outward
+        internal static float EntryDepth = .006f;      // a new contact deeper than this (plus this substep's motion) is a prop already inside
+        internal static bool OutwardFromCurrent = true; // outward directions from the current (deformed) shape, not the animated one
+        internal static float ReleaseGap = .003f; // contact memory ends this far outside the prop
+
+        internal void Step(float[] targets, float dt, C2FastSoftParams p, C2FastColliders colliders, bool paused)
+        {
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            Array.Copy(targets, tCur, nodeCount * 3);
+            bool fresh = !initialized;
+            if (!initialized || TeleportDetected())
+            {
+                fresh = true;
+                Array.Copy(tCur, x, x.Length); Array.Copy(tCur, tPrev, x.Length); Array.Clear(v, 0, v.Length);
+                foreach (Region g in regions) { g.Qx = g.Qy = g.Qz = 0; g.Qw = 1; g.Bx = g.By = g.Bz = 0; g.Bw = 1; Array.Clear(g.SideMemo, 0, g.SideMemo.Length); Array.Clear(g.InsideMask, 0, g.InsideMask.Length); Array.Clear(g.TouchMask, 0, g.TouchMask.Length); }
+                initialized = true;
+            }
+            if (paused || !(dt > 0)) { LastSubsteps = 0; Finish(started); return; }
+            // A long frame is simulated as a short one with substeps no longer than usual:
+            // a coarse substep lets the springs pull pressed skin deep enough into a prop
+            // that the contact pushes it out of the far side.
+            dt = Math.Min(dt, 1f / 20f);
+            int steps = Math.Max(2, Math.Min(MaxSubsteps, (int)Math.Ceiling(dt * Math.Max(120, p.SubstepHz))));
+            float inv = 1f / dt;
+            if (p.DeformationOnly)
+            {
+                // Keep each node's velocity relative to the animated motion: the body's own
+                // acceleration then does not make the tissue lag or swing.
+                for (int i = 0; i < x.Length; ++i)
+                {
+                    float nv = (tCur[i] - tPrev[i]) * inv;
+                    v[i] += fresh ? nv : nv - tVel[i];
+                    tVel[i] = nv;
+                }
+            }
+            else for (int i = 0; i < x.Length; ++i) tVel[i] = (tCur[i] - tPrev[i]) * inv;
+            contactCounter = 0;
+            bool separate = p.Separation && regions.Length == 2;
+            if (separate)
+            {
+                if (xFrame == null || xFrame.Length != x.Length) xFrame = new float[x.Length];
+                Array.Copy(x, xFrame, x.Length);
+            }
+            foreach (Region g in regions) { g.PartnerActive = false; if (separate) PreparePartner(g); }
+            PrepareNativeSeparation(p, separate, fresh);
+            if (colliders != null) MatchCapsules(colliders);
+            separationGap = Math.Max(0f, p.SeparationGap);
+            if (helper != null)
+            {
+                helperRegion = regions[1]; helperDt = dt; helperSteps = steps; helperParams = p; helperColliders = colliders;
+                helperError = null; helperGo.Set();
+                SolveRegion(regions[0], dt, steps, p, colliders);
+                for (int r = 2; r < regions.Length; ++r) SolveRegion(regions[r], dt, steps, p, colliders);
+                helperDone.WaitOne();
+                if (helperError != null) throw new InvalidOperationException("region solver failed", helperError);
+            }
+            else foreach (Region g in regions) SolveRegion(g, dt, steps, p, colliders);
+            Array.Copy(tCur, tPrev, x.Length);
+            if (colliders != null)
+            {
+                int nc = colliders.CapsuleCount;
+                if (capPrev.Length < nc * 7) capPrev = new float[nc * 7];
+                Array.Copy(colliders.Capsules, capPrev, nc * 7); capPrevCount = nc;
+            }
+            else capPrevCount = 0;
+            LastSubsteps = steps; LastContacts = contactCounter;
+            Finish(started);
+        }
+
+        void Finish(long started)
+        { LastMilliseconds = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency; }
+
+        bool TeleportDetected()
+        {
+            foreach (Region g in regions)
+                foreach (int pin in g.Pins)
+                {
+                    int a = (g.Offset + pin) * 3;
+                    float dx = tCur[a] - tPrev[a], dy = tCur[a + 1] - tPrev[a + 1], dz = tCur[a + 2] - tPrev[a + 2];
+                    if (!(dx * dx + dy * dy + dz * dz < .3f * .3f)) return true;
+                }
+            return false;
+        }
+
+        void HelperLoop()
+        {
+            while (true)
+            {
+                helperGo.WaitOne();
+                if (helperExit) return;
+                try { SolveRegion(helperRegion, helperDt, helperSteps, helperParams, helperColliders); }
+                catch (Exception error) { helperError = error; }
+                helperDone.Set();
+            }
+        }
+
+        void SolveRegion(Region g, float dt, int steps, C2FastSoftParams p, C2FastColliders colliders)
+        {
+            int n = g.N, o = g.Offset;
+            float h = dt / steps, h2 = h * h;
+            float[] ew = p.ElasticityWeights, dw = p.DampingWeights;
+            bool ewOk = ew != null && ew.Length == nodeCount, dwOk = dw != null && dw.Length == nodeCount;
+            // Rest measures follow the animated shape at the end of this frame (with the overlap in it
+            // taken out where the breasts' animated shapes overlap: the flattened cleavage is their rest).
+            int[] tets = g.Tets;
+            if (g.SepAny)
+            {
+                float[] T = g.SepT, cr = g.SepCorr;
+                for (int i = 0; i < n; ++i) { int a = (o + i) * 3, l = i * 3; T[l] = tCur[a] + cr[l]; T[l + 1] = tCur[a + 1] + cr[l + 1]; T[l + 2] = tCur[a + 2] + cr[l + 2]; }
+                for (int e = 0; e < g.Edges.Length; e += 2) g.EdgeLen[e / 2] = Dist(T, g.Edges[e], g.Edges[e + 1]);
+                for (int t = 0; t < tets.Length; t += 4) g.TetVol[t / 4] = Volume(T, 0, tets[t], tets[t + 1], tets[t + 2], tets[t + 3]);
+            }
+            else
+            {
+                for (int e = 0; e < g.Edges.Length; e += 2)
+                    g.EdgeLen[e / 2] = Dist(tCur, o + g.Edges[e], o + g.Edges[e + 1]);
+                for (int t = 0; t < tets.Length; t += 4)
+                    g.TetVol[t / 4] = Volume(tCur, o, tets[t], tets[t + 1], tets[t + 2], tets[t + 3]);
+            }
+            ComputeGravity(g, p);
+            if (p.DeformationOnly) { g.Gx = g.Gy = g.Gz = 0; }
+            if (colliders != null) PrepareMeshCandidates(g, colliders);
+            if (colliders != null) PreparePrimitiveCandidates(g, colliders);
+            if (g.PartnerActive) { if (colliders != null) MarkNearExternal(g, colliders); else g.PartnerActive = false; }
+            if (colliders != null) PrepareOneSided(g, colliders, steps);
+            // Material constants.
+            float nu = g.Lambda / (2f * (g.Lambda + g.Mu));
+            float young = 2f * g.Mu * (1f + nu) * Math.Max(.05f, p.Elasticity);
+            float lambda = g.Lambda * Math.Max(.05f, p.Elasticity) * Math.Max(.05f, p.VolumeStiffness);
+            float omegaTip = (float)(2 * Math.PI) * Math.Max(.2f, p.GoalFrequency);
+            float baseRatio = 1f + .5f * Math.Max(0f, p.Support);
+            float coreRatio = 1f + .25f * Math.Max(0f, p.CoreSupport);
+            float zeta = Math.Max(0f, p.GoalDampingRatio);
+            float maxDev = Math.Max(.01f, p.MaxDeviation);
+            float pressedDev = Math.Max(maxDev, PressedDeviation);
+            float margin = Math.Max(0f, p.SkinMargin), friction = Math.Max(0f, Math.Min(1f, p.Friction));
+            float[] sx = x, sv = v, sp = pPrev, tp = tPrev, tc = tCur, tv = tVel;
+            float[] sc0 = g.SepCorrPrev, sc1 = g.SepCorr; bool sepOn = g.SepAny || g.SepAnyPrev;
+            float bulkFreedom = Math.Max(0f, Math.Min(.95f, p.BulkFreedom));
+            bool bulk = bulkFreedom > 0;
+
+            for (int s = 1; s <= steps; ++s)
+            {
+                float alpha = (float)s / steps, beta = 1f - alpha;
+                g.Alpha = alpha; g.AlphaPrev = (float)(s - 1) / steps;
+                // 0. Bulk frame: the rigid motion that best maps the animated shape onto the current one.
+                // Goals partly ride along with it, so the breast swings and lifts as a whole
+                // (soft attachment) while still resisting changes of its shape at full strength.
+                if (bulk) BulkFrame(g, alpha, beta);
+                float[] B = g.Bulk;
+                if (colliders != null && colliders.SdfCount > 0)
+                {
+                    SweepPoses(colliders, (float)(s - 1) / steps, ref g.SdfPrevStep);
+                    SweepPoses(colliders, alpha, ref g.SdfNow);
+                }
+                // 1. Predict.
+                for (int i = 0; i < n; ++i)
+                {
+                    int a = (o + i) * 3;
+                    sp[a] = sx[a]; sp[a + 1] = sx[a + 1]; sp[a + 2] = sx[a + 2];
+                    g.PushAcc[i] = 0;
+                    float txs = beta * tp[a] + alpha * tc[a], tys = beta * tp[a + 1] + alpha * tc[a + 1], tzs = beta * tp[a + 2] + alpha * tc[a + 2];
+                    if (g.IsPin[i]) { sx[a] = txs; sx[a + 1] = tys; sx[a + 2] = tzs; continue; }
+                    if (sepOn) { int l = i * 3; txs += beta * sc0[l] + alpha * sc1[l]; tys += beta * sc0[l + 1] + alpha * sc1[l + 1]; tzs += beta * sc0[l + 2] + alpha * sc1[l + 2]; }
+                    float gxs = txs, gys = tys, gzs = tzs;
+                    if (bulk)
+                    {
+                        float bw = bulkFreedom * (float)Math.Sqrt(g.SupportRatio[i]);
+                        gxs += bw * (B[0] * txs + B[1] * tys + B[2] * tzs + B[9] - txs);
+                        gys += bw * (B[3] * txs + B[4] * tys + B[5] * tzs + B[10] - tys);
+                        gzs += bw * (B[6] * txs + B[7] * tys + B[8] * tzs + B[11] - tzs);
+                    }
+                    float ratio = baseRatio + (1f - baseRatio) * (float)Math.Sqrt(g.SupportRatio[i]);
+                    if (g.IsInterior[i]) ratio *= coreRatio;
+                    float omega = omegaTip * ratio;
+                    // Relative damping (toward the animated motion) plus absolute damping.
+                    float cRel = 2f * zeta * omega, cAbs = p.DeformationOnly ? 0f : p.DampingRate * (dwOk ? dw[o + i] : .25f);
+                    float relScale = 1f / (1f + cRel * h), absScale = 1f / (1f + cAbs * h);
+                    float vx = sv[a] + g.Gx * h, vy = sv[a + 1] + g.Gy * h, vz = sv[a + 2] + g.Gz * h;
+                    vx = (tv[a] + (vx - tv[a]) * relScale) * absScale;
+                    vy = (tv[a + 1] + (vy - tv[a + 1]) * relScale) * absScale;
+                    vz = (tv[a + 2] + (vz - tv[a + 2]) * relScale) * absScale;
+                    sv[a] = vx; sv[a + 1] = vy; sv[a + 2] = vz;
+                    float px = sx[a] + vx * h, py = sx[a + 1] + vy * h, pz = sx[a + 2] + vz * h;
+                    // Goal spring (implicit, exact per substep).
+                    float k = omega * omega * h2, f = k / (1f + k);
+                    px += (gxs - px) * f; py += (gys - py) * f; pz += (gzs - pz) * f;
+                    sx[a] = px; sx[a + 1] = py; sx[a + 2] = pz;
+                }
+                // 1b. Contacts before the tissue constraints too, so edges and volumes work on
+                // skin that is already outside the props (deep presses stay on the near side).
+                if (colliders != null && ExtraContactPass) Collide(g, colliders, margin, 0f, false);
+                // 2. Edges.
+                int[] edges = g.Edges; float[] inv = g.InvMass;
+                for (int e = 0, ei = 0; e < edges.Length; e += 2, ++ei)
+                {
+                    int i = edges[e], j = edges[e + 1]; float wi = inv[i], wj = inv[j], w = wi + wj;
+                    if (w <= 0) continue;
+                    int a = (o + i) * 3, b = (o + j) * 3;
+                    float dx = sx[a] - sx[b], dy = sx[a + 1] - sx[b + 1], dz = sx[a + 2] - sx[b + 2];
+                    float len = (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                    if (len < 1e-9f) continue;
+                    float stiffness = young * g.EdgeRest0[ei] * (ewOk ? .5f * (ew[o + i] + ew[o + j]) : 1f);
+                    float c = len - g.EdgeLen[ei];
+                    float dl = -c / (w + 1f / (stiffness * h2)) / len;
+                    sx[a] += wi * dl * dx; sx[a + 1] += wi * dl * dy; sx[a + 2] += wi * dl * dz;
+                    sx[b] -= wj * dl * dx; sx[b + 1] -= wj * dl * dy; sx[b + 2] -= wj * dl * dz;
+                }
+                // 3. Volumes.
+                for (int t = 0, ti = 0; t < tets.Length; t += 4, ++ti)
+                {
+                    int i0 = tets[t], i1 = tets[t + 1], i2 = tets[t + 2], i3 = tets[t + 3];
+                    float w0 = inv[i0], w1 = inv[i1], w2 = inv[i2], w3 = inv[i3];
+                    if (w0 + w1 + w2 + w3 <= 0) continue;
+                    int a0 = (o + i0) * 3, a1 = (o + i1) * 3, a2 = (o + i2) * 3, a3 = (o + i3) * 3;
+                    float e1x = sx[a1] - sx[a0], e1y = sx[a1 + 1] - sx[a0 + 1], e1z = sx[a1 + 2] - sx[a0 + 2];
+                    float e2x = sx[a2] - sx[a0], e2y = sx[a2 + 1] - sx[a0 + 1], e2z = sx[a2 + 2] - sx[a0 + 2];
+                    float e3x = sx[a3] - sx[a0], e3y = sx[a3 + 1] - sx[a0 + 1], e3z = sx[a3 + 2] - sx[a0 + 2];
+                    // gradients (1/6 folded into the volume definition)
+                    float g1x = e2y * e3z - e2z * e3y, g1y = e2z * e3x - e2x * e3z, g1z = e2x * e3y - e2y * e3x;
+                    float g2x = e3y * e1z - e3z * e1y, g2y = e3z * e1x - e3x * e1z, g2z = e3x * e1y - e3y * e1x;
+                    float g3x = e1y * e2z - e1z * e2y, g3y = e1z * e2x - e1x * e2z, g3z = e1x * e2y - e1y * e2x;
+                    float vol = (e1x * g1x + e1y * g1y + e1z * g1z) / 6f;
+                    g1x /= 6f; g1y /= 6f; g1z /= 6f; g2x /= 6f; g2y /= 6f; g2z /= 6f; g3x /= 6f; g3y /= 6f; g3z /= 6f;
+                    float g0x = -g1x - g2x - g3x, g0y = -g1y - g2y - g3y, g0z = -g1z - g2z - g3z;
+                    float rest = g.TetVol[ti], rest0 = g.TetRest0[ti];
+                    if (!(rest0 > 1e-12f)) continue;
+                    float sum = w0 * (g0x * g0x + g0y * g0y + g0z * g0z) + w1 * (g1x * g1x + g1y * g1y + g1z * g1z) +
+                                w2 * (g2x * g2x + g2y * g2y + g2z * g2z) + w3 * (g3x * g3x + g3y * g3y + g3z * g3z);
+                    float compliance = rest0 / (lambda * h2);
+                    float denom = sum + compliance; if (!(denom > 1e-30f)) continue;
+                    float dl = -(vol - rest) / denom;
+                    sx[a0] += w0 * dl * g0x; sx[a0 + 1] += w0 * dl * g0y; sx[a0 + 2] += w0 * dl * g0z;
+                    sx[a1] += w1 * dl * g1x; sx[a1 + 1] += w1 * dl * g1y; sx[a1 + 2] += w1 * dl * g1z;
+                    sx[a2] += w2 * dl * g2x; sx[a2 + 1] += w2 * dl * g2y; sx[a2 + 2] += w2 * dl * g2z;
+                    sx[a3] += w3 * dl * g3x; sx[a3 + 1] += w3 * dl * g3y; sx[a3 + 2] += w3 * dl * g3z;
+                }
+                // 4. Contacts on surface nodes, last so they win.
+                if (colliders != null) Collide(g, colliders, margin, friction, true);
+                // 5. Safety clamp. Contacts still win: a prop that lifts or presses the
+                // tissue past the limit must not pull it back inside the prop.
+                // Tissue a collider is pressing gets a much larger limit: clamping it back would pull
+                // it through the collider (the collider then passes through the breast).
+                bool clamped = false;
+                for (int i = 0; i < n; ++i)
+                {
+                    if (g.IsPin[i]) continue;
+                    int a = (o + i) * 3;
+                    float txs = beta * tp[a] + alpha * tc[a], tys = beta * tp[a + 1] + alpha * tc[a + 1], tzs = beta * tp[a + 2] + alpha * tc[a + 2];
+                    if (sepOn) { int l = i * 3; txs += beta * sc0[l] + alpha * sc1[l]; tys += beta * sc0[l + 1] + alpha * sc1[l + 1]; tzs += beta * sc0[l + 2] + alpha * sc1[l + 2]; }
+                    float dx = sx[a] - txs, dy = sx[a + 1] - tys, dz = sx[a + 2] - tzs, d2 = dx * dx + dy * dy + dz * dz;
+                    float lim = g.Pressed[i] ? pressedDev : maxDev;
+                    if (!(d2 <= lim * lim))
+                    {
+                        float scale = d2 > 0 && !float.IsNaN(d2) && !float.IsInfinity(d2) ? lim / (float)Math.Sqrt(d2) : 0f;
+                        sx[a] = txs + dx * scale; sx[a + 1] = tys + dy * scale; sx[a + 2] = tzs + dz * scale;
+                        clamped = true;
+                    }
+                }
+                if (clamped && colliders != null && ContactAfterClamp) Collide(g, colliders, margin, 0f, false, false);
+                // 6. Velocities.
+                float invH = 1f / h;
+                for (int i = 0; i < n; ++i)
+                {
+                    if (g.IsPin[i]) continue;
+                    int a = (o + i) * 3;
+                    sv[a] = (sx[a] - sp[a]) * invH; sv[a + 1] = (sx[a + 1] - sp[a + 1]) * invH; sv[a + 2] = (sx[a + 2] - sp[a + 2]) * invH;
+                }
+            }
+        }
+
+        // Prop poses at this substep: translation and rotation move from last frame's pose to
+        // this frame's, so a fast prop sweeps through the substeps instead of appearing deep
+        // inside the tissue at once (which would push skin out of the wrong side).
+        static void SweepPoses(C2FastColliders c, float alpha, ref float[] target)
+        {
+            int n = c.SdfCount;
+            if (target.Length < n * 12) target = new float[n * 12];
+            float[] A = c.SdfPose0, Bp = c.SdfPose, R = target; float beta = 1f - alpha;
+            for (int k = 0; k < n; ++k)
+            {
+                int a = k * 12;
+                for (int j = 0; j < 12; ++j) R[a + j] = beta * A[a + j] + alpha * Bp[a + j];
+                if (alpha >= 1f) continue;
+                // Re-orthonormalise the blended rotation (columns 0 and 1, then their cross product).
+                float c0x = R[a], c0y = R[a + 3], c0z = R[a + 6];
+                float l0 = (float)Math.Sqrt(c0x * c0x + c0y * c0y + c0z * c0z);
+                if (!(l0 > 1e-6f)) { Array.Copy(Bp, a, R, a, 12); continue; }
+                c0x /= l0; c0y /= l0; c0z /= l0;
+                float c1x = R[a + 1], c1y = R[a + 4], c1z = R[a + 7], d = c0x * c1x + c0y * c1y + c0z * c1z;
+                c1x -= d * c0x; c1y -= d * c0y; c1z -= d * c0z;
+                float l1 = (float)Math.Sqrt(c1x * c1x + c1y * c1y + c1z * c1z);
+                if (!(l1 > 1e-6f)) { Array.Copy(Bp, a, R, a, 12); continue; }
+                c1x /= l1; c1y /= l1; c1z /= l1;
+                R[a] = c0x; R[a + 3] = c0y; R[a + 6] = c0z;
+                R[a + 1] = c1x; R[a + 4] = c1y; R[a + 7] = c1z;
+                R[a + 2] = c0y * c1z - c0z * c1y; R[a + 5] = c0z * c1x - c0x * c1z; R[a + 8] = c0x * c1y - c0y * c1x;
+            }
+        }
+
+        void BulkFrame(Region g, float alpha, float beta)
+        {
+            int o = g.Offset; float[] tp = tPrev, tc = tCur, m = g.Mass;
+            double cx = 0, cy = 0, cz = 0, ux = 0, uy = 0, uz = 0, mt = 0;
+            for (int i = 0; i < g.N; ++i)
+            {
+                int a = (o + i) * 3; double w = m[i];
+                cx += w * x[a]; cy += w * x[a + 1]; cz += w * x[a + 2];
+                ux += w * (beta * tp[a] + alpha * tc[a]); uy += w * (beta * tp[a + 1] + alpha * tc[a + 1]); uz += w * (beta * tp[a + 2] + alpha * tc[a + 2]);
+                mt += w;
+            }
+            if (!(mt > 0)) return;
+            cx /= mt; cy /= mt; cz /= mt; ux /= mt; uy /= mt; uz /= mt;
+            double[] A = bulkCov; Array.Clear(A, 0, 9);
+            for (int i = 0; i < g.N; ++i)
+            {
+                int a = (o + i) * 3; double w = m[i];
+                double qx = x[a] - cx, qy = x[a + 1] - cy, qz = x[a + 2] - cz;
+                double px = beta * tp[a] + alpha * tc[a] - ux, py = beta * tp[a + 1] + alpha * tc[a + 1] - uy, pz = beta * tp[a + 2] + alpha * tc[a + 2] - uz;
+                A[0] += w * qx * px; A[1] += w * qx * py; A[2] += w * qx * pz;
+                A[3] += w * qy * px; A[4] += w * qy * py; A[5] += w * qy * pz;
+                A[6] += w * qz * px; A[7] += w * qz * py; A[8] += w * qz * pz;
+            }
+            ExtractRotation(A, ref g.Bx, ref g.By, ref g.Bz, ref g.Bw);
+            double X = g.Bx, Y = g.By, Z = g.Bz, W = g.Bw; float[] B = g.Bulk;
+            B[0] = (float)(1 - 2 * (Y * Y + Z * Z)); B[1] = (float)(2 * (X * Y - Z * W)); B[2] = (float)(2 * (X * Z + Y * W));
+            B[3] = (float)(2 * (X * Y + Z * W)); B[4] = (float)(1 - 2 * (X * X + Z * Z)); B[5] = (float)(2 * (Y * Z - X * W));
+            B[6] = (float)(2 * (X * Z - Y * W)); B[7] = (float)(2 * (Y * Z + X * W)); B[8] = (float)(1 - 2 * (X * X + Y * Y));
+            B[9] = (float)(cx - (B[0] * ux + B[1] * uy + B[2] * uz));
+            B[10] = (float)(cy - (B[3] * ux + B[4] * uy + B[5] * uz));
+            B[11] = (float)(cz - (B[6] * ux + B[7] * uy + B[8] * uz));
+        }
+
+        // Gravity relative to the breast's authored (standing) orientation: zero when
+        // upright, so the authored shape is kept; tilting the body lets the tissue fall.
+        void ComputeGravity(Region g, C2FastSoftParams p)
+        {
+            double cx = 0, cy = 0, cz = 0, rx = 0, ry = 0, rz = 0; int m = g.Pins.Length;
+            for (int i = 0; i < m; ++i)
+            {
+                int a = (g.Offset + g.Pins[i]) * 3;
+                cx += tCur[a]; cy += tCur[a + 1]; cz += tCur[a + 2];
+                rx += g.PinRest[i * 3]; ry += g.PinRest[i * 3 + 1]; rz += g.PinRest[i * 3 + 2];
+            }
+            cx /= m; cy /= m; cz /= m; rx /= m; ry /= m; rz /= m;
+            double[] A = new double[9];
+            for (int i = 0; i < m; ++i)
+            {
+                int a = (g.Offset + g.Pins[i]) * 3;
+                double qx = tCur[a] - cx, qy = tCur[a + 1] - cy, qz = tCur[a + 2] - cz;
+                double px = g.PinRest[i * 3] - rx, py = g.PinRest[i * 3 + 1] - ry, pz = g.PinRest[i * 3 + 2] - rz;
+                A[0] += qx * px; A[1] += qx * py; A[2] += qx * pz;
+                A[3] += qy * px; A[4] += qy * py; A[5] += qy * pz;
+                A[6] += qz * px; A[7] += qz * py; A[8] += qz * pz;
+            }
+            ExtractRotation(A, ref g.Qx, ref g.Qy, ref g.Qz, ref g.Qw);
+            // R * (0,-1,0)
+            double x = g.Qx, y = g.Qy, z = g.Qz, w = g.Qw;
+            double r01 = 2 * (x * y - z * w), r11 = 1 - 2 * (x * x + z * z), r21 = 2 * (y * z + x * w);
+            double gs = 9.81 * Math.Max(0f, p.GravityScale);
+            g.Gx = (float)(gs * r01); g.Gy = (float)(-gs + gs * r11); g.Gz = (float)(gs * r21);
+        }
+
+        // Müller et al. 2016, "A Robust Method to Extract the Rotational Part of Deformations".
+        static void ExtractRotation(double[] A, ref double qx, ref double qy, ref double qz, ref double qw)
+        {
+            for (int iter = 0; iter < 16; ++iter)
+            {
+                double x = qx, y = qy, z = qz, w = qw;
+                double r00 = 1 - 2 * (y * y + z * z), r01 = 2 * (x * y - z * w), r02 = 2 * (x * z + y * w);
+                double r10 = 2 * (x * y + z * w), r11 = 1 - 2 * (x * x + z * z), r12 = 2 * (y * z - x * w);
+                double r20 = 2 * (x * z - y * w), r21 = 2 * (y * z + x * w), r22 = 1 - 2 * (x * x + y * y);
+                // omega = sum_i r_i x a_i / (|sum r_i . a_i| + eps), columns of R and A
+                double ox = (r10 * A[6] - r20 * A[3]) + (r11 * A[7] - r21 * A[4]) + (r12 * A[8] - r22 * A[5]);
+                double oy = (r20 * A[0] - r00 * A[6]) + (r21 * A[1] - r01 * A[7]) + (r22 * A[2] - r02 * A[8]);
+                double oz = (r00 * A[3] - r10 * A[0]) + (r01 * A[4] - r11 * A[1]) + (r02 * A[5] - r12 * A[2]);
+                double dot = Math.Abs(r00 * A[0] + r10 * A[3] + r20 * A[6] + r01 * A[1] + r11 * A[4] + r21 * A[7] + r02 * A[2] + r12 * A[5] + r22 * A[8]);
+                ox /= dot + 1e-9; oy /= dot + 1e-9; oz /= dot + 1e-9;
+                double angle = Math.Sqrt(ox * ox + oy * oy + oz * oz);
+                if (angle < 1e-9) break;
+                double s = Math.Sin(angle * .5) / angle, c = Math.Cos(angle * .5);
+                double ax = ox * s, ay = oy * s, az = oz * s;
+                // q = dq * q
+                double nx = c * x + ax * w + ay * z - az * y;
+                double ny = c * y - ax * z + ay * w + az * x;
+                double nz = c * z + ax * y - ay * x + az * w;
+                double nw = c * w - ax * x - ay * y - az * z;
+                double len = Math.Sqrt(nx * nx + ny * ny + nz * nz + nw * nw);
+                qx = nx / len; qy = ny / len; qz = nz / len; qw = nw / len;
+            }
+            if (double.IsNaN(qx) || double.IsNaN(qw)) { qx = qy = qz = 0; qw = 1; }
+        }
+
+        // Once per frame: outward directions from the animated shape, and forget inside marks
+        // of prop slots that now hold a different prop.
+        void PrepareOneSided(Region g, C2FastColliders c, int steps)
+        {
+            if (g.SdfTravel.Length < c.SdfCount) g.SdfTravel = new float[c.SdfCount];
+            for (int k = 0; k < c.SdfCount; ++k)
+            {
+                // Translation plus rotation (times a typical prop reach of 25 cm), per substep.
+                int a = k * 12; float[] P = c.SdfPose, Q = c.SdfPose0;
+                float dx = P[a + 9] - Q[a + 9], dy = P[a + 10] - Q[a + 10], dz = P[a + 11] - Q[a + 11];
+                float tr = 0; for (int j = 0; j < 9; ++j) tr += P[a + j] * Q[a + j];
+                float angle = (float)Math.Acos(Math.Max(-1f, Math.Min(1f, (tr - 1f) * .5f)));
+                g.SdfTravel[k] = ((float)Math.Sqrt(dx * dx + dy * dy + dz * dz) + .25f * angle) / Math.Max(1, steps);
+            }
+            for (int k = 0; k < 32; ++k)
+            {
+                C2FastSdf now = k < c.SdfCount ? c.Sdfs[k] : null;
+                if (ReferenceEquals(g.MaskOwner[k], now)) continue;
+                g.MaskOwner[k] = now; uint keep = ~(1u << k);
+                for (int i = 0; i < g.N; ++i) { g.InsideMask[i] &= keep; g.TouchMask[i] &= keep; }
+            }
+            if (!OneSided) return;
+            int o = g.Offset, n = g.N; float[] t = OutwardFromCurrent ? x : tCur, nrm = g.Outward; int[] f = g.OuterFaces;
+            Array.Clear(nrm, 0, nrm.Length);
+            for (int q = 0; q < f.Length; q += 3)
+            {
+                int i = f[q], j = f[q + 1], k = f[q + 2];
+                int a = (o + i) * 3, b = (o + j) * 3, cc = (o + k) * 3;
+                float ux = t[b] - t[a], uy = t[b + 1] - t[a + 1], uz = t[b + 2] - t[a + 2];
+                float vx = t[cc] - t[a], vy = t[cc + 1] - t[a + 1], vz = t[cc + 2] - t[a + 2];
+                float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+                nrm[i * 3] += nx; nrm[i * 3 + 1] += ny; nrm[i * 3 + 2] += nz;
+                nrm[j * 3] += nx; nrm[j * 3 + 1] += ny; nrm[j * 3 + 2] += nz;
+                nrm[k * 3] += nx; nrm[k * 3 + 1] += ny; nrm[k * 3 + 2] += nz;
+            }
+            for (int i = 0; i < n; ++i)
+            {
+                if (g.NormalSource[i] != i) continue;
+                float nx = nrm[i * 3], ny = nrm[i * 3 + 1], nz = nrm[i * 3 + 2], l = (float)Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                if (l > 1e-20f) { nrm[i * 3] = nx / l; nrm[i * 3 + 1] = ny / l; nrm[i * 3 + 2] = nz / l; }
+                else nrm[i * 3] = nrm[i * 3 + 1] = nrm[i * 3 + 2] = 0;
+            }
+            for (int i = 0; i < n; ++i)
+            {
+                int s = g.NormalSource[i]; if (s == i) continue;
+                nrm[i * 3] = nrm[s * 3]; nrm[i * 3 + 1] = nrm[s * 3 + 1]; nrm[i * 3 + 2] = nrm[s * 3 + 2];
+            }
+        }
+
+        // Test probes: contact states of prop slot 0 per region.
+        internal string ContactStates()
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (Region g in regions)
+            {
+                int ts = 0, ti = 0, ins = 0, insS = 0;
+                for (int i = 0; i < g.N; ++i) { if ((g.TouchMask[i] & 1) != 0) { if (g.IsInterior[i]) ++ti; else ++ts; } if ((g.InsideMask[i] & 1) != 0) { ++ins; if (!g.IsInterior[i]) ++insS; } }
+                sb.Append("touch skin " + ts + " int " + ti + " inside " + ins + " (skin " + insS + "); ");
+            }
+            return sb.ToString();
+        }
+
+        // Outward direction of the tissue and the props inside it at a node (full node layout), this frame.
+        internal bool OneSidedAt(int node, out float nx, out float ny, out float nz, out uint inside)
+        {
+            nx = ny = nz = 0; inside = 0;
+            foreach (Region g in regions)
+            {
+                int i = node - g.Offset; if (i < 0 || i >= g.N) continue;
+                nx = g.Outward[i * 3]; ny = g.Outward[i * 3 + 1]; nz = g.Outward[i * 3 + 2]; inside = g.InsideMask[i];
+                return true;
+            }
+            return false;
+        }
+
+        void Collide(Region g, C2FastColliders c, float margin, float friction, bool count) { Collide(g, c, margin, friction, count, true); }
+
+        // judge: depth may mark a prop as inside (not after the deviation clamp, which can
+        // itself pull tissue deep into a prop that presses past the limit).
+        void Collide(Region g, C2FastColliders c, float margin, float friction, bool count, bool judge)
+        {
+            int o = g.Offset; float[] sx = x, sp = pPrev;
+            int contacts = 0;
+            bool oneSided = OneSided;
+            // Skin nodes first, so an interior node sees this pass's skin contacts next to it.
+            for (int it = 0; it < 2 * g.N; ++it)
+            {
+                int i = it < g.N ? it : it - g.N;
+                if (g.IsPin[i] || g.IsInterior[i] != it >= g.N) continue;
+                int si = g.SurfaceIndex[i];
+                int a = (o + i) * 3;
+                float px = sx[a], py = sx[a + 1], pz = sx[a + 2];
+                bool touched = false; float nxs = 0, nys = 0, nzs = 0;
+                float mvx = 0, mvy = 0, mvz = 0; int moving = 0; // motion of the touching prop / capsule surface this substep
+                float ox = 0, oy = 0, oz = 0; uint mask = 0, mask0 = 0, touch = 0, touch0 = 0;
+                if (oneSided) { ox = g.Outward[i * 3]; oy = g.Outward[i * 3 + 1]; oz = g.Outward[i * 3 + 2]; mask = mask0 = g.InsideMask[i]; touch = touch0 = g.TouchMask[i]; }
+                for (int pi = g.PrimStart[i], pe = g.PrimStart[i + 1]; pi < pe; ++pi)
+                {
+                    int k = g.PrimItems[pi];
+                    if (k >= 0) continue;
+                    k = -1 - k;
+                    int b = k * 4; float r = c.Spheres[b + 3] + margin;
+                    float dx = px - c.Spheres[b], dy = py - c.Spheres[b + 1], dz = pz - c.Spheres[b + 2];
+                    float d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 >= r * r || d2 < 1e-14f) continue;
+                    float d = (float)Math.Sqrt(d2), push = (r - d) / d;
+                    px += dx * push; py += dy * push; pz += dz * push; touched = true; nxs += dx; nys += dy; nzs += dz;
+                }
+                for (int pi = g.PrimStart[i], pe = g.PrimStart[i + 1]; pi < pe; ++pi)
+                {
+                    int k = g.PrimItems[pi];
+                    if (k < 0) continue;
+                    int b = k * 7; float[] q = c.Capsules, q0 = capStart; float r = q[b + 6] + margin;
+                    // Pose at this substep (swept from last frame's) and at the start of the substep.
+                    float al = g.Alpha, ap = g.AlphaPrev;
+                    float qax = q0[b] + al * (q[b] - q0[b]), qay = q0[b + 1] + al * (q[b + 1] - q0[b + 1]), qaz = q0[b + 2] + al * (q[b + 2] - q0[b + 2]);
+                    float qbx = q0[b + 3] + al * (q[b + 3] - q0[b + 3]), qby = q0[b + 4] + al * (q[b + 4] - q0[b + 4]), qbz = q0[b + 5] + al * (q[b + 5] - q0[b + 5]);
+                    float abx = qbx - qax, aby = qby - qay, abz = qbz - qaz;
+                    float apx = px - qax, apy = py - qay, apz = pz - qaz;
+                    float ab2 = abx * abx + aby * aby + abz * abz;
+                    float u = ab2 > 1e-12f ? (apx * abx + apy * aby + apz * abz) / ab2 : 0f; u = u < 0 ? 0 : u > 1 ? 1 : u;
+                    float dx = apx - abx * u, dy = apy - aby * u, dz = apz - abz * u;
+                    float d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 >= r * r || d2 < 1e-14f) continue;
+                    float d = (float)Math.Sqrt(d2), push = (r - d) / d;
+                    if (CapsuleFriction)
+                    {
+                        // Motion of this point of the capsule over the substep (its surface carries the skin it presses).
+                        float du = al - ap, w0 = 1f - u;
+                        mvx += du * (w0 * (q[b] - q0[b]) + u * (q[b + 3] - q0[b + 3]));
+                        mvy += du * (w0 * (q[b + 1] - q0[b + 1]) + u * (q[b + 4] - q0[b + 4]));
+                        mvz += du * (w0 * (q[b + 2] - q0[b + 2]) + u * (q[b + 5] - q0[b + 5]));
+                        ++moving; g.PushAcc[i] += r - d;
+                    }
+                    px += dx * push; py += dy * push; pz += dz * push; touched = true; nxs += dx; nys += dy; nzs += dz;
+                }
+                for (int k = 0; k < c.SdfCount; ++k)
+                {
+                    int bb = k * 6; float[] B = c.SdfBounds;
+                    uint bit = k < 32 ? 1u << k : 0u;
+                    if (px < B[bb] || py < B[bb + 1] || pz < B[bb + 2] || px > B[bb + 3] || py > B[bb + 4] || pz > B[bb + 5]) { mask &= ~bit; touch &= ~bit; continue; }
+                    int pa = k * 12; float[] R = g.SdfNow;
+                    float rx = px - R[pa + 9], ry = py - R[pa + 10], rz = pz - R[pa + 11];
+                    // local = R^T * (p - t)
+                    float lx = R[pa] * rx + R[pa + 3] * ry + R[pa + 6] * rz;
+                    float ly = R[pa + 1] * rx + R[pa + 4] * ry + R[pa + 7] * rz;
+                    float lz = R[pa + 2] * rx + R[pa + 5] * ry + R[pa + 8] * rz;
+                    float dist, gx, gy, gz;
+                    if (!c.Sdfs[k].Sample(lx, ly, lz, out dist, out gx, out gy, out gz)) { mask &= ~bit; touch &= ~bit; continue; }
+                    if (dist >= margin) { if (dist >= margin + ReleaseGap) { mask &= ~bit; touch &= ~bit; } continue; }
+                    float wx = R[pa] * gx + R[pa + 1] * gy + R[pa + 2] * gz;
+                    float wy = R[pa + 3] * gx + R[pa + 4] * gy + R[pa + 5] * gz;
+                    float wz = R[pa + 6] * gx + R[pa + 7] * gy + R[pa + 8] * gz;
+                    if (oneSided && bit != 0)
+                    {
+                        // Contact history decides whether the prop is outside or inside the tissue
+                        // at this node; inside means the prop is ignored here until it leaves.
+                        //  - Skin contact from outside starts shallow (props sweep through the
+                        //    substeps) and does not push the skin outward.
+                        //  - A prop reaches the first layer of interior nodes between skin nodes
+                        //    that it presses; reaching interior tissue with no skin pressed next to
+                        //    it means it got through the skin: inside.
+                        //  - Contact from outside lasts until the node is clear of the prop: pressing
+                        //    from outside never turns into "inside", however hard.
+                        if ((mask & bit) != 0) continue;
+                        bool skin = !g.IsInterior[i];
+                        float dot = wx * ox + wy * oy + wz * oz;
+                        int nTouch = 0, nTouchSkin = 0, nInside = 0;
+                        for (int q = g.NbrStart[i], qe = g.NbrStart[i + 1]; q < qe; ++q)
+                        {
+                            int j = g.NbrItems[q];
+                            if ((g.TouchMask[j] & bit) != 0) { ++nTouch; if (!g.IsInterior[j]) ++nTouchSkin; }
+                            else if ((g.InsideMask[j] & bit) != 0) ++nInside;
+                        }
+                        bool ok;
+                        if ((touch & bit) != 0)
+                        {
+                            ok = true; // contact from outside is never released while it lasts
+                        }
+                        else
+                        {
+                            float mx = px - sp[a], my = py - sp[a + 1], mz = pz - sp[a + 2];
+                            float reach = EntryDepth + 1.5f * ((k < g.SdfTravel.Length ? g.SdfTravel[k] : 0f) + (float)Math.Sqrt(mx * mx + my * my + mz * mz));
+                            if (judge && margin - dist > reach) ok = false;
+                            else if (!skin) ok = nTouchSkin > 0 && nTouch > nInside;
+                            else if (nTouch > nInside) ok = true;
+                            else if (nInside > 0) ok = false;
+                            else ok = dot <= StartOutwardLimit;
+                        }
+                        if (!ok) { mask |= bit; touch &= ~bit; continue; }
+                        touch |= bit;
+                        goto accept;
+                    }
+                    accept:
+                    float push = margin - dist;
+                    g.PushAcc[i] += push;
+                    {
+                        // Where this point of the prop was at the start of the substep.
+                        float[] Q = g.SdfPrevStep;
+                        float qx = Q[pa] * lx + Q[pa + 1] * ly + Q[pa + 2] * lz + Q[pa + 9];
+                        float qy = Q[pa + 3] * lx + Q[pa + 4] * ly + Q[pa + 5] * lz + Q[pa + 10];
+                        float qz = Q[pa + 6] * lx + Q[pa + 7] * ly + Q[pa + 8] * lz + Q[pa + 11];
+                        mvx += px - qx; mvy += py - qy; mvz += pz - qz; ++moving;
+                    }
+                    px += wx * push; py += wy * push; pz += wz * push; touched = true; nxs += wx; nys += wy; nzs += wz;
+                }
+                if (si >= 0 && g.CandStart[si + 1] > g.CandStart[si])
+                {
+                    float qx, qy, qz, nx, ny, nz;
+                    if (ClosestCandidate(c, g, si, px, py, pz, out qx, out qy, out qz, out nx, out ny, out nz))
+                    {
+                        // Closed props/bodies: the outward face normal tells inside from outside,
+                        // so skin that starts inside or tunnels in is still pushed out.
+                        float sNow = (px - qx) * nx + (py - qy) * ny + (pz - qz) * nz;
+                        if (sNow < margin)
+                        {
+                            float push = margin - sNow;
+                            px += nx * push; py += ny * push; pz += nz * push; touched = true;
+                            nxs += nx; nys += ny; nzs += nz;
+                        }
+                    }
+                }
+                if (count) g.Pressed[i] = touched;
+                bool partnerMoved = false;
+                if (g.PartnerActive && g.NearExternal[i] && g.PCandStart[i + 1] > g.PCandStart[i])
+                {
+                    // The other breast (rigid at its frame-start shape for this frame): each side
+                    // resolves half of the overlap it started the frame with, so they meet midway.
+                    float best = float.MaxValue, qx = 0, qy = 0, qz = 0; int bt = -1;
+                    for (int pc = g.PCandStart[i], pce = g.PCandStart[i + 1]; pc < pce; ++pc)
+                    {
+                        int t = g.PCandItems[pc]; float cx, cy, cz;
+                        ClosestOnFace(xFrame, g.PartnerFaces, t, px, py, pz, out cx, out cy, out cz);
+                        float dx = px - cx, dy = py - cy, dz = pz - cz, d2 = dx * dx + dy * dy + dz * dz;
+                        if (d2 < best) { best = d2; bt = t; qx = cx; qy = cy; qz = cz; }
+                    }
+                    if (bt >= 0)
+                    {
+                        float nx = g.PartnerNormal[bt * 3], ny = g.PartnerNormal[bt * 3 + 1], nz = g.PartnerNormal[bt * 3 + 2];
+                        float sd = (px - qx) * nx + (py - qy) * ny + (pz - qz) * nz, s0 = g.PCandS0[i];
+                        float smin = s0 < separationGap ? s0 * (1f - SeparationShare) : separationGap;
+                        if (sd < smin) { float push = Math.Min(smin - sd, SeparationStep); px += nx * push; py += ny * push; pz += nz * push; partnerMoved = true; }
+                    }
+                }
+                if (mask != mask0) g.InsideMask[i] = mask;
+                if (touch != touch0) g.TouchMask[i] = touch;
+                if (touched)
+                {
+                    ++contacts;
+                    float nl = (float)Math.Sqrt(nxs * nxs + nys * nys + nzs * nzs);
+                    if (nl > 1e-9f && friction > 0)
+                    {
+                        nxs /= nl; nys /= nl; nzs /= nl;
+                        float dx = px - sp[a], dy = py - sp[a + 1], dz = pz - sp[a + 2];
+                        if (moving > 0 && PropFriction)
+                        {
+                            // Studio items: Coulomb friction against the prop's own surface motion
+                            // (position-based: the tangential slip this substep may be cancelled up
+                            // to mu times the push the prop gave the node this substep). Light
+                            // contact slides; firmly pressed skin holds, so a hard push carries the
+                            // breast instead of letting the prop slip round into it. mu rises from the
+                            // contact friction to the grip setting as the tissue is pressed deeper.
+                            float im = 1f / moving; dx -= mvx * im; dy -= mvy * im; dz -= mvz * im;
+                            float dn = dx * nxs + dy * nys + dz * nzs;
+                            float tx = dx - dn * nxs, ty = dy - dn * nys, tz = dz - dn * nzs;
+                            float tl = (float)Math.Sqrt(tx * tx + ty * ty + tz * tz);
+                            if (tl > 1e-9f)
+                            {
+                                float al = g.Alpha, be = 1f - al;
+                                float ex = px - (be * tPrev[a] + al * tCur[a]), ey = py - (be * tPrev[a + 1] + al * tCur[a + 1]), ez = pz - (be * tPrev[a + 2] + al * tCur[a + 2]);
+                                float u = ((float)Math.Sqrt(ex * ex + ey * ey + ez * ez) - GripFrom) / Math.Max(1e-4f, GripFull - GripFrom);
+                                u = u < 0 ? 0 : u > 1 ? 1 : u; u = u * u * (3 - 2 * u);
+                                float mu = friction + (Math.Max(friction, PropGrip * GripMaxMu) - friction) * u;
+                                float budget = mu * g.PushAcc[i];
+                                float k = tl <= budget ? 1f : budget / tl;
+                                px -= tx * k; py -= ty * k; pz -= tz * k;
+                            }
+                        }
+                        else
+                        {
+                            // Hands and bodies: remove part of the tangential motion (as in 0.3.5).
+                            float dn = dx * nxs + dy * nys + dz * nzs;
+                            float tx = dx - dn * nxs, ty = dy - dn * nys, tz = dz - dn * nzs;
+                            px -= tx * friction; py -= ty * friction; pz -= tz * friction;
+                        }
+                    }
+                    sx[a] = px; sx[a + 1] = py; sx[a + 2] = pz;
+                }
+                else if (partnerMoved) { sx[a] = px; sx[a + 1] = py; sx[a + 2] = pz; }
+            }
+            if (count) Interlocked.Add(ref contactCounter, contacts);
+        }
+
+        const float CandidateRadius = .02f, CandidateSlack = .01f;
+        internal static float PrimitiveReach = .04f; // a sphere/capsule further than this from a node at frame start is skipped for that node
+
+        // Once per frame and region: for every node, the spheres and capsules close enough to touch
+        // it during this frame (the node stays near its start; colliders are this frame's poses).
+        // Each contact pass then tests a handful instead of every primitive.
+        void PreparePrimitiveCandidates(Region g, C2FastColliders c)
+        {
+            int o = g.Offset, count = 0; int[] items = g.PrimItems;
+            int ns = c.SphereCount, nc = c.CapsuleCount;
+            if (ns + nc == 0) { Array.Clear(g.PrimStart, 0, g.PrimStart.Length); return; }
+            float reach = PrimitiveReach;
+            for (int i = 0; i < g.N; ++i)
+            {
+                g.PrimStart[i] = count;
+                if (g.IsPin[i]) continue;
+                int a = (o + i) * 3; float px = x[a], py = x[a + 1], pz = x[a + 2];
+                for (int k = 0; k < ns; ++k)
+                {
+                    int b = k * 4; float r = c.Spheres[b + 3] + reach;
+                    float dx = px - c.Spheres[b], dy = py - c.Spheres[b + 1], dz = pz - c.Spheres[b + 2];
+                    if (dx * dx + dy * dy + dz * dz >= r * r) continue;
+                    if (count >= items.Length) { Array.Resize(ref g.PrimItems, items.Length * 2); items = g.PrimItems; }
+                    items[count++] = -1 - k;
+                }
+                float[] q = c.Capsules;
+                for (int k = 0; k < nc; ++k)
+                {
+                    int b = k * 7; float r = q[b + 6] + reach;
+                    float abx = q[b + 3] - q[b], aby = q[b + 4] - q[b + 1], abz = q[b + 5] - q[b + 2];
+                    float apx = px - q[b], apy = py - q[b + 1], apz = pz - q[b + 2];
+                    float ab2 = abx * abx + aby * aby + abz * abz;
+                    float u = ab2 > 1e-12f ? (apx * abx + apy * aby + apz * abz) / ab2 : 0f; u = u < 0 ? 0 : u > 1 ? 1 : u;
+                    float dx = apx - abx * u, dy = apy - aby * u, dz = apz - abz * u;
+                    if (dx * dx + dy * dy + dz * dz >= r * r) continue;
+                    if (count >= items.Length) { Array.Resize(ref g.PrimItems, items.Length * 2); items = g.PrimItems; }
+                    items[count++] = k;
+                }
+            }
+            g.PrimStart[g.N] = count;
+        }
+        // Capsules (other bodies) press with the same friction as props: against their own surface motion,
+        // so skin a moving end presses rides with it instead of sliding off round it (0.3.6 rev 8b).
+        internal static bool CapsuleFriction = true;
+        internal static float CapsuleSweepMax = .12f; // farther than this in one frame: a placement, not a sweep
+
+        void MatchCapsules(C2FastColliders c)
+        {
+            int nc = c.CapsuleCount; float[] q = c.Capsules;
+            if (capStart.Length < nc * 7) capStart = new float[Math.Max(nc, 8) * 7];
+            float far = CapsuleSweepMax * CapsuleSweepMax;
+            for (int k = 0; k < nc; ++k)
+            {
+                int b = k * 7, best = -1; float bd = far, r = q[b + 6];
+                for (int j = 0; j < capPrevCount; ++j)
+                {
+                    int e = j * 7; if (capPrev[e + 6] != r) continue;
+                    float ax = q[b] - capPrev[e], ay = q[b + 1] - capPrev[e + 1], az = q[b + 2] - capPrev[e + 2];
+                    float bx = q[b + 3] - capPrev[e + 3], by = q[b + 4] - capPrev[e + 4], bz = q[b + 5] - capPrev[e + 5];
+                    float d = Math.Max(ax * ax + ay * ay + az * az, bx * bx + by * by + bz * bz);
+                    if (d < bd) { bd = d; best = j; }
+                }
+                Array.Copy(best >= 0 ? capPrev : q, best >= 0 ? best * 7 : b, capStart, b, 7);
+            }
+        }
+
+        internal static int MaxCandidates = 12; // nearest triangles kept per skin node (0 = all)
+
+        // Once per frame and region: for every surface node near the meshes, keep only the
+        // triangles that could become its closest surface during this frame.
+        void PrepareMeshCandidates(Region g, C2FastColliders c)
+        {
+            int count = 0; int[] items = g.CandItems; int o = g.Offset;
+            bool any = c.Nx > 0 && c.TriangleCount > 0;
+            float bx0 = 0, by0 = 0, bz0 = 0, bx1 = 0, by1 = 0, bz1 = 0;
+            if (any) { bx0 = c.MinX; by0 = c.MinY; bz0 = c.MinZ; bx1 = c.MinX + c.Nx * c.Cell; by1 = c.MinY + c.Ny * c.Cell; bz1 = c.MinZ + c.Nz * c.Cell; }
+            float[] dist = candidateDistance;
+            for (int si = 0; si < g.Surface.Length; ++si)
+            {
+                g.CandStart[si] = count;
+                if (!any || g.IsPin[g.Surface[si]]) continue;
+                int a = (o + g.Surface[si]) * 3;
+                // Use the animated target: the node stays within MaxDeviation of it.
+                float px = tCur[a], py = tCur[a + 1], pz = tCur[a + 2];
+                float sx0 = x[a], sy0 = x[a + 1], sz0 = x[a + 2];
+                float r = CandidateRadius;
+                if (px + r < bx0 || px - r > bx1 || py + r < by0 || py - r > by1 || pz + r < bz0 || pz - r > bz1) continue;
+                int start = count;
+                float dmin = float.MaxValue;
+                int i0 = Math.Max(0, (int)Math.Floor((Math.Min(px, sx0) - r - c.MinX) / c.Cell)), i1 = Math.Min(c.Nx - 1, (int)Math.Floor((Math.Max(px, sx0) + r - c.MinX) / c.Cell));
+                int j0 = Math.Max(0, (int)Math.Floor((Math.Min(py, sy0) - r - c.MinY) / c.Cell)), j1 = Math.Min(c.Ny - 1, (int)Math.Floor((Math.Max(py, sy0) + r - c.MinY) / c.Cell));
+                int k0 = Math.Max(0, (int)Math.Floor((Math.Min(pz, sz0) - r - c.MinZ) / c.Cell)), k1 = Math.Min(c.Nz - 1, (int)Math.Floor((Math.Max(pz, sz0) + r - c.MinZ) / c.Cell));
+                if (i0 > i1 || j0 > j1 || k0 > k1) continue;
+                if (stamp == null || stamp.Length < c.TriangleCount) { stamp = new int[Math.Max(c.TriangleCount, 1024)]; stampValue = 0; }
+                if (++stampValue == int.MaxValue) { Array.Clear(stamp, 0, stamp.Length); stampValue = 1; }
+                for (int k = k0; k <= k1; ++k) for (int j = j0; j <= j1; ++j) for (int i = i0; i <= i1; ++i)
+                {
+                    int cell = (k * c.Ny + j) * c.Nx + i;
+                    for (int it = c.CellStart[cell], end = c.CellStart[cell + 1]; it < end; ++it)
+                    {
+                        int t = c.CellItems[it];
+                        if (stamp[t] == stampValue) continue; stamp[t] = stampValue;
+                        float qx, qy, qz; ClosestPoint(c, t, sx0, sy0, sz0, out qx, out qy, out qz);
+                        float dx = sx0 - qx, dy = sy0 - qy, dz = sz0 - qz, d = (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                        if (d > CandidateRadius) continue;
+                        if (count >= items.Length) { Array.Resize(ref g.CandItems, items.Length * 2); items = g.CandItems; }
+                        if (dist == null || dist.Length < items.Length) candidateDistance = dist = new float[items.Length];
+                        items[count] = t; dist[count] = d; ++count;
+                        if (d < dmin) dmin = d;
+                    }
+                }
+                // Prune to the triangles near the closest one, then keep only the nearest few: a
+                // finely tessellated body would otherwise give each node dozens of triangles to
+                // re-test in every contact pass of every substep.
+                int keep = start;
+                for (int q = start; q < count; ++q) if (dist[q] <= dmin + CandidateSlack) { items[keep] = items[q]; dist[keep] = dist[q]; ++keep; }
+                count = keep;
+                int cap = MaxCandidates;
+                if (cap > 0 && count - start > cap)
+                {
+                    for (int q = 0; q < cap; ++q)
+                    {
+                        int m = start + q;
+                        for (int w = m + 1; w < count; ++w) if (dist[w] < dist[m]) m = w;
+                        int ti = items[start + q]; items[start + q] = items[m]; items[m] = ti;
+                        float td = dist[start + q]; dist[start + q] = dist[m]; dist[m] = td;
+                    }
+                    count = start + cap;
+                }
+            }
+            g.CandStart[g.Surface.Length] = count;
+        }
+        [ThreadStatic] static float[] candidateDistance;
+
+        static bool ClosestCandidate(C2FastColliders c, Region g, int si, float px, float py, float pz,
+            out float qx, out float qy, out float qz, out float nx, out float ny, out float nz)
+        {
+            qx = qy = qz = nx = ny = nz = 0; float best = float.MaxValue, bestAlign = 0; bool found = false;
+            for (int it = g.CandStart[si], end = g.CandStart[si + 1]; it < end; ++it)
+            {
+                int t = g.CandItems[it];
+                float cx, cy, cz; ClosestPoint(c, t, px, py, pz, out cx, out cy, out cz);
+                float dx = px - cx, dy = py - cy, dz = pz - cz, d2 = dx * dx + dy * dy + dz * dz;
+                float tnx = c.Normals[t * 3], tny = c.Normals[t * 3 + 1], tnz = c.Normals[t * 3 + 2];
+                // Ties happen at shared edges/vertices: prefer the face the point lies most squarely over.
+                float align = Math.Abs(dx * tnx + dy * tny + dz * tnz);
+                if (d2 < best - 1e-10f || (d2 < best + 1e-10f && align > bestAlign))
+                {
+                    best = d2; bestAlign = align; found = true; qx = cx; qy = cy; qz = cz; nx = tnx; ny = tny; nz = tnz;
+                }
+            }
+            return found;
+        }
+
+        [ThreadStatic] static int[] stamp;
+        [ThreadStatic] static int stampValue;
+
+        static bool ClosestTriangle(C2FastColliders c, float px, float py, float pz, float radius,
+            out float qx, out float qy, out float qz, out float nx, out float ny, out float nz)
+        {
+            qx = qy = qz = nx = ny = nz = 0;
+            int i0 = (int)Math.Floor((px - radius - c.MinX) / c.Cell), i1 = (int)Math.Floor((px + radius - c.MinX) / c.Cell);
+            int j0 = (int)Math.Floor((py - radius - c.MinY) / c.Cell), j1 = (int)Math.Floor((py + radius - c.MinY) / c.Cell);
+            int k0 = (int)Math.Floor((pz - radius - c.MinZ) / c.Cell), k1 = (int)Math.Floor((pz + radius - c.MinZ) / c.Cell);
+            if (i1 < 0 || j1 < 0 || k1 < 0 || i0 >= c.Nx || j0 >= c.Ny || k0 >= c.Nz) return false;
+            i0 = Math.Max(0, i0); j0 = Math.Max(0, j0); k0 = Math.Max(0, k0);
+            i1 = Math.Min(c.Nx - 1, i1); j1 = Math.Min(c.Ny - 1, j1); k1 = Math.Min(c.Nz - 1, k1);
+            if (stamp == null || stamp.Length < c.TriangleCount) { stamp = new int[Math.Max(c.TriangleCount, 1024)]; stampValue = 0; }
+            if (++stampValue == int.MaxValue) { Array.Clear(stamp, 0, stamp.Length); stampValue = 1; }
+            float best = radius * radius; bool found = false;
+            for (int k = k0; k <= k1; ++k) for (int j = j0; j <= j1; ++j) for (int i = i0; i <= i1; ++i)
+            {
+                int cell = (k * c.Ny + j) * c.Nx + i;
+                for (int it = c.CellStart[cell], end = c.CellStart[cell + 1]; it < end; ++it)
+                {
+                    int t = c.CellItems[it];
+                    if (stamp[t] == stampValue) continue; stamp[t] = stampValue;
+                    float cx, cy, cz; ClosestPoint(c, t, px, py, pz, out cx, out cy, out cz);
+                    float dx = px - cx, dy = py - cy, dz = pz - cz, d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 < best)
+                    {
+                        best = d2; found = true; qx = cx; qy = cy; qz = cz;
+                        nx = c.Normals[t * 3]; ny = c.Normals[t * 3 + 1]; nz = c.Normals[t * 3 + 2];
+                    }
+                }
+            }
+            return found;
+        }
+
+        // Ericson, Real-Time Collision Detection 5.1.5.
+        static void ClosestPoint(C2FastColliders c, int t, float px, float py, float pz, out float rx, out float ry, out float rz)
+        {
+            float[] v = c.Vertices; int a = c.Triangles[t * 3] * 3, b = c.Triangles[t * 3 + 1] * 3, d = c.Triangles[t * 3 + 2] * 3;
+            float ax = v[a], ay = v[a + 1], az = v[a + 2];
+            float abx = v[b] - ax, aby = v[b + 1] - ay, abz = v[b + 2] - az;
+            float acx = v[d] - ax, acy = v[d + 1] - ay, acz = v[d + 2] - az;
+            float apx = px - ax, apy = py - ay, apz = pz - az;
+            float d1 = abx * apx + aby * apy + abz * apz, d2 = acx * apx + acy * apy + acz * apz;
+            if (d1 <= 0 && d2 <= 0) { rx = ax; ry = ay; rz = az; return; }
+            float bpx = px - v[b], bpy = py - v[b + 1], bpz = pz - v[b + 2];
+            float d3 = abx * bpx + aby * bpy + abz * bpz, d4 = acx * bpx + acy * bpy + acz * bpz;
+            if (d3 >= 0 && d4 <= d3) { rx = v[b]; ry = v[b + 1]; rz = v[b + 2]; return; }
+            float vc = d1 * d4 - d3 * d2;
+            if (vc <= 0 && d1 >= 0 && d3 <= 0) { float w = d1 / (d1 - d3); rx = ax + w * abx; ry = ay + w * aby; rz = az + w * abz; return; }
+            float cpx = px - v[d], cpy = py - v[d + 1], cpz = pz - v[d + 2];
+            float d5 = abx * cpx + aby * cpy + abz * cpz, d6 = acx * cpx + acy * cpy + acz * cpz;
+            if (d6 >= 0 && d5 <= d6) { rx = v[d]; ry = v[d + 1]; rz = v[d + 2]; return; }
+            float vb = d5 * d2 - d1 * d6;
+            if (vb <= 0 && d2 >= 0 && d6 <= 0) { float w = d2 / (d2 - d6); rx = ax + w * acx; ry = ay + w * acy; rz = az + w * acz; return; }
+            float va = d3 * d6 - d5 * d4;
+            if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0)
+            {
+                float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+                rx = v[b] + w * (v[d] - v[b]); ry = v[b + 1] + w * (v[d + 1] - v[b + 1]); rz = v[b + 2] + w * (v[d + 2] - v[b + 2]); return;
+            }
+            float denom = 1f / (va + vb + vc), vv = vb * denom, ww = vc * denom;
+            rx = ax + abx * vv + acx * ww; ry = ay + aby * vv + acy * ww; rz = az + abz * vv + acz * ww;
+        }
+
+        static float Dist(float[] p, int i, int j)
+        {
+            int a = i * 3, b = j * 3;
+            float dx = p[a] - p[b], dy = p[a + 1] - p[b + 1], dz = p[a + 2] - p[b + 2];
+            return (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        static float Volume(float[] p, int o, int i0, int i1, int i2, int i3)
+        {
+            int a = (o + i0) * 3, b = (o + i1) * 3, c = (o + i2) * 3, d = (o + i3) * 3;
+            float e1x = p[b] - p[a], e1y = p[b + 1] - p[a + 1], e1z = p[b + 2] - p[a + 2];
+            float e2x = p[c] - p[a], e2y = p[c + 1] - p[a + 1], e2z = p[c + 2] - p[a + 2];
+            float e3x = p[d] - p[a], e3y = p[d + 1] - p[a + 1], e3z = p[d + 2] - p[a + 2];
+            return (e1x * (e2y * e3z - e2z * e3y) + e1y * (e2z * e3x - e2x * e3z) + e1z * (e2x * e3y - e2y * e3x)) / 6f;
+        }
+    }
+}

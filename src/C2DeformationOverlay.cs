@@ -1,0 +1,390 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using System.Threading;
+using UnityEngine;
+
+namespace StudioSoftBody
+{
+    // Main-thread presentation only. This component neither owns simulation nor
+    // changes a Transform, Mesh, Collider, camera or input state. The host can
+    // keep it on one stable GameObject outside character/render-clone hierarchies.
+    public sealed class C2DeformationOverlay : MonoBehaviour, IDisposable
+    {
+        private const int MaxMeshLines = 8000, MaxPinLines = 1200, MaxColliderLines = 2800;
+        private const int CircleSteps = 32, HemisphereSteps = 16, MaxTriangleInspections = 48000;
+        private const float PinHalfSize = 0.005f;
+        private static readonly Color SimulatedColor = new Color(0.1f, 0.9f, 1f, 0.9f);
+        private static readonly Color NativeColor = new Color(1f, 0.6f, 0.1f, 0.9f);
+        private static readonly Color PinColor = new Color(1f, 0.95f, 0.1f, 1f);
+        private static readonly Color ColliderColor = new Color(0.3f, 1f, 0.45f, 0.8f);
+        // The exporter uses this fixed vertex order for its affine-baked boxes.
+        private static readonly int[] BoxEdges =
+        { 0,1, 1,2, 2,3, 3,0, 4,5, 5,6, 6,7, 7,4, 0,4, 1,5, 2,6, 3,7 };
+
+        private struct Line
+        {
+            internal Vector3 A, B;
+            internal Color Color;
+            internal Line(Vector3 a, Vector3 b, Color color) { A = a; B = b; Color = color; }
+        }
+
+        private readonly List<Line> lines = new List<Line>(MaxMeshLines + MaxPinLines + MaxColliderLines);
+        private readonly HashSet<ulong> edges = new HashSet<ulong>();
+        private readonly HashSet<int> pins = new HashSet<int>();
+        private Material material;
+        private C2DeformationDebugFrame lastFrame;
+        private bool meshVisible, pinsVisible, collidersVisible, disposed;
+        private int mainThreadId, meshLines, pinLines, colliderLines, invalid, unsupported, triangleInspections;
+        private bool meshTruncated, pinsTruncated, collidersTruncated;
+        private string summary = "Deformation overlay: no frame";
+        private string renderIssue = "";
+
+        // The host may supply Studio's actual main camera explicitly. A missing
+        // override follows Camera.main on each render, including camera changes.
+        internal Camera RenderCamera { get; set; }
+        internal string Summary { get { return summary + renderIssue; } }
+        internal string VisibilityIssue { get { return !String.IsNullOrEmpty(renderIssue)?renderIssue.Trim():
+            meshTruncated||pinsTruncated||collidersTruncated?"Overlay line limit reached; some outlines omitted.":""; } }
+
+        private void Awake() { mainThreadId = Thread.CurrentThread.ManagedThreadId; }
+        private bool OnMainThread { get { return mainThreadId != 0 && Thread.CurrentThread.ManagedThreadId == mainThreadId; } }
+
+        internal void SetFrame(C2DeformationDebugFrame frame, bool showMesh, bool showPins, bool showColliders)
+        { SetFrame(frame, null, showMesh, showPins, showColliders); }
+
+        // nodes: positions to draw (re-anchored to the current pose), or null for the frame's own.
+        internal void SetFrame(C2DeformationDebugFrame frame, float[] nodes, bool showMesh, bool showPins, bool showColliders)
+        {
+            // Awake and every caller must run on Unity's main thread. In
+            // particular, a worker must never cause even a Shader/Camera call.
+            if (!OnMainThread || disposed) return;
+            if (frame == null) { Clear(); return; }
+            if (nodes == null) nodes = frame.WorldNodes;
+            if (ReferenceEquals(lastFrame, frame) && ReferenceEquals(nodes, frame.WorldNodes) && meshVisible == showMesh &&
+                pinsVisible == showPins && collidersVisible == showColliders) return;
+            ResetLines();
+            lastFrame = frame;
+            meshVisible = showMesh; pinsVisible = showPins; collidersVisible = showColliders;
+            if (showMesh)
+                AddTriangles(nodes, frame.Triangles, Vector3.zero, Quaternion.identity,
+                    false, frame.Simulated ? SimulatedColor : NativeColor, MaxMeshLines, ref meshTruncated);
+            meshLines = lines.Count;
+            if (showPins) AddPins(nodes, frame.Pins);
+            pinLines = lines.Count - meshLines;
+            if (showColliders) AddColliders(frame.Collisions);
+            colliderLines = lines.Count - meshLines - pinLines;
+            BuildSummary(frame);
+        }
+
+        internal void Clear()
+        {
+            if (!OnMainThread) return;
+            ResetLines(); lastFrame = null;
+            summary = "Deformation overlay: no frame";
+        }
+
+        private void ResetLines()
+        {
+            lines.Clear(); edges.Clear(); pins.Clear();
+            meshLines = pinLines = colliderLines = invalid = unsupported = triangleInspections = 0;
+            meshTruncated = pinsTruncated = collidersTruncated = false;
+            renderIssue = "";
+        }
+
+        private void AddPins(float[] nodes, int[] indices)
+        {
+            if (nodes == null || nodes.Length % 3 != 0 || indices == null) { ++invalid; return; }
+            int start = lines.Count;
+            // Also bound malformed/duplicate input scans, which may emit no lines.
+            int inspected = Math.Min(indices.Length, MaxPinLines * 4);
+            for (int i = 0; i < inspected; ++i)
+            {
+                if (lines.Count - start + 3 > MaxPinLines) { pinsTruncated = true; return; }
+                int index = indices[i];
+                if (!pins.Add(index)) continue;
+                Vector3 point;
+                if (!TryPoint(nodes, index, out point)) { ++invalid; continue; }
+                AddLine(point - Vector3.right * PinHalfSize, point + Vector3.right * PinHalfSize, PinColor);
+                AddLine(point - Vector3.up * PinHalfSize, point + Vector3.up * PinHalfSize, PinColor);
+                AddLine(point - Vector3.forward * PinHalfSize, point + Vector3.forward * PinHalfSize, PinColor);
+            }
+            if (inspected < indices.Length) pinsTruncated = true;
+        }
+
+        private void AddTriangles(float[] vertices, int[] triangles, Vector3 position, Quaternion rotation,
+            bool applyRigidPose, Color color, int budget, ref bool truncated)
+        {
+            if (vertices == null || vertices.Length % 3 != 0 || triangles == null || triangles.Length % 3 != 0)
+            { ++invalid; return; }
+            edges.Clear();
+            int start = lines.Count;
+            int inspected = Math.Min(triangles.Length / 3,
+                Math.Min(Math.Max(256, budget * 4), MaxTriangleInspections - triangleInspections));
+            for (int i = 0; i < inspected; ++i)
+            {
+                if (lines.Count - start >= budget) { truncated = true; return; }
+                ++triangleInspections;
+                int offset = i * 3;
+                int ia = triangles[offset], ib = triangles[offset + 1], ic = triangles[offset + 2];
+                Vector3 a, b, c;
+                if (!TryPoint(vertices, ia, out a) || !TryPoint(vertices, ib, out b) || !TryPoint(vertices, ic, out c))
+                { ++invalid; continue; }
+                if (applyRigidPose)
+                {
+                    a = position + rotation * a; b = position + rotation * b; c = position + rotation * c;
+                    if (!Finite(a) || !Finite(b) || !Finite(c)) { ++invalid; continue; }
+                }
+                if (!AddEdge(ia, ib, a, b, color, start, budget) ||
+                    !AddEdge(ib, ic, b, c, color, start, budget) ||
+                    !AddEdge(ic, ia, c, a, color, start, budget)) { truncated = true; return; }
+            }
+            if (inspected < triangles.Length / 3) truncated = true;
+        }
+
+        private bool AddEdge(int ia, int ib, Vector3 a, Vector3 b, Color color, int start, int budget)
+        {
+            if (ia == ib) return true;
+            int low = Math.Min(ia, ib), high = Math.Max(ia, ib);
+            ulong key = ((ulong)(uint)low << 32) | (uint)high;
+            if (edges.Contains(key)) return true;
+            if (lines.Count - start >= budget) return false;
+            edges.Add(key); AddLine(a, b, color); return true;
+        }
+
+        private void AddColliders(C2NativeCollisionSnapshot snapshot)
+        {
+            if (snapshot == null || snapshot.Colliders == null) return;
+            int start = lines.Count;
+            // The exporter admits at most 256. Do not trust a malformed external
+            // frame to keep this main-thread presentation pass bounded.
+            int inspected = Math.Min(snapshot.Colliders.Length, 256);
+            for (int i = 0; i < inspected; ++i)
+            {
+                C2NativeCollisionFrame frame = snapshot.Colliders[i];
+                C2NativeCollisionGeometry shape = frame == null ? null : frame.Geometry;
+                if (shape == null) { ++invalid; continue; }
+                // Unsupported raw native geometry is retained for inspection by
+                // the exporter, but must not become a claimed physical outline.
+                if (!shape.RigidDefinitionSupported) { ++unsupported; continue; }
+                Vector3 position; Quaternion rotation;
+                if (!TryPose(frame.RigidPose, out position, out rotation)) { ++invalid; continue; }
+                int remaining = MaxColliderLines - (lines.Count - start);
+                if (remaining <= 0) { collidersTruncated = true; return; }
+                if (shape.Kind == "mesh")
+                {
+                    float[] meshVertices = shape.DeformingMesh ? frame.DeformingVertices : shape.RigidVertices;
+                    if (meshVertices == null || shape.RigidVertices == null || meshVertices.Length != shape.RigidVertices.Length)
+                    { ++invalid; continue; }
+                    AddTriangles(meshVertices, shape.RigidTriangles, position, rotation,
+                        true, ColliderColor, remaining, ref collidersTruncated);
+                    if (collidersTruncated) return;
+                }
+                else if (shape.Kind == "box")
+                {
+                    if (shape.RigidVertices == null || shape.RigidVertices.Length != 24) { ++invalid; continue; }
+                    Vector3[] corners = new Vector3[8]; bool valid = true;
+                    for (int j = 0; j < corners.Length; ++j)
+                    {
+                        Vector3 corner;
+                        if (!TryPoint(shape.RigidVertices, j, out corner)) { valid = false; break; }
+                        corners[j] = position + rotation * corner;
+                        if (!Finite(corners[j])) { valid = false; break; }
+                    }
+                    if (!valid) { ++invalid; continue; }
+                    if (remaining < BoxEdges.Length / 2) { collidersTruncated = true; return; }
+                    for (int j = 0; j < BoxEdges.Length; j += 2)
+                        AddLine(corners[BoxEdges[j]], corners[BoxEdges[j + 1]], ColliderColor);
+                }
+                else if (shape.Kind == "sphere" || shape.Kind == "capsule")
+                {
+                    Vector3 center;
+                    if (shape.RigidCenter == null || shape.RigidCenter.Length != 3 ||
+                        !TryPoint(shape.RigidCenter, 0, out center) || !Finite(shape.RigidRadius) || shape.RigidRadius <= 0f)
+                    { ++invalid; continue; }
+                    center = position + rotation * center;
+                    if (!Finite(center)) { ++invalid; continue; }
+                    if (shape.Kind == "sphere")
+                    {
+                        if (remaining < CircleSteps * 3) { collidersTruncated = true; return; }
+                        AddSphere(center, rotation, shape.RigidRadius);
+                    }
+                    else
+                    {
+                        Vector3 axis;
+                        if (shape.RigidCapsuleAxis == null || shape.RigidCapsuleAxis.Length != 3 ||
+                            !TryPoint(shape.RigidCapsuleAxis, 0, out axis) || axis.sqrMagnitude < 1e-12f ||
+                            !Finite(axis.sqrMagnitude) || !Finite(shape.RigidHeight) ||
+                            shape.RigidHeight < 2f * shape.RigidRadius)
+                        { ++invalid; continue; }
+                        axis = rotation * (axis / Mathf.Sqrt(axis.sqrMagnitude));
+                        float half = shape.RigidHeight * 0.5f - shape.RigidRadius;
+                        int needed = half == 0f ? CircleSteps * 3 : CircleSteps * 2 + HemisphereSteps * 4 + 4;
+                        if (remaining < needed) { collidersTruncated = true; return; }
+                        if (half == 0f) AddSphere(center, rotation, shape.RigidRadius);
+                        else AddCapsule(center, axis, half, shape.RigidRadius);
+                    }
+                }
+                else ++unsupported;
+            }
+            if (inspected < snapshot.Colliders.Length) collidersTruncated = true;
+        }
+
+        private void AddSphere(Vector3 center, Quaternion rotation, float radius)
+        {
+            Vector3 x = rotation * Vector3.right, y = rotation * Vector3.up, z = rotation * Vector3.forward;
+            AddCircle(center, x, y, radius); AddCircle(center, x, z, radius); AddCircle(center, y, z, radius);
+        }
+
+        private void AddCapsule(Vector3 center, Vector3 axis, float half, float radius)
+        {
+            Vector3 helper = Mathf.Abs(Vector3.Dot(axis, Vector3.up)) < 0.9f ? Vector3.up : Vector3.right;
+            Vector3 u = Vector3.Cross(axis, helper).normalized, v = Vector3.Cross(axis, u).normalized;
+            Vector3 top = center + axis * half, bottom = center - axis * half;
+            AddCircle(top, u, v, radius); AddCircle(bottom, u, v, radius);
+            AddLine(top + u * radius, bottom + u * radius, ColliderColor);
+            AddLine(top - u * radius, bottom - u * radius, ColliderColor);
+            AddLine(top + v * radius, bottom + v * radius, ColliderColor);
+            AddLine(top - v * radius, bottom - v * radius, ColliderColor);
+            AddHemisphere(top, u, axis, radius); AddHemisphere(top, v, axis, radius);
+            AddHemisphere(bottom, u, -axis, radius); AddHemisphere(bottom, v, -axis, radius);
+        }
+
+        private void AddCircle(Vector3 center, Vector3 u, Vector3 v, float radius)
+        {
+            Vector3 previous = center + u * radius;
+            for (int i = 1; i <= CircleSteps; ++i)
+            {
+                float angle = 2f * Mathf.PI * i / CircleSteps;
+                Vector3 next = center + (u * Mathf.Cos(angle) + v * Mathf.Sin(angle)) * radius;
+                AddLine(previous, next, ColliderColor); previous = next;
+            }
+        }
+
+        private void AddHemisphere(Vector3 center, Vector3 radial, Vector3 outward, float radius)
+        {
+            Vector3 previous = center + radial * radius;
+            for (int i = 1; i <= HemisphereSteps; ++i)
+            {
+                float angle = Mathf.PI * i / HemisphereSteps;
+                Vector3 next = center + (radial * Mathf.Cos(angle) + outward * Mathf.Sin(angle)) * radius;
+                AddLine(previous, next, ColliderColor); previous = next;
+            }
+        }
+
+        private void AddLine(Vector3 a, Vector3 b, Color color)
+        {
+            if (!Finite(a) || !Finite(b)) { ++invalid; return; }
+            lines.Add(new Line(a, b, color));
+        }
+
+        private void BuildSummary(C2DeformationDebugFrame frame)
+        {
+            StringBuilder text = new StringBuilder();
+            text.Append(frame.Simulated ? "SIMULATED (cyan)" : "UNSIMULATED (amber)");
+            text.Append("; sequence ").Append(frame.Sequence);
+            text.Append("; simulation ").Append(frame.SimulationSeconds.ToString("0.000", CultureInfo.InvariantCulture));
+            text.Append("s; lag ").Append(frame.LagSeconds.ToString("0.000", CultureInfo.InvariantCulture)).Append("s");
+            text.Append("\nOverlay lines: mesh ").Append(meshLines).Append("; pins ").Append(pinLines);
+            text.Append("; colliders ").Append(colliderLines);
+            text.Append("; skipped invalid ").Append(invalid).Append("; unsupported shapes ").Append(unsupported);
+            if (meshTruncated || pinsTruncated || collidersTruncated)
+            {
+                text.Append("\nOverlay truncated (line/inspection limit):");
+                if (meshTruncated) text.Append(" mesh (8000 lines)");
+                if (pinsTruncated) text.Append(" pins (1200 lines)");
+                if (collidersTruncated) text.Append(" colliders (2800 lines)");
+                text.Append("; maximum 12000 lines; omitted geometry is not shown");
+            }
+            if (collidersVisible)
+            {
+                C2NativeCollisionSnapshot snapshot = frame.Collisions;
+                text.Append("\nCollision snapshot: ");
+                if (snapshot == null) text.Append("unavailable");
+                else text.Append(snapshot.Status);
+            }
+            if (!String.IsNullOrEmpty(frame.Status)) text.Append("\n").Append(frame.Status);
+            summary = text.ToString();
+        }
+
+        private void OnRenderObject()
+        {
+            if (!OnMainThread || disposed || lines.Count == 0) return;
+            Camera current = Camera.current;
+            Camera target = RenderCamera != null ? RenderCamera : Camera.main;
+            if (current == null || target == null || current != target) return;
+            if (!EnsureMaterial()) return;
+            if (!material.SetPass(0)) { renderIssue = "\nOverlay shader pass unavailable"; return; }
+            renderIssue = "";
+            GL.PushMatrix();
+            try
+            {
+                // Vertices already are world-space. Do not apply the overlay
+                // GameObject matrix or a second copy of collision ShapeAffine.
+                GL.MultMatrix(Matrix4x4.identity);
+                GL.Begin(GL.LINES);
+                try
+                {
+                    for (int i = 0; i < lines.Count; ++i)
+                    {
+                        Line line = lines[i];
+                        GL.Color(line.Color); GL.Vertex(line.A); GL.Vertex(line.B);
+                    }
+                }
+                finally { GL.End(); }
+            }
+            finally { GL.PopMatrix(); }
+        }
+
+        private bool EnsureMaterial()
+        {
+            if (material != null) return true;
+            Shader shader = Shader.Find("Hidden/Internal-Colored");
+            if (shader == null) { renderIssue = "\nOverlay shader Hidden/Internal-Colored unavailable"; return false; }
+            material = new Material(shader);
+            material.hideFlags = HideFlags.HideAndDontSave;
+            material.SetInt("_SrcBlend", 5);  // SrcAlpha
+            material.SetInt("_DstBlend", 10); // OneMinusSrcAlpha
+            material.SetInt("_Cull", 0);
+            material.SetInt("_ZWrite", 0);
+            material.SetInt("_ZTest", 8); // Always: inspection lines remain visible through the scene.
+            return true;
+        }
+
+        private static bool TryPoint(float[] values, int index, out Vector3 point)
+        {
+            point = Vector3.zero;
+            if (values == null || index < 0 || index >= values.Length / 3) return false;
+            int offset = index * 3;
+            point = new Vector3(values[offset], values[offset + 1], values[offset + 2]);
+            return Finite(point);
+        }
+
+        private static bool TryPose(float[] values, out Vector3 position, out Quaternion rotation)
+        {
+            position = Vector3.zero; rotation = Quaternion.identity;
+            if (values == null || values.Length != 7) return false;
+            for (int i = 0; i < values.Length; ++i) if (!Finite(values[i])) return false;
+            double length = Math.Sqrt((double)values[3]*values[3] + (double)values[4]*values[4] +
+                (double)values[5]*values[5] + (double)values[6]*values[6]);
+            if (Double.IsNaN(length) || Double.IsInfinity(length) || length < 1e-12) return false;
+            position = new Vector3(values[0], values[1], values[2]);
+            rotation = new Quaternion((float)(values[3]/length), (float)(values[4]/length),
+                (float)(values[5]/length), (float)(values[6]/length));
+            return true;
+        }
+
+        private static bool Finite(float value) { return !Single.IsNaN(value) && !Single.IsInfinity(value); }
+        private static bool Finite(Vector3 value) { return Finite(value.x) && Finite(value.y) && Finite(value.z); }
+        private void OnDisable() { Clear(); }
+        private void OnDestroy() { Dispose(); }
+        public void Dispose()
+        {
+            if (!OnMainThread || disposed) return;
+            Clear(); disposed = true; RenderCamera = null;
+            if (material != null) { Destroy(material); material = null; }
+            summary = "Deformation overlay: disposed";
+        }
+    }
+}

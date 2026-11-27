@@ -1,0 +1,247 @@
+using System;
+using System.Collections.Generic;
+using Studio;
+using UnityEngine;
+
+namespace StudioSoftBody
+{
+    // Other characters as simple bone capsules (main thread only). Each character is measured once
+    // from its own skin (CPU-skinned body, face, penis and testicle meshes): every capsule follows two
+    // joints and gets the typical distance of the skin around that bone. Per frame only joint
+    // positions are read, so contact with another character costs almost nothing, instead of baking
+    // and searching its full triangle mesh every frame.
+    //   torso: two side-by-side capsules per spine segment (a flat, wide chest)
+    //   arms, hands, fingers, legs, feet, neck, a partner's breasts, the penis chain: one capsule each
+    //   head, testicles: spheres
+    internal sealed class C2BoneCapsules
+    {
+        internal static bool Enabled = true;
+        const float Percentile = .55f, RescanSeconds = 2f, Range = 3f;
+
+        sealed class Cap
+        {
+            internal Transform A, B;        // joints; B null for a sphere
+            internal Vector3 LocalA;         // offset in A's local space (slab side, sphere centre)
+            internal float Radius;
+            internal Renderer Gate;         // shown only while this renderer is visible (penis)
+            internal int Group;             // measurement source: 0 body, 1 face, 2 penis, 3 testicles
+            internal bool Slab, Sphere;
+        }
+        sealed class Character
+        {
+            internal OCIChar Actor; internal Transform Root;
+            internal readonly List<Cap> Caps = new List<Cap>();
+            internal int BodyVertices = -1; internal bool Measured;
+        }
+
+        readonly Dictionary<int, Character> characters = new Dictionary<int, Character>();
+        readonly List<int> gone = new List<int>();
+        float nextScan;
+        internal float[] Data = new float[7 * 64];
+        internal int Count;
+        internal string Note = "character capsules: none";
+
+        // World capsules (ax ay az bx by bz r) of every other character near the query box.
+        internal void Update(OCIChar own, Bounds query)
+        {
+            Count = 0;
+            if (!Enabled || !Studio.Studio.IsInstance()) return;
+            if (Time.realtimeSinceStartup >= nextScan) Rescan(own, query.center);
+            int caps = 0, chars = 0;
+            foreach (Character c in characters.Values)
+            {
+                if (c.Root == null || !c.Root.gameObject.activeInHierarchy) continue;
+                if ((c.Root.position - query.center).sqrMagnitude > Range * Range) continue;
+                if (!c.Measured) Measure(c);
+                if (!c.Measured) continue;
+                chars++;
+                foreach (Cap cap in c.Caps)
+                {
+                    if (cap.A == null || (cap.B == null && !cap.Sphere)) continue;
+                    if (cap.Gate != null && !(cap.Gate.enabled && cap.Gate.gameObject.activeInHierarchy)) continue;
+                    Vector3 a, b;
+                    if (cap.Sphere) { a = b = cap.A.TransformPoint(cap.LocalA); }
+                    else if (cap.Slab) { Vector3 off = cap.A.TransformVector(cap.LocalA); a = cap.A.position + off; b = cap.B.position + off; }
+                    else { a = cap.A.position; b = cap.B.position; }
+                    float r = cap.Radius;
+                    Vector3 lo = Vector3.Min(a, b) - new Vector3(r, r, r), hi = Vector3.Max(a, b) + new Vector3(r, r, r);
+                    if (hi.x < query.min.x || lo.x > query.max.x || hi.y < query.min.y || lo.y > query.max.y || hi.z < query.min.z || lo.z > query.max.z) continue;
+                    if ((Count + 1) * 7 > Data.Length) Array.Resize(ref Data, Data.Length * 2);
+                    int o = Count++ * 7;
+                    Data[o] = a.x; Data[o + 1] = a.y; Data[o + 2] = a.z; Data[o + 3] = b.x; Data[o + 4] = b.y; Data[o + 5] = b.z; Data[o + 6] = r;
+                    caps++;
+                }
+            }
+            Note = "character capsules: " + chars + " characters, " + caps + " capsules near";
+        }
+
+        void Rescan(OCIChar own, Vector3 centre)
+        {
+            nextScan = Time.realtimeSinceStartup + RescanSeconds;
+            gone.Clear(); foreach (int id in characters.Keys) gone.Add(id);
+            foreach (ObjectCtrlInfo info in Studio.Studio.Instance.dicObjectCtrl.Values)
+            {
+                OCIChar actor = info as OCIChar;
+                if (actor == null || ReferenceEquals(actor, own) || actor.charInfo == null) continue;
+                int id = actor.charInfo.GetInstanceID();
+                gone.Remove(id);
+                Character c;
+                if (!characters.TryGetValue(id, out c)) characters[id] = c = new Character { Actor = actor, Root = actor.charInfo.transform };
+                else if (c.Measured)
+                {
+                    // Re-measure when the body mesh changed (another outfit or body).
+                    SkinnedMeshRenderer body = FindSkin(c.Root, "o_body_a");
+                    int n = body != null && body.sharedMesh != null ? body.sharedMesh.vertexCount : -1;
+                    if (n != c.BodyVertices) c.Measured = false;
+                }
+            }
+            foreach (int id in gone) characters.Remove(id);
+        }
+
+        static SkinnedMeshRenderer FindSkin(Transform root, string name)
+        {
+            foreach (SkinnedMeshRenderer r in root.GetComponentsInChildren<SkinnedMeshRenderer>(true)) if (r.name == name) return r;
+            return null;
+        }
+
+        void Measure(Character c)
+        {
+            c.Caps.Clear(); c.Measured = false;
+            Dictionary<string, Transform> bone = new Dictionary<string, Transform>();
+            foreach (Transform t in c.Root.GetComponentsInChildren<Transform>(true)) if (!bone.ContainsKey(t.name)) bone[t.name] = t;
+            Func<string, Transform> J = n => { Transform t; return bone.TryGetValue(n, out t) ? t : null; };
+            Action<string, string, int> seg = (a, b, g) => { Transform ta = J(a), tb = J(b); if (ta != null && tb != null && (ta.position - tb.position).magnitude > .01f) c.Caps.Add(new Cap { A = ta, B = tb, Group = g }); };
+            foreach (string s in new[] { "L", "R" })
+            {
+                seg("cf_j_arm00_" + s, "cf_j_forearm01_" + s, 0);
+                seg("cf_j_forearm01_" + s, "cf_j_hand_" + s, 0);
+                seg("cf_j_hand_" + s, "cf_j_middle01_" + s, 0);
+                foreach (string f in new[] { "thumb", "index", "middle", "ring", "little" })
+                    for (int k = 1; k <= 3; ++k) seg("cf_j_" + f + "0" + k + "_" + s, "cf_j_" + f + "0" + (k + 1) + "_" + s, 0);
+                seg("cf_j_thigh00_" + s, "cf_j_leg01_" + s, 0);
+                seg("cf_j_leg01_" + s, "cf_j_leg03_" + s, 0);
+                seg("cf_j_foot_" + s, "cf_j_toes_" + s, 0);
+                seg("cf_j_bust01_" + s, "cf_j_bust03_" + s, 0);
+            }
+            seg("cf_j_neck", "cf_j_head", 0);
+            string[] spine = { "cf_j_waist01", "cf_j_spine01", "cf_j_spine02", "cf_j_spine03", "cf_j_neck" };
+            for (int i = 0; i + 1 < spine.Length; ++i)
+            {
+                Transform ta = J(spine[i]), tb = J(spine[i + 1]);
+                if (ta == null || tb == null || (ta.position - tb.position).magnitude < .02f) continue;
+                c.Caps.Add(new Cap { A = ta, B = tb, Slab = true, Group = 0 });
+            }
+            Transform head = J("cf_j_head"); if (head != null) c.Caps.Add(new Cap { A = head, Sphere = true, Group = 1 });
+            // Penis chain: cm_J_dan1xx_00 joints in number order.
+            List<KeyValuePair<int, Transform>> dan = new List<KeyValuePair<int, Transform>>();
+            foreach (KeyValuePair<string, Transform> p in bone)
+            {
+                string n = p.Key; int num;
+                if (n.StartsWith("cm_J_dan1") && n.EndsWith("_00") && n.Length == 14 && int.TryParse(n.Substring(8, 3), out num) && num <= 109) dan.Add(new KeyValuePair<int, Transform>(num, p.Value));
+            }
+            dan.Sort((x, y) => x.Key.CompareTo(y.Key));
+            SkinnedMeshRenderer penis = FindSkin(c.Root, "o_dankon"), balls = FindSkin(c.Root, "o_dan_f");
+            for (int i = 0; i + 1 < dan.Count; ++i)
+                if ((dan[i].Value.position - dan[i + 1].Value.position).magnitude > .005f)
+                    c.Caps.Add(new Cap { A = dan[i].Value, B = dan[i + 1].Value, Group = 2, Gate = penis });
+            foreach (string s in new[] { "L", "R" }) { Transform t = J("cm_J_dan_f_" + s); if (t != null) c.Caps.Add(new Cap { A = t, Sphere = true, Group = 3, Gate = balls }); }
+
+            // Measure radii from the skin.
+            SkinnedMeshRenderer body = FindSkin(c.Root, "o_body_a");
+            if (body == null || body.sharedMesh == null) { Note = "character capsules: no body mesh on " + c.Root.name; return; }
+            c.BodyVertices = body.sharedMesh.vertexCount;
+            Vector3 lateral = c.Root.right;
+            MeasureGroup(c, Skin(body), 0, lateral);
+            SkinnedMeshRenderer face = FindSkin(c.Root, "cf_O_face");
+            if (face != null) MeasureGroup(c, Skin(face), 1, lateral);
+            if (penis != null) MeasureGroup(c, Skin(penis), 2, lateral);
+            if (balls != null) MeasureGroup(c, Skin(balls), 3, lateral);
+            c.Caps.RemoveAll(cap => !(cap.Radius > .002f));
+            c.Measured = c.Caps.Count > 0;
+        }
+
+        // CPU-skinned world positions of a skinned mesh's vertices (once, at measurement).
+        static Vector3[] Skin(SkinnedMeshRenderer r)
+        {
+            Mesh m = r.sharedMesh; if (m == null) return new Vector3[0];
+            Vector3[] v = m.vertices; BoneWeight[] w = m.boneWeights; Matrix4x4[] bind = m.bindposes; Transform[] bones = r.bones;
+            if (w == null || w.Length != v.Length || bones == null) return new Vector3[0];
+            Matrix4x4[] map = new Matrix4x4[bones.Length];
+            for (int i = 0; i < bones.Length; ++i) map[i] = bones[i] != null && i < bind.Length ? bones[i].localToWorldMatrix * bind[i] : Matrix4x4.zero;
+            Vector3[] o = new Vector3[v.Length];
+            for (int i = 0; i < v.Length; ++i)
+            {
+                BoneWeight b = w[i]; Vector3 p = Vector3.zero;
+                if (b.weight0 > 0) p += map[b.boneIndex0].MultiplyPoint3x4(v[i]) * b.weight0;
+                if (b.weight1 > 0) p += map[b.boneIndex1].MultiplyPoint3x4(v[i]) * b.weight1;
+                if (b.weight2 > 0) p += map[b.boneIndex2].MultiplyPoint3x4(v[i]) * b.weight2;
+                if (b.weight3 > 0) p += map[b.boneIndex3].MultiplyPoint3x4(v[i]) * b.weight3;
+                o[i] = p;
+            }
+            return o;
+        }
+
+        // Assign each vertex to the nearest capsule axis of the group; radius = typical distance.
+        static void MeasureGroup(Character c, Vector3[] verts, int group, Vector3 lateral)
+        {
+            List<Cap> caps = c.Caps.FindAll(cap => cap.Group == group);
+            if (caps.Count == 0 || verts.Length == 0) return;
+            List<float>[] dist = new List<float>[caps.Count];
+            List<Vector3>[] offs = new List<Vector3>[caps.Count];
+            for (int i = 0; i < caps.Count; ++i) { dist[i] = new List<float>(); offs[i] = new List<Vector3>(); }
+            // Sphere centres: mean of the vertices nearest to the joint (first pass uses the joint).
+            foreach (Vector3 p in verts)
+            {
+                int best = -1; float bd = float.MaxValue; Vector3 bo = Vector3.zero;
+                for (int i = 0; i < caps.Count; ++i)
+                {
+                    Cap cap = caps[i]; Vector3 a = cap.A.position, off;
+                    if (cap.Sphere) off = p - a;
+                    else
+                    {
+                        Vector3 ab = cap.B.position - a; float u = Mathf.Clamp01(Vector3.Dot(p - a, ab) / ab.sqrMagnitude);
+                        off = p - (a + ab * u);
+                    }
+                    float d = off.magnitude; if (d < bd) { bd = d; best = i; bo = off; }
+                }
+                if (best >= 0 && bd < .35f) { dist[best].Add(bd); offs[best].Add(bo); }
+            }
+            for (int i = 0; i < caps.Count; ++i)
+            {
+                Cap cap = caps[i]; List<float> d = dist[i];
+                if (d.Count < 6) { cap.Radius = 0; continue; }
+                if (cap.Sphere)
+                {
+                    Vector3 sum = Vector3.zero; foreach (Vector3 o in offs[i]) sum += o;
+                    Vector3 centre = cap.A.position + sum / offs[i].Count;
+                    List<float> r = new List<float>(); foreach (Vector3 o in offs[i]) r.Add((cap.A.position + o - centre).magnitude);
+                    cap.LocalA = cap.A.InverseTransformPoint(centre); cap.Radius = Quantile(r, .7f);
+                    continue;
+                }
+                if (cap.Slab)
+                {
+                    // Flat torso: side extent and front/back depth around the spine axis.
+                    Vector3 axis = (cap.B.position - cap.A.position).normalized;
+                    Vector3 side = (lateral - Vector3.Dot(lateral, axis) * axis).normalized, front = Vector3.Cross(axis, side);
+                    List<float> w = new List<float>(), t = new List<float>();
+                    foreach (Vector3 o in offs[i]) { w.Add(Mathf.Abs(Vector3.Dot(o, side))); t.Add(Mathf.Abs(Vector3.Dot(o, front))); }
+                    float half = Quantile(w, .85f), depth = Quantile(t, .6f);
+                    cap.Radius = depth;
+                    float spread = Mathf.Max(0f, half - depth);
+                    cap.LocalA = cap.A.InverseTransformVector(side * spread);
+                    // Its mirror image as a second capsule.
+                    c.Caps.Add(new Cap { A = cap.A, B = cap.B, Slab = true, Group = -1, Radius = depth, LocalA = cap.A.InverseTransformVector(-side * spread) });
+                    continue;
+                }
+                cap.Radius = Quantile(d, Percentile);
+            }
+        }
+
+        static float Quantile(List<float> v, float q)
+        {
+            v.Sort(); return v[Mathf.Clamp((int)(q * (v.Count - 1)), 0, v.Count - 1)];
+        }
+
+        internal void Clear() { characters.Clear(); Count = 0; }
+    }
+}

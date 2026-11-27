@@ -1,0 +1,208 @@
+# Studio Soft Body 0.3.0
+
+Replaces the external Python/CUDA worker with an in-process solver.
+
+- `C2FastSoftSolver.cs`: XPBD soft body (no Unity dependency). Goal springs to the
+  animated pose, edge and volume constraints, relative gravity, contacts.
+- `C2FastSoftBackend.cs`: `IC2DeformationBackend` on a background thread; converts
+  the host collision snapshot to spheres/capsules/triangles; reads live material.
+- `tests/FastSolverHarness.cs`: offline check on the real bank.
+
+Build: `build.ps1`. Install (Studio closed): `install.ps1`; undo: `install.ps1 -Rollback`.
+Config section `[Solver]`: engine toggle, substep rate, friction, contact margin,
+volume preservation, parallel solve.
+
+## 0.3.6: one-sided prop contacts
+
+A Studio item (distance-grid prop) now pushes the breast only from outside. A prop that is
+inside the tissue, placed there or pushed through the skin, is ignored where it is inside,
+so moving it no longer drags the breast from within. Hands (spheres/capsules) and bodies
+(meshes) are unchanged.
+
+Per node and prop the solver keeps a contact history (`C2FastSoftSolver.Collide`):
+- Skin contact from outside starts shallow (props sweep through the substeps) and does
+  not push the skin outward. It can spread to neighbouring skin and to the first layer of
+  interior nodes next to touched skin.
+- Inside: a new contact deeper than 6 mm plus this substep's motion, an interior node
+  reached with no touched skin next to it, or a node whose touching neighbours mostly
+  have the prop inside. A contact that began from outside is never released while it
+  lasts, so pressing from outside never turns into "inside".
+- The marks clear when the node is 3 mm outside the prop.
+- Rendered skin (`ProjectSkin`) follows its solver node: no push where the node has the
+  prop inside, and never strongly outward.
+
+Switch: config `[Solver] One-sided prop contacts` (default on; read at startup), `C2FastSoftSolver.OneSided`. Tests: `tests/InsideHarness.cs`
+(dildo placed inside or pushed in, then moved), plus the existing harnesses; results in
+`tests/onesided-results.txt`.
+
+### 0.3.6: pushing without going in
+
+User priority: as close as possible to "a prop can never penetrate". Two causes of props
+going into the breast under a firm push, both present in 0.3.5:
+- Skin slid round a moving prop: friction only damped each node's own tangential motion.
+  Now friction is measured against the prop's surface motion (sweep pose at the start and end
+  of each substep), and its strength grows with how hard the tissue is pressed: contact
+  friction (.35) up to 15 mm from the animated shape, full grip (`[Solver] Prop grip under
+  pressure`, default 1) from 45 mm. Deeply pressed skin is carried by the prop.
+- The deviation clamp (2 x surface deformation, 93.5 mm for the user) pulled pressed skin
+  back through the prop. Nodes a collider pressed in the last contact pass now have a 30 cm
+  safety cap instead (`C2FastSoftSolver.PressedDeviation`); the rest keep the normal limit.
+Test: `tests/PushHarness.cs` (dildo pushed 8/12/16 cm from the middle, below, above and at
+the nipple, slow and in 0.4 s; user's live settings). Results: `tests/push-results.txt`.
+
+### 0.3.6 rev 3: friction instead of glue
+
+Rev 2's grip removed a fixed share of the slip relative to the prop every substep, so even
+grip 0 (contact friction .35) acted like glue (8 substeps a frame), and the setting was only
+read at startup. Rev 3 uses position-based Coulomb friction for Studio items: the tangential
+slip relative to the prop surface this substep is cancelled up to mu x the push the prop gave
+the node this substep (`Region.PushAcc`). mu rises from the contact friction to
+`PropGrip x 2` as the node is pressed 15 -> 45 mm from its animated shape. Setting
+`[Solver] Prop grip under pressure` (0..1, default .25) applies immediately.
+Rub test (pressed 4 cm, slid 8 cm): skin dragged 30 / 36 / 66 / 79.5 mm at grip 0 / .25 / .5 / 1
+(0.3.5: 4 mm, but pushes went through). 16 cm pushes are held at every grip value.
+
+### 0.3.6 rev 4: inspection wireframe follows the body
+
+The overlay drew the solver nodes where the body was when the step was solved (1-3 frames
+earlier), so the wireframe and pins trailed the body in fast motion; the skin never did
+(it is applied as an offset on the current pose). The debug frame now carries the reference
+nodes it was solved against (`ReferenceNodes`); `IC2DebugFramePresenter.PresentDebugNodes`
+binds this frame's captured pose to nodes on the main thread and draws
+current reference + (solved - reference). Falls back to the raw nodes if the capture does not
+match the bank. Display only.
+
+### 0.3.6 rev 5: rest mode (simulate only on contact)
+
+Config `[Solver] Simulate only on contact` (default on, applies live; `C2FastSoftBackend.ContactOnly`).
+- Deformation only (solver `C2FastSoftParams.DeformationOnly`): no relative gravity, no absolute
+  (world) damping, and node velocities keep their offset from the animated motion across frames,
+  so the body's own movement causes no sag, lag or jiggle; the tissue follows the animated (native,
+  incl. bone-physics plugins) shape except where pressed. Offline: 6 cm 2.5 Hz bounce 0.0 mm
+  (was 16.7), contacts unchanged.
+- Sleep (`C2SoftMeshContact`): when every backend reports `IC2RestState.Resting` (no contacts,
+  every node within 0.5 mm and 1 cm/s of the animated shape) and no collider is within 3 cm of
+  the breast spheres for 30 frames, the host restores the native skin, clears submissions
+  (generation bump) and stops capturing, exporting collisions and simulating.
+- Wake: every 2nd frame while asleep a probe exports colliders only in the two breast spheres
+  (from the last capture, carried by the nearest cf_j_bust01_L/R or cf_j_spine03 bone) plus 3 cm;
+  any sphere/capsule, prop, surface or other-character vertex within 3 cm wakes it, and the solver
+  restarts from the current animated shape (no pop).
+- Self contact is own hands/fingers only (the existing own-hand colliders); own arms/thighs are
+  not colliders.
+
+### 0.3.6 rev 6: other characters as bone capsules, primitive candidates
+
+User: contact with another character lagged/stuttered the soft body (Studio fps fine). Live: the
+male's skinned mesh gave 11,006 triangles in the collision box; worker 15.4 ms/frame at rest,
+main thread ~12 ms (character bake/export ~3.4 ms). Offline (tests/MeshPerfHarness.cs): a dense
+body mesh touching costs 13.5 ms per step (candidate search grows with tessellation).
+- `C2BoneCapsules` (main thread): every other character becomes capsules along its bones,
+  measured once by CPU-skinning its body/face/penis/testicle meshes (radius = 55th percentile of
+  the skin distance per bone segment; torso = two side-by-side capsules per spine segment;
+  head and testicles spheres; penis chain cm_J_dan1xx_00, shown only while o_dankon is visible).
+  Re-measured when the body mesh changes. Config `[Solver] Characters as simple capsules`
+  (default on, live). The exporter then skips character mesh capture and the backend ignores
+  deforming meshes.
+- Solver: per frame, each node keeps the spheres/capsules within 4 cm (`PreparePrimitiveCandidates`);
+  contact passes test only those. 40 capsules touching: 3.0 ms per step vs 2.35 ms with nothing.
+- Mesh candidates per node capped at the 12 nearest triangles (`MaxCandidates`).
+
+### 0.3.6 rev 7: left and right breast collide (where pressed)
+
+Live (paizuri pose, user's scene): the breasts overlapped each other up to 30 mm (native animation
+28-30 mm), hiding the shaft; the shaft capsules themselves held (0 mm inside, tissue pushed 17 mm).
+Solver now keeps the two breasts apart: once per frame each region gets the other's outer faces
+at frame start (grid, 6 nearest per skin node within 2 cm, `PreparePartner`); in contact passes a
+skin node inside the other breast resolves half its frame-start overlap (both sides -> they meet),
+at most 0.3 mm per pass (eases in). Only within 8 cm of a sphere/capsule/prop/mesh contact
+(`MarkNearExternal`): the native cleavage overlap at rest (~9 mm) is left as is, so waking does
+not pop and rest mode still settles. Not counted as contact. Config `[Solver] Breasts collide with
+each other` (default on, live). Squeeze test (tests/SqueezeHarness.cs): contact-induced overlap
+14 mm -> native-only residual; +1.5 ms per step offline while active.
+
+
+### 0.3.6 rev 8b: capsules sweep and grip like props (lifting from below)
+
+(Rev 8, a kinematic whole-breast "carry" offset, was rolled back: the user found it strange. Kept
+as C2FastSoftSolver.cs.rev8-carry.bak for reference only.)
+
+Cause of the shaft sinking into the underside (tests/ShaftLiftHarness.cs): capsule contacts had no
+friction against the capsule's own motion, so the tissue in front of a rounded end slid off round
+it and parted (nodes ended on the shaft's sides at their old height); a 6 cm push left a 59 mm
+pocket and lifted nothing. Stiffer tissue or more substeps did not change that.
+
+Now capsules sweep from last frame's pose through the substeps (each matched to last frame's by
+radius and nearest end points, `MatchCapsules`; the near list changes between frames) and use the
+props' Coulomb friction against their surface motion (`CapsuleFriction`, mu from the contact
+friction up to `Prop grip under pressure`). Skin an advancing end presses rides on it, the tissue
+above is carried and compressed, the breast's top rises. Local physics only; no new setting.
+
+Offline (2 cm shaft from below, 3/6/9 cm): pocket 28/59/94 -> 22/36/46 mm, underside around the
+shaft rises 2/1/-4 -> 8/24/44 mm, tissue above the tip carried up instead of parted; released,
+settles to 0.1 mm in 1 s. Hand-like capsule pressed 2 cm and slid 8 cm: nipple dragged 6 -> 24 mm
+(grip 0.10). All other harnesses identical to rev 7 (Fast ALL PASS, Deform, Lift, Inside, Push);
+squeeze gap 29.9 -> 28.2 mm; 40 capsules 3.45 ms/step.
+
+### 0.3.6 rev 9: the breasts' own overlap is taken out (Gentle breast separation works)
+
+The Contact tab's "Gentle breast separation" (toggle, Near-contact spacing, Separation strength)
+was not read by the fast solver at all; rev 7's contact separation (F1 Solver "Breasts collide
+with each other") acted only within 8 cm of a collider. Live, Kashima's animated shapes overlap
+12.7 mm at the cleavage (26 + 22 skin nodes), solved 10.3 mm. Pushing the two goals apart every
+step everywhere only reached 9.8 mm and jittered (0.03 m/s).
+
+Now (`PrepareNativeSeparation` / `NativeSeparation`, once per frame before the regions solve):
+every node of one breast inside the other's animated shape gets its target moved out along the
+other surface's normal by half the overlap plus half the spacing (times strength / 0.5, capped at
+1), two passes (the second against the other breast's corrected shape); nodes merely close are
+left alone. The corrected shape is also the rest shape for edges and volumes (goals alone lose to
+the stiff tissue: 0.0 mm moved). Reused while the animated shapes move under 0.5 mm. Panel wired:
+toggle (with F1 "Breasts collide"), spacing -> SeparationGap, strength -> SeparationStrength.
+
+Offline (bank rest pose, overlap 14.3 mm): rest 2.4 mm (1 node per side), steady; squeeze 9.7 ->
+0 mm. Step cost unchanged with a still pose (cached). Fast harness: with separation off ALL PASS;
+on, "settled deviation" is the constant 9 mm separation (by design). Others unchanged.
+Rest mode: a breast held apart deviates from its animated shape, so while the animated shapes
+overlap the soft body stays awake (the breasts touching each other counts as self-contact).
+
+### 0.3.6 rev 10: clothes follow the skin
+
+Her own clothes (tops, bras, anything in her clothing slots) used to keep their native shape while the
+skin underneath was dented or squeezed, so hands sank into the fabric. Now:
+
+- When the body first shows a deformation, each garment vertex near the breasts is tied to its 4 nearest
+  body skin vertices (native pose, inverse-distance weights). Cloth within 1.5 cm of the skin follows fully;
+  the share fades to zero at 3.5 cm, so loose cloth and the far side of a garment stay native.
+- On every new body display, the garment vertex takes the same world offset, converted to its own bind
+  space, and is written to a private copy of the garment mesh. Copies of a seam vertex move together, and
+  normals turn with their faces, so dents shade as dents.
+- Garments return to native whenever the body does (rest mode, reset, deformation off). A garment that is
+  swapped or reloaded is released and bound again.
+- Config `[Solver] Clothes follow the skin` (default on), applies immediately.
+- `C2GarmentFollow.cs`. Her own clothes never act as colliders on her breasts, so there is no feedback.
+
+### 0.3.6 rev 10b: cloth keeps its clearance
+
+Live on Kashima the bra sits 0.3-1 mm above the skin, and blending 4 skin neighbours lagged a pressed bulge
+by a few mm: 225 bra vertices went under the skin (7 at rest). Each followed garment vertex now keeps at least
+its native clearance (+0.6 mm) above the displayed skin, measured against the weighted planes of its skin
+neighbours, and the neighbour blend favours the nearest (1/(d^2 + 2 mm^2)).
+
+## 0.3.7: other uncensor bodies
+
+The bank was prepared on BP Innie (9,048 vertices) and was refused on every other body.
+Most uncensors (all BP and SAC variants, Profundis, KK LO, Moderchan, Amputee: 28 of the
+34 female bodies in RX22) carry the same 1,722 breast vertices at the same bind positions,
+only numbered differently. `C2BodyRemap.cs` moves every bank source index (node
+attachments and render rows) to the vertex at the same bind position (0.1 mm). All seam
+duplicates get the render row. The skin profile stays keyed to the bank's own source.
+- Reference positions: `breast-source-reference.txt` (exported from BP Innie Studio),
+  embedded in the DLL by `build.ps1`.
+- Host: the old `vertexCount==9048` filter is replaced by a check, once per body mesh,
+  that all reference vertices are present. Other bodies stay native ("unsupported body").
+- Not covered: Default (censored), Outlined Slit 1–3, EV Gardevoir/Muscle. Their meshes
+  are stored in another frame.
+- Test: `tests/RemapHarness.cs` on exported meshes. Nodes and skin displacement are
+  identical to the Innie source (0 m error) on Roastie, Profundis, Moderchan, Amputee,
+  LO and Innie2.
