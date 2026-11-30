@@ -7,7 +7,8 @@ skin. The tissue keeps its volume, and her own bra and top dent along with it. W
 nothing touches the breasts the simulation sleeps, and the game's own breast physics, or
 those of a bone-physics plugin, are shown unchanged.
 
-> **Status: prototype test build (0.4.0).** This build adds finer breast skin so finger
+> **Status: prototype test build (0.4.1).** Breast skin detail runs faster in 0.4.1 (about
+> 60 FPS at detail 1 where 0.4.0 gave about 40). 0.4.0 added finer breast skin so finger
 > dents look rounder. Bug reports with screenshots and `BepInEx\LogOutput.log` are very
 > welcome, especially with other body, shader and clothing mods.
 
@@ -103,6 +104,7 @@ bank in `BepInEx\StudioSoftBody-data\`.
 | `src/SBPlugin.cs`, `SBPanel.cs` | Plugin entry, settings, F9 panel |
 | `src/C2FastSoftSolver.cs`, `C2FastSoftBackend.cs` | XPBD solver and its background thread |
 | `src/C2SoftMeshContact*.cs` | Mesh leases, capture, publication to the skin |
+| `src/C2HostParallel.cs` | Splits the per-vertex host loops across worker threads |
 | `src/C2PreparedNativeBank.cs`, `C2BodyRemap.cs` | Bank loading and remapping to other bodies |
 | `src/C2GarmentFollow.cs` | Clothes following the skin |
 | `src/C2NativeCollisionSnapshot.cs`, `C2BoneCapsules.cs`, `C2FastSdf.cs` | Contact world |

@@ -414,3 +414,27 @@ The optimizations are all exact or bounded:
 
 The solver thread costs 12 ms per frame at detail 0 and about 20 ms at detail 1 with
 smoothing; it runs beside the game, not on its main thread.
+
+## 0.4.1: faster breast skin detail
+
+Testers saw 60 FPS drop to about 40 at Breast skin detail 1. Measured on the same scene
+(one character, a hand pressing the breast, 12-thread CPU):
+
+| Build | Host per frame | FPS at detail 1 |
+|---|---|---|
+| 0.4.0 release | 19.6 ms | ~42 |
+| scalar skinning, solver broad phase | 14.5 ms | 42.6 |
+| single-pass refined baseline, scalar normal faces | 11.9 ms | 47.4 |
+| host rows split across worker threads | 8.9 ms | 56.7 |
+| also normals and publish rows threaded | 7.5 ms | 61.4 |
+
+- Solver: finger contacts first test a box around all finger capsules, and stop early
+  once a pass changes nothing. Level 1 smoothing went from 5.0 to 2.0 ms per step.
+- Host skinning, consume and publish use plain float math instead of Matrix4x4/Vector3
+  temporaries, which Unity 5.6 Mono copies on every operation.
+- The refined baseline is built in one pass per appended row.
+- `C2HostParallel` splits the per-row loops (skinning, refined baseline, consume,
+  publish, displayed positions, final normals) across up to 3 worker threads. Every
+  row reads shared inputs and writes only its own slots, so results match the serial
+  loop exactly; the lowest failing row still gives the same rejection message.
+  CPUs with fewer than 5 threads keep the serial loop.

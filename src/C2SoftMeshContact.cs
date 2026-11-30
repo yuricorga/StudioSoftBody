@@ -33,6 +33,7 @@ namespace StudioSoftBody
             internal int BaselineRevision=-1;
             internal float[] RefSourceWorld, RefBoneMaps, RefAuthored, RefBlend, RefCorrected;
             internal Vector3[] RefBaseA, RefBaseB;
+            internal float[] RefTrans;
             internal int[] RefBoneIds;
             internal float[] RefBoneWeights;
             internal bool Body, Uploaded, Dirty, ActiveNow, BoundsLease, BoundsAbandoned, CapturedNow;
@@ -304,6 +305,9 @@ namespace StudioSoftBody
             json.Append(",\"boundsDuplicateSkips\":").Append(boundsDuplicateSkips.ToString(CultureInfo.InvariantCulture));
             json.Append(",\"validatedMapSubmissions\":").Append(validatedMapSubmissions.ToString(CultureInfo.InvariantCulture));
             json.Append(",\"zeroWorldDeltaFastPaths\":").Append(zeroWorldDeltaFastPaths.ToString(CultureInfo.InvariantCulture));
+            json.Append(",\"parts\":{");
+            for(int i=0;i<PartNames.Length;i++)json.Append(i==0?"":",").Append('"').Append(PartNames[i]).Append("\":").Append((PartTicks[i]*1000.0/Stopwatch.Frequency).ToString("F1",CultureInfo.InvariantCulture));
+            json.Append('}');
             json.Append(",\"refinedBaselineKept\":").Append(refinedBaselineKept.ToString(CultureInfo.InvariantCulture));
             json.Append(",\"refinedBaselineBuilds\":").Append(refinedBaselineBuilds.ToString(CultureInfo.InvariantCulture));
             json.Append(",\"unchangedOutputsSkipped\":").Append(unchangedOutputsSkipped.ToString(CultureInfo.InvariantCulture));
@@ -641,24 +645,36 @@ namespace StudioSoftBody
             try { return CaptureCore(mesh,out reason); }
             finally { captureTiming.Add(started);mapValidationBuilds+=mesh.MapValidationBuilds-validationBuilds; }
         }
+        // Profiling detail: ticks spent in parts of capture and normals (see "parts" in Performance).
+        internal static readonly string[] PartNames={"cMatrices","cBlend","cSkin","cRefined","cProof","nBaseline","nDisplayed","nFaces","nWeld","nFinal"};
+        internal static readonly long[] PartTicks=new long[10];
+        static long Lap(ref long t,int part){long now=Stopwatch.GetTimestamp();PartTicks[part]+=now-t;t=now;return now;}
         bool CaptureCore(Lease mesh,out string reason)
         {
-            reason="";mesh.CapturedMaps=null;
+            reason="";mesh.CapturedMaps=null;long lap=Stopwatch.GetTimestamp();
             for(int b=0;b<mesh.Bones.Length;b++)
                 if(mesh.UsedBones[b]&&mesh.Bones[b]==null) { reason="native skin bone removed"; return false; }
             UpdateMatrices(mesh);
             for(int b=0;b<mesh.Matrices.Length;b++)
                 if(mesh.UsedBones[b]&&!Finite(mesh.Matrices[b])) { reason="nonfinite native skin matrix"; return false; }
+            Lap(ref lap,0);
             if(!CaptureBlend(mesh,out reason))return false;
+            Lap(ref lap,1);
             int originalCount=mesh.SourceVertices.Length;
-            for(int v=0;v<originalCount;v++)
-            {
-                SkinVertex(mesh,v);
-                if(!Finite(mesh.World[v])||!ValidNativeSkinMap(mesh,v))
-                { reason="singular/nonfinite weighted skin map at vertex "+v; return false; }
-            }
+            // Rows are independent: each reads the shared matrices and writes only its own
+            // slots. Chunks keep their own failure and counter; the first failing row wins.
+            int chunks=C2HostParallel.ChunkCount(originalCount);
+            for(int c=0;c<chunks;c++){skinFail[c]=int.MaxValue;skinBuilds[c]=0;}
+            skinMesh=mesh;
+            try { C2HostParallel.For(originalCount,chunks,SkinRows); } finally { skinMesh=null; }
+            int failed=int.MaxValue;
+            for(int c=0;c<chunks;c++){mesh.MapValidationBuilds+=skinBuilds[c];failed=Math.Min(failed,skinFail[c]);}
+            if(failed!=int.MaxValue) { reason="singular/nonfinite weighted skin map at vertex "+failed; return false; }
+            Lap(ref lap,2);
             if(mesh.Refinement!=null&&!CaptureRefinedBaseline(mesh,out reason))return false;
+            Lap(ref lap,3);
             mesh.CapturedMaps=CompleteCaptureMapValidation(mesh);
+            Lap(ref lap,4);
             return true;
         }
 
@@ -789,27 +805,25 @@ namespace StudioSoftBody
                 { Reject(mesh,"rejected invalid complete-frame layout/diagnostics"); continue; }
                 Vector3[] deltas=TakeDeltaStage(mesh,mesh.Vertices.Length); bool valid=true,anyDelta=false;
                 bool provenMaps=submitted.ValidatedMaps!=null&&submitted.ValidatedMaps.Matches(mesh,submitted,deltas.Length);
-                for(int v=0;v<deltas.Length;v++)
+                // Rows are independent; chunks keep their own counters and first failure,
+                // and the lowest failing row gives the same rejection as the serial loop.
+                int chunks=C2HostParallel.ChunkCount(deltas.Length);
+                for(int c=0;c<chunks;c++){consumeFail[c]=int.MaxValue;consumeZero[c]=0;consumeAny[c]=false;}
+                consumeOutput=output;consumeSubmitted=submitted;consumeDeltas=deltas;consumeMesh=mesh;
+                consumeFast=provenMaps||mesh.Refinement!=null;
+                try { C2HostParallel.For(deltas.Length,chunks,ConsumeRows); }
+                finally { consumeOutput=null;consumeSubmitted=null;consumeDeltas=null;consumeMesh=null; }
+                int bad=int.MaxValue,badChunk=-1;
+                for(int c=0;c<chunks;c++)
                 {
-                    int j=v*3; Vector3 value=new Vector3(output.Values[j],output.Values[j+1],output.Values[j+2]);
-                    Vector3 delta, worldDelta;
-                    if(output.Coordinates==C2DeformationCoordinates.SubmittedWorldPositions)
-                    {
-                        Vector3 submittedWorld=ReadPackedVector(submitted.NativeWorld,v);
-                        worldDelta=value-submittedWorld;
-                        // Refined capture checks every row's map at this pose, and
-                        // zero world motion is zero bind motion for any such map.
-                        if((provenMaps||mesh.Refinement!=null)&&Finite(value)&&Finite(submittedWorld)&&Exact(worldDelta,Vector3.zero))
-                        {deltas[v]=Vector3.zero;zeroWorldDeltaFastPaths++;continue;}
-                        Matrix4x4 map=Weighted(submitted.Matrices,mesh.Weights[v]);
-                        if(!Finite(value)||!InverseDisplacement(map,worldDelta,out delta))
-                        { Reject(mesh,"rejected nonfinite position or singular submitted skin map at vertex "+v); valid=false; break; }
-                    }
-                    else { delta=value; worldDelta=Weighted(submitted.Matrices,mesh.Weights[v]).MultiplyVector(delta); }
-                    if(!Finite(delta)||!Finite(worldDelta)||worldDelta.sqrMagnitude>MaximumWorldDelta*MaximumWorldDelta)
-                    { Reject(mesh,"rejected nonfinite or over-cap submitted displacement at vertex "+v+"; distance="+worldDelta.magnitude.ToString("R")+"m, cap="+MaximumWorldDelta+"m"); valid=false; break; }
-                    deltas[v]=delta;
-                    if(!Exact(delta,Vector3.zero))anyDelta=true;
+                    zeroWorldDeltaFastPaths+=consumeZero[c];anyDelta|=consumeAny[c];
+                    if(consumeFail[c]<bad){bad=consumeFail[c];badChunk=c;}
+                }
+                if(badChunk>=0)
+                {
+                    if(consumeFailKind[badChunk]==1)Reject(mesh,"rejected nonfinite position or singular submitted skin map at vertex "+bad);
+                    else Reject(mesh,"rejected nonfinite or over-cap submitted displacement at vertex "+bad+"; distance="+consumeFailDistance[badChunk].ToString("R")+"m, cap="+MaximumWorldDelta+"m");
+                    valid=false;
                 }
                 if(!valid)continue;
                 mesh.Pending=deltas; mesh.PendingHasDelta=anyDelta; mesh.PendingSequence=output.SourceSequence; mesh.PendingTime=submitted.Time;
@@ -818,6 +832,41 @@ namespace StudioSoftBody
                 finally{ReturnPacked(mesh,submitted);}
             }
         }
+        static Lease consumeMesh;static C2DeformationOutput consumeOutput;static Submission consumeSubmitted;
+        static Vector3[] consumeDeltas;static bool consumeFast;
+        static readonly int[] consumeFail=new int[C2HostParallel.MaxChunks],consumeFailKind=new int[C2HostParallel.MaxChunks];
+        static readonly float[] consumeFailDistance=new float[C2HostParallel.MaxChunks];
+        static readonly long[] consumeZero=new long[C2HostParallel.MaxChunks];
+        static readonly bool[] consumeAny=new bool[C2HostParallel.MaxChunks];
+        static readonly C2HostParallel.RangeBody ConsumeRows=delegate(int start,int end,int chunk)
+        {
+            Lease mesh=consumeMesh;C2DeformationOutput output=consumeOutput;Submission submitted=consumeSubmitted;
+            Vector3[] deltas=consumeDeltas;bool fast=consumeFast,any=false;long zero=0;
+            bool world=output.Coordinates==C2DeformationCoordinates.SubmittedWorldPositions;
+            for(int v=start;v<end;v++)
+            {
+                int j=v*3; Vector3 value=new Vector3(output.Values[j],output.Values[j+1],output.Values[j+2]);
+                Vector3 delta, worldDelta;
+                if(world)
+                {
+                    Vector3 submittedWorld=ReadPackedVector(submitted.NativeWorld,v);
+                    worldDelta=value-submittedWorld;
+                    // Refined capture checks every row's map at this pose, and
+                    // zero world motion is zero bind motion for any such map.
+                    if(fast&&Finite(value)&&Finite(submittedWorld)&&Exact(worldDelta,Vector3.zero))
+                    {deltas[v]=Vector3.zero;zero++;continue;}
+                    W12 map;Weighted12(submitted.Matrices,mesh.Weights[v],out map);
+                    if(!Finite(value)||!InverseDisplacement(map.m00,map.m10,map.m20,map.m01,map.m11,map.m21,map.m02,map.m12,map.m22,worldDelta,out delta))
+                    { consumeFail[chunk]=v;consumeFailKind[chunk]=1;break; }
+                }
+                else { delta=value; worldDelta=Weighted(submitted.Matrices,mesh.Weights[v]).MultiplyVector(delta); }
+                if(!Finite(delta)||!Finite(worldDelta)||worldDelta.sqrMagnitude>MaximumWorldDelta*MaximumWorldDelta)
+                { consumeFail[chunk]=v;consumeFailKind[chunk]=2;consumeFailDistance[chunk]=worldDelta.magnitude;break; }
+                deltas[v]=delta;
+                if(!Exact(delta,Vector3.zero))any=true;
+            }
+            consumeZero[chunk]=zero;consumeAny[chunk]=any;
+        };
         static float[] TakePacked(Lease mesh,int length)
         {
             while(mesh.FreePacked.Count>0){float[] free=mesh.FreePacked.Pop();if(free.Length==length)return free;}
@@ -896,14 +945,21 @@ namespace StudioSoftBody
             }
             Vector3[] vertices=StageDisplayVertices(mesh,delta.Length);
             bool any=false;
-            for(int v=0;v<vertices.Length;v++)
             {
-                Vector3 worldDelta=Forward(mesh,v,delta[v]);
-                if(!Finite(worldDelta)||worldDelta.sqrMagnitude>MaximumWorldDelta*MaximumWorldDelta)
-                { mesh.Pending=null;mesh.PendingHasDelta=false; Reject(mesh,"rejected current-pose displacement at vertex "+v+"; distance="+worldDelta.magnitude.ToString("R")+"m, cap="+MaximumWorldDelta+"m"); return false; }
-                vertices[v]=mesh.OriginalVertices[v]+delta[v];
-                if(!Finite(vertices[v])) { mesh.Pending=null;mesh.PendingHasDelta=false; Reject(mesh,"rejected nonfinite bind vertex "+v); return false; }
-                if(!Exact(delta[v],Vector3.zero))any=true;
+                // Rows are independent; the lowest failing row gives the serial loop's rejection.
+                int chunks=C2HostParallel.ChunkCount(vertices.Length);
+                for(int c=0;c<chunks;c++){publishFail[c]=int.MaxValue;publishAny[c]=false;}
+                publishMesh=mesh;publishDelta=delta;publishOut=vertices;
+                try { C2HostParallel.For(vertices.Length,chunks,PublishRows); } finally { publishMesh=null;publishDelta=publishOut=null; }
+                int bad=int.MaxValue,badChunk=-1;
+                for(int c=0;c<chunks;c++){any|=publishAny[c];if(publishFail[c]<bad){bad=publishFail[c];badChunk=c;}}
+                if(badChunk>=0)
+                {
+                    mesh.Pending=null;mesh.PendingHasDelta=false;
+                    if(publishFailKind[badChunk]==1)Reject(mesh,"rejected nonfinite bind vertex "+bad);
+                    else Reject(mesh,"rejected current-pose displacement at vertex "+bad+"; distance="+publishFailDistance[badChunk].ToString("R")+"m, cap="+MaximumWorldDelta+"m");
+                    return false;
+                }
             }
             Vector3[] normals;
             if(!BuildNormals(mesh,delta,any,out normals))
@@ -933,6 +989,31 @@ namespace StudioSoftBody
                 throw;
             }
         }
+        static Lease publishMesh;static Vector3[] publishDelta,publishOut;
+        static readonly int[] publishFail=new int[C2HostParallel.MaxChunks],publishFailKind=new int[C2HostParallel.MaxChunks];
+        static readonly float[] publishFailDistance=new float[C2HostParallel.MaxChunks];
+        static readonly bool[] publishAny=new bool[C2HostParallel.MaxChunks];
+        static readonly C2HostParallel.RangeBody PublishRows=delegate(int start,int end,int chunk)
+        {
+            Lease mesh=publishMesh;Vector3[] delta=publishDelta,vertices=publishOut;bool any=false;
+            for(int v=start;v<end;v++)
+            {
+                // Zero bind motion is zero world motion; only the bind sum is left to check.
+                if(Exact(delta[v],Vector3.zero))
+                {
+                    vertices[v]=mesh.OriginalVertices[v]+delta[v];
+                    if(!Finite(vertices[v])){publishFail[chunk]=v;publishFailKind[chunk]=1;break;}
+                    continue;
+                }
+                Vector3 worldDelta=Forward(mesh,v,delta[v]);
+                if(!Finite(worldDelta)||worldDelta.sqrMagnitude>MaximumWorldDelta*MaximumWorldDelta)
+                {publishFail[chunk]=v;publishFailKind[chunk]=2;publishFailDistance[chunk]=worldDelta.magnitude;break;}
+                vertices[v]=mesh.OriginalVertices[v]+delta[v];
+                if(!Finite(vertices[v])){publishFail[chunk]=v;publishFailKind[chunk]=1;break;}
+                any=true;
+            }
+            publishAny[chunk]=any;
+        };
         bool RefreshDisplayedNormals(Lease mesh)
         {
             long started=Stopwatch.GetTimestamp();
@@ -988,7 +1069,7 @@ namespace StudioSoftBody
             // Exact zero deformation retains native authored normals, including
             // all original blend-shape normal deltas applied by Unity itself.
             if(!any)return true;
-            int count=delta.Length;
+            int count=delta.Length;long lap=Stopwatch.GetTimestamp();
             Vector3[] baseline=mesh.NormalBaseline,displayed=mesh.NormalDisplayed;
             // OriginalVertices is lease-owned and replaced, never modified in
             // place, by native refinement. Blend and geometry revisions must both
@@ -1021,10 +1102,15 @@ namespace StudioSoftBody
                 mesh.NormalBaselineSource=mesh.OriginalVertices;mesh.NormalBaselineBlendRevision=mesh.BlendRevision;
                 mesh.NormalBaselineGeometryRevision=mesh.BaselineRevision;mesh.NormalBaselineValid=true;normalBaselineBuilds++;
             }
-            for(int v=0;v<count;v++)
+            Lap(ref lap,5);
             {
-                displayed[v]=baseline[v]+delta[v];if(!Finite(displayed[v]))return false;
+                int parts=C2HostParallel.ChunkCount(count);
+                for(int c=0;c<parts;c++)displayFail[c]=false;
+                displayBase=baseline;displayDelta=delta;displayOut=displayed;
+                try { C2HostParallel.For(count,parts,DisplayRows); } finally { displayBase=displayDelta=displayOut=null; }
+                for(int c=0;c<parts;c++)if(displayFail[c])return false;
             }
+            Lap(ref lap,6);
             // A triangle with three exactly unmoved corners has displayed ==
             // baseline bit for bit, so its face term equals the cached one. Start
             // from the baseline sums and add only moved faces' differences: every
@@ -1033,12 +1119,17 @@ namespace StudioSoftBody
             for(int t=0;t<mesh.Triangles.Length;t+=3)
             {
                 int a=mesh.Triangles[t], b=mesh.Triangles[t+1], c=mesh.Triangles[t+2];
-                if(Exact(delta[a],Vector3.zero)&&Exact(delta[b],Vector3.zero)&&Exact(delta[c],Vector3.zero))continue;
-                Vector3 current=Vector3.Cross(displayed[b]-displayed[a],displayed[c]-displayed[a]);
-                if(!Finite(current))return false;
-                current-=mesh.TriangleBaseCross[t/3];
-                mesh.NormalDeformedWork[a]+=current; mesh.NormalDeformedWork[b]+=current; mesh.NormalDeformedWork[c]+=current;
+                Vector3 da=delta[a],db=delta[b],dc=delta[c];
+                if(da.x==0f&&da.y==0f&&da.z==0f&&db.x==0f&&db.y==0f&&db.z==0f&&dc.x==0f&&dc.y==0f&&dc.z==0f)continue;
+                // Cross(b-a, c-a) in plain floats, minus the cached baseline term.
+                Vector3 pa=displayed[a],pb=displayed[b],pc=displayed[c],old=mesh.TriangleBaseCross[t/3];
+                float ux=pb.x-pa.x,uy=pb.y-pa.y,uz=pb.z-pa.z,vx=pc.x-pa.x,vy=pc.y-pa.y,vz=pc.z-pa.z;
+                float nx=uy*vz-uz*vy-old.x,ny=uz*vx-ux*vz-old.y,nz=ux*vy-uy*vx-old.z;
+                if(!Finite(nx)||!Finite(ny)||!Finite(nz))return false;
+                Vector3[] work=mesh.NormalDeformedWork;
+                work[a].x+=nx;work[a].y+=ny;work[a].z+=nz;work[b].x+=nx;work[b].y+=ny;work[b].z+=nz;work[c].x+=nx;work[c].y+=ny;work[c].z+=nz;
             }
+            Lap(ref lap,7);
             Array.Clear(mesh.WeldDeformedWork,0,mesh.WeldDeformedWork.Length);
             for(int g=0;g<mesh.WeldCompatible.Length;g++)mesh.WeldCompatible[g]=true;
             for(int v=0;v<count;v++)
@@ -1048,21 +1139,56 @@ namespace StudioSoftBody
                 if(!Exact(baseline[v],baseline[head])||!Exact(displayed[v],displayed[head]))mesh.WeldCompatible[group]=false;
                 mesh.WeldDeformedWork[group]+=mesh.NormalDeformedWork[v];
             }
-            for(int v=0;v<count;v++)
+            Lap(ref lap,8);
+            // Each row reads the finished sums and writes only its own normal.
+            int chunks=C2HostParallel.ChunkCount(count);
+            for(int c=0;c<chunks;c++)normalFail[c]=false;
+            normalMesh=mesh;normalOut=normals;
+            try { C2HostParallel.For(count,chunks,NormalRows); } finally { normalMesh=null;normalOut=null; }
+            Lap(ref lap,9);
+            for(int c=0;c<chunks;c++)if(normalFail[c])return false;
+            return true;
+        }
+        static Lease normalMesh;static Vector3[] normalOut,displayBase,displayDelta,displayOut;
+        static readonly bool[] normalFail=new bool[C2HostParallel.MaxChunks],displayFail=new bool[C2HostParallel.MaxChunks];
+        static readonly C2HostParallel.RangeBody DisplayRows=delegate(int start,int end,int chunk)
+        {
+            Vector3[] baseline=displayBase,delta=displayDelta,displayed=displayOut;
+            for(int v=start;v<end;v++)
+            {
+                displayed[v]=baseline[v]+delta[v];if(!Finite(displayed[v])){displayFail[chunk]=true;return;}
+            }
+        };
+        static readonly C2HostParallel.RangeBody NormalRows=delegate(int start,int end,int chunk)
+        {
+            Lease mesh=normalMesh;Vector3[] normals=normalOut;
+            for(int v=start;v<end;v++)
             {
                 int group=mesh.NormalWeld[v]; bool welded=group>=0&&mesh.WeldCompatible[group];
                 Vector3 old=welded?mesh.WeldBaseWork[group]:mesh.NormalBaseWork[v];
                 Vector3 current=welded?mesh.WeldDeformedWork[group]:mesh.NormalDeformedWork[v];
                 if(Exact(old,current))continue;
-                if(old.sqrMagnitude<1e-20f||current.sqrMagnitude<1e-20f)return false;
+                if(old.sqrMagnitude<1e-20f||current.sqrMagnitude<1e-20f){normalFail[chunk]=true;return;}
                 Vector3 native=mesh.OriginalNormals[v]+mesh.BlendNormalOffset[v];
-                if(native.sqrMagnitude<1e-20f)return false;
-                Vector3 desired=Quaternion.FromToRotation(old,current)*native.normalized;
+                if(native.sqrMagnitude<1e-20f){normalFail[chunk]=true;return;}
+                Vector3 desired=RotateFromTo(old,current,native);
                 // Unity still applies the original shape normal deltas once.
                 normals[v]=desired-mesh.BlendNormalOffset[v];
-                if(!Finite(normals[v]))return false;
+                if(!Finite(normals[v])){normalFail[chunk]=true;return;}
             }
-            return true;
+        };
+        // The rotation taking direction `from` to `to`, applied to normalize(n) (Rodrigues).
+        // Same result as Quaternion.FromToRotation(from,to)*n.normalized, in plain floats:
+        // this runs for every moved vertex on every publish.
+        static Vector3 RotateFromTo(Vector3 from,Vector3 to,Vector3 n)
+        {
+            float fl=Mathf.Sqrt(from.x*from.x+from.y*from.y+from.z*from.z),tl=Mathf.Sqrt(to.x*to.x+to.y*to.y+to.z*to.z),nl=Mathf.Sqrt(n.x*n.x+n.y*n.y+n.z*n.z);
+            float ax=from.x/fl,ay=from.y/fl,az=from.z/fl,bx=to.x/tl,by=to.y/tl,bz=to.z/tl,nx=n.x/nl,ny=n.y/nl,nz=n.z/nl;
+            float c=ax*bx+ay*by+az*bz;
+            // Nearly opposite: the axis is ill-defined; keep Unity's own choice.
+            if(c<-.999f)return Quaternion.FromToRotation(from,to)*n.normalized;
+            float vx=ay*bz-az*by,vy=az*bx-ax*bz,vz=ax*by-ay*bx,k=(vx*nx+vy*ny+vz*nz)/(1f+c);
+            return new Vector3(nx*c+(vy*nz-vz*ny)+vx*k,ny*c+(vz*nx-vx*nz)+vy*k,nz*c+(vx*ny-vy*nx)+vz*k);
         }
         static bool CaptureBlend(Lease mesh,out string reason)
         {
@@ -1140,11 +1266,21 @@ namespace StudioSoftBody
         }
         static bool InverseDisplacement(Vector3 x,Vector3 y,Vector3 z,Vector3 world,out Vector3 local)
         {
-            Vector3 yz=Vector3.Cross(y,z); float determinant=Vector3.Dot(x,yz);
-            float scale=x.magnitude*y.magnitude*z.magnitude;
-            if(!Finite(scale)||!Finite(determinant)||scale<1e-20f||Mathf.Abs(determinant)/scale<1e-6f)
+            return InverseDisplacement(x.x,x.y,x.z,y.x,y.y,y.z,z.x,z.y,z.z,world,out local);
+        }
+        // Columns x, y, z of the skin map, as plain floats (no Vector3 temporaries).
+        static bool InverseDisplacement(float xx,float xy,float xz,float yx,float yy,float yz,float zx,float zy,float zz,Vector3 world,out Vector3 local)
+        {
+            float cx=yy*zz-yz*zy, cy=yz*zx-yx*zz, cz=yx*zy-yy*zx; // y x z
+            float determinant=xx*cx+xy*cy+xz*cz;
+            // |det| / (|x||y||z|) < 1e-6, squared in double: no square roots per vertex.
+            double scale2=(double)(xx*xx+xy*xy+xz*xz)*(yx*yx+yy*yy+yz*yz)*(zx*zx+zy*zy+zz*zz);
+            if(double.IsNaN(scale2)||double.IsInfinity(scale2)||!Finite(determinant)||scale2<1e-40||(double)determinant*determinant<1e-12*scale2)
             { local=Vector3.zero; return false; }
-            local=new Vector3(Vector3.Dot(world,yz),Vector3.Dot(world,Vector3.Cross(z,x)),Vector3.Dot(world,Vector3.Cross(x,y)))/determinant;
+            float ax=world.x*cx+world.y*cy+world.z*cz;
+            float ay=world.x*(zy*xz-zz*xy)+world.y*(zz*xx-zx*xz)+world.z*(zx*xy-zy*xx); // z x x
+            float az=world.x*(xy*yz-xz*yy)+world.y*(xz*yx-xx*yz)+world.z*(xx*yy-xy*yx); // x x y
+            local=new Vector3(ax/determinant,ay/determinant,az/determinant);
             return Finite(local);
         }
         static bool ValidNativeSkinMap(Lease mesh,int vertex)
@@ -1161,6 +1297,31 @@ namespace StudioSoftBody
             }
             return mesh.ValidMap[vertex];
         }
+        // ValidNativeSkinMap for worker chunks: the build counter is the chunk's own.
+        static bool ValidNativeSkinMap(Lease mesh,int vertex,ref long builds)
+        {
+            int revision=mesh.SkinFrame[vertex];
+            if(mesh.ValidMapRevision[vertex]!=revision)
+            {
+                Vector3 ignored;mesh.ValidMapRevision[vertex]=revision;
+                mesh.ValidMap[vertex]=InverseDisplacement(mesh.AxisX[vertex],mesh.AxisY[vertex],mesh.AxisZ[vertex],Vector3.zero,out ignored);
+                builds++;
+            }
+            return mesh.ValidMap[vertex];
+        }
+        static Lease skinMesh;
+        static readonly int[] skinFail=new int[C2HostParallel.MaxChunks];
+        static readonly long[] skinBuilds=new long[C2HostParallel.MaxChunks];
+        static readonly C2HostParallel.RangeBody SkinRows=delegate(int start,int end,int chunk)
+        {
+            Lease mesh=skinMesh;long builds=0;
+            for(int v=start;v<end;v++)
+            {
+                SkinVertex(mesh,v);
+                if(!Finite(mesh.World[v])||!ValidNativeSkinMap(mesh,v,ref builds)){skinFail[chunk]=v;break;}
+            }
+            skinBuilds[chunk]=builds;
+        };
         static void CheckBoundsOwnership(Lease mesh)
         {
             if(mesh.Skin==null)return;
@@ -1485,9 +1646,41 @@ namespace StudioSoftBody
             revision = Mathf.Max(revision, BoneSkinRevision(mesh, weight.boneIndex3, weight.weight3));
             if (mesh.SkinFrame[i] == revision) return;
             mesh.SkinFrame[i] = revision;
-            Matrix4x4 m = Weighted(mesh.Matrices, weight);
-            mesh.World[i] = m.MultiplyPoint3x4(mesh.OriginalVertices[i] + mesh.BlendOffset[i]);
+            // Plain float math: Mono copies every Matrix4x4/Vector3 temporary, and this
+            // runs for every vertex each time the pose changes. Same sums, same order.
+            W12 m; Weighted12(mesh.Matrices, weight, out m);
+            Vector3 p = mesh.OriginalVertices[i] + mesh.BlendOffset[i];
+            mesh.World[i] = new Vector3(m.m00 * p.x + m.m01 * p.y + m.m02 * p.z + m.m03,
+                m.m10 * p.x + m.m11 * p.y + m.m12 * p.z + m.m13, m.m20 * p.x + m.m21 * p.y + m.m22 * p.z + m.m23);
             mesh.AxisX[i] = new Vector3(m.m00, m.m10, m.m20); mesh.AxisY[i] = new Vector3(m.m01, m.m11, m.m21); mesh.AxisZ[i] = new Vector3(m.m02, m.m12, m.m22);
+        }
+
+        // The 3x4 part of the weighted skin matrix.
+        internal struct W12 { internal float m00, m01, m02, m03, m10, m11, m12, m13, m20, m21, m22, m23; }
+        static void Weighted12(Matrix4x4[] matrices, BoneWeight w, out W12 r)
+        {
+            r = new W12();
+            Acc12(ref r, matrices, w.boneIndex0, w.weight0); Acc12(ref r, matrices, w.boneIndex1, w.weight1);
+            Acc12(ref r, matrices, w.boneIndex2, w.weight2); Acc12(ref r, matrices, w.boneIndex3, w.weight3);
+        }
+        static void Acc12(ref W12 r, Matrix4x4[] matrices, int index, float weight)
+        {
+            if (!Finite(weight) || weight <= 0f || index < 0 || index >= matrices.Length) return;
+            r.m00 += matrices[index].m00 * weight; r.m01 += matrices[index].m01 * weight; r.m02 += matrices[index].m02 * weight; r.m03 += matrices[index].m03 * weight;
+            r.m10 += matrices[index].m10 * weight; r.m11 += matrices[index].m11 * weight; r.m12 += matrices[index].m12 * weight; r.m13 += matrices[index].m13 * weight;
+            r.m20 += matrices[index].m20 * weight; r.m21 += matrices[index].m21 * weight; r.m22 += matrices[index].m22 * weight; r.m23 += matrices[index].m23 * weight;
+        }
+
+        // SkinVertex's cache key for vertex i at the current pose; marks it checked.
+        static int SkinRevision(Lease mesh, int i)
+        {
+            mesh.SkinCheckedRevision[i] = mesh.PoseRevision;
+            BoneWeight weight = mesh.Weights[i]; int revision = mesh.BlendRevision;
+            revision = Mathf.Max(revision, BoneSkinRevision(mesh, weight.boneIndex0, weight.weight0));
+            revision = Mathf.Max(revision, BoneSkinRevision(mesh, weight.boneIndex1, weight.weight1));
+            revision = Mathf.Max(revision, BoneSkinRevision(mesh, weight.boneIndex2, weight.weight2));
+            revision = Mathf.Max(revision, BoneSkinRevision(mesh, weight.boneIndex3, weight.weight3));
+            return revision;
         }
 
         static int BoneSkinRevision(Lease mesh, int index, float weight)
@@ -1515,7 +1708,11 @@ namespace StudioSoftBody
         }
 
         static Vector3 Forward(Lease mesh, int i, Vector3 local)
-        { return mesh.AxisX[i] * local.x + mesh.AxisY[i] * local.y + mesh.AxisZ[i] * local.z; }
+        {
+            Vector3 x = mesh.AxisX[i], y = mesh.AxisY[i], z = mesh.AxisZ[i];
+            return new Vector3(x.x * local.x + y.x * local.y + z.x * local.z,
+                x.y * local.x + y.y * local.y + z.y * local.z, x.z * local.x + y.z * local.y + z.z * local.z);
+        }
 
     }
 }

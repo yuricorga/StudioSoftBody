@@ -69,57 +69,88 @@ namespace StudioSoftBody
         // 0.02 mm in bind space: far below one texel or shading change.
         internal static float RefinedBaselineTolerance=2e-5f;
         static long refinedBaselineKept,refinedBaselineBuilds;
+        static Lease refMesh;
+        static readonly float[] refDrift=new float[C2HostParallel.MaxChunks];
+        static readonly bool[] refFail=new bool[C2HostParallel.MaxChunks];
+        static readonly C2HostParallel.RangeBody RefinedRows=delegate(int start,int end,int chunk)
+        {
+            Lease mesh=refMesh;int first=mesh.SourceVertices.Length;
+            C2RefinedRenderLayout layout=mesh.Refinement;int[] tri=layout.SourceTriangles;float[] bary=layout.SourceBarycentric;
+            Vector3[] current=mesh.OriginalVertices;float drift=0;
+            for(int i=first+start;i<first+end;i++)
+            {
+                int revision=SkinRevision(mesh,i);
+                W12 m;Weighted12(mesh.Matrices,mesh.Weights[i],out m);
+                Vector3 p=current[i]+mesh.BlendOffset[i];
+                float cx=m.m00*p.x+m.m01*p.y+m.m02*p.z+m.m03,cy=m.m10*p.x+m.m11*p.y+m.m12*p.z+m.m13,cz=m.m20*p.x+m.m21*p.y+m.m22*p.z+m.m23;
+                int at=(i-first)*3;float tx=0,ty=0,tz=0;
+                for(int k=0;k<3;k++){float w=bary[at+k];Vector3 c=mesh.World[tri[at+k]];tx+=c.x*w;ty+=c.y*w;tz+=c.z*w;}
+                Vector3 correction;
+                if(!InverseDisplacement(m.m00,m.m10,m.m20,m.m01,m.m11,m.m21,m.m02,m.m12,m.m22,new Vector3(tx-cx,ty-cy,tz-cz),out correction)||!Finite(cx)||!Finite(cy)||!Finite(cz))
+                {refFail[chunk]=true;break;}
+                int r=i*3;
+                mesh.RefCorrected[r]=current[i].x+correction.x;mesh.RefCorrected[r+1]=current[i].y+correction.y;mesh.RefCorrected[r+2]=current[i].z+correction.z;
+                mesh.RefTrans[r]=m.m03;mesh.RefTrans[r+1]=m.m13;mesh.RefTrans[r+2]=m.m23;
+                drift=Mathf.Max(drift,Mathf.Max(Mathf.Abs(correction.x),Mathf.Max(Mathf.Abs(correction.y),Mathf.Abs(correction.z))));
+                mesh.World[i]=new Vector3(cx,cy,cz);
+                mesh.AxisX[i]=new Vector3(m.m00,m.m10,m.m20);mesh.AxisY[i]=new Vector3(m.m01,m.m11,m.m21);mesh.AxisZ[i]=new Vector3(m.m02,m.m12,m.m22);
+                mesh.SkinFrame[i]=revision;mesh.ValidMapRevision[i]=revision;mesh.ValidMap[i]=true;
+            }
+            refDrift[chunk]=drift;
+        };
         static bool CaptureRefinedBaseline(Lease mesh,out string reason)
         {
             reason="";
-            if(mesh.BaselineRevision!=mesh.PoseRevision)
+            int first=mesh.SourceVertices.Length,count=mesh.OriginalVertices.Length;
+            if(mesh.BaselineRevision==mesh.PoseRevision)
             {
-                for(int i=0;i<mesh.SourceVertices.Length;i++)
-                {Vector3 p=mesh.World[i];mesh.RefSourceWorld[i*3]=p.x;mesh.RefSourceWorld[i*3+1]=p.y;mesh.RefSourceWorld[i*3+2]=p.z;}
-                for(int i=0;i<mesh.Matrices.Length;i++)
-                {Matrix4x4 m=mesh.Matrices[i];int at=i*12;for(int row=0;row<3;row++)for(int column=0;column<4;column++)mesh.RefBoneMaps[at+row*4+column]=m[row,column];}
-                for(int i=0;i<mesh.BlendOffset.Length;i++)
-                {Vector3 p=mesh.BlendOffset[i];mesh.RefBlend[i*3]=p.x;mesh.RefBlend[i*3+1]=p.y;mesh.RefBlend[i*3+2]=p.z;}
-                if(!mesh.Refinement.TryNativeBaseline(mesh.RefSourceWorld,mesh.RefBoneMaps,mesh.RefBoneIds,mesh.RefBoneWeights,
-                    mesh.RefAuthored,mesh.RefBlend,mesh.RefCorrected,out reason))return false;
-                // The compensation is second order and drifts slowly with pose.
-                // Keep the displayed baseline (no re-upload, no normal rebuild)
-                // while every appended row stays within the display tolerance
-                // of it; error is bounded by that tolerance, never accumulated.
-                int first=mesh.SourceVertices.Length;
-                if(mesh.BaselineRevision>=0&&!ReferenceEquals(mesh.OriginalVertices,mesh.AuthoredBase))
+                for(int i=first;i<count;i++)
                 {
-                    float drift=0;Vector3[] current=mesh.OriginalVertices;
-                    for(int i=first;i<current.Length&&drift<=RefinedBaselineTolerance;i++)
-                    {
-                        Vector3 c=current[i];
-                        drift=Mathf.Max(drift,Mathf.Max(Mathf.Abs(mesh.RefCorrected[i*3]-c.x),
-                            Mathf.Max(Mathf.Abs(mesh.RefCorrected[i*3+1]-c.y),Mathf.Abs(mesh.RefCorrected[i*3+2]-c.z))));
-                    }
-                    if(drift<=RefinedBaselineTolerance)
-                    {
-                        if(mesh.NormalBaselineValid&&mesh.NormalBaselineGeometryRevision==mesh.BaselineRevision)
-                            mesh.NormalBaselineGeometryRevision=mesh.PoseRevision;
-                        mesh.BaselineRevision=mesh.PoseRevision;refinedBaselineKept++;
-                        goto skin;
-                    }
+                    SkinVertex(mesh,i);
+                    if(!Finite(mesh.World[i])||!ValidNativeSkinMap(mesh,i))
+                    {reason="Nonfinite/singular appended native skin map";return false;}
                 }
-                // Complete staged baseline; previously displayed Vertices retains
-                // its old array until the corresponding full upload succeeds.
-                // Two lease-owned buffers alternate; neither is ever Vertices.
-                if(mesh.RefBaseA==null){mesh.RefBaseA=(Vector3[])mesh.AuthoredBase.Clone();mesh.RefBaseB=(Vector3[])mesh.AuthoredBase.Clone();}
-                Vector3[] baseline=ReferenceEquals(mesh.OriginalVertices,mesh.RefBaseA)?mesh.RefBaseB:mesh.RefBaseA;
-                for(int i=first;i<baseline.Length;i++)
-                {baseline[i]=new Vector3(mesh.RefCorrected[i*3],mesh.RefCorrected[i*3+1],mesh.RefCorrected[i*3+2]);mesh.SkinFrame[i]=mesh.SkinCheckedRevision[i]=-1;}
-                mesh.OriginalVertices=baseline;mesh.BaselineRevision=mesh.PoseRevision;mesh.BaselineDirty=true;refinedBaselineBuilds++;
+                return true;
             }
-            skin:
-            for(int i=mesh.SourceVertices.Length;i<mesh.OriginalVertices.Length;i++)
+            // One float pass per appended row. Its skin map M is the weighted bone map the
+            // GPU uses for it; its target is the barycentric blend of its source corners'
+            // posed positions (the exact refined surface). The baseline that M carries onto
+            // the target is the current one plus M^-1 (target - M (current + blend)): the
+            // map is affine, so this equals the compensation from the authored position.
+            // The row's world position is M (baseline + blend), the same sums SkinVertex
+            // makes, so no second skinning pass is needed.
+            if(mesh.RefTrans==null||mesh.RefTrans.Length!=count*3)mesh.RefTrans=new float[count*3];
+            Vector3[] current=mesh.OriginalVertices;float drift=0;bool failed=false;
+            // Rows only read source rows (already skinned) and write their own slots.
+            int chunks=C2HostParallel.ChunkCount(count-first);
+            for(int c=0;c<chunks;c++){refDrift[c]=0;refFail[c]=false;}
+            refMesh=mesh;
+            try { C2HostParallel.For(count-first,chunks,RefinedRows); } finally { refMesh=null; }
+            for(int c=0;c<chunks;c++){drift=Mathf.Max(drift,refDrift[c]);failed|=refFail[c];}
+            if(failed){reason="Nonfinite/singular appended native skin map";return false;}
+            // The compensation is second order and drifts slowly with pose. Keep the
+            // displayed baseline (no re-upload, no normal rebuild) while every appended row
+            // stays within the display tolerance of it; error is bounded, never accumulated.
+            if(mesh.BaselineRevision>=0&&!ReferenceEquals(current,mesh.AuthoredBase)&&drift<=RefinedBaselineTolerance)
             {
-                SkinVertex(mesh,i);
-                if(!Finite(mesh.World[i])||!ValidNativeSkinMap(mesh,i))
-                {reason="Nonfinite/singular appended native skin map";return false;}
+                if(mesh.NormalBaselineValid&&mesh.NormalBaselineGeometryRevision==mesh.BaselineRevision)
+                    mesh.NormalBaselineGeometryRevision=mesh.PoseRevision;
+                mesh.BaselineRevision=mesh.PoseRevision;refinedBaselineKept++;
+                return true;
             }
+            // Complete staged baseline; previously displayed Vertices retains its old array
+            // until the corresponding full upload succeeds. Two lease-owned buffers
+            // alternate; neither is ever Vertices.
+            if(mesh.RefBaseA==null){mesh.RefBaseA=(Vector3[])mesh.AuthoredBase.Clone();mesh.RefBaseB=(Vector3[])mesh.AuthoredBase.Clone();}
+            Vector3[] baseline=ReferenceEquals(current,mesh.RefBaseA)?mesh.RefBaseB:mesh.RefBaseA;
+            for(int i=first;i<count;i++)
+            {
+                int r=i*3;Vector3 b=new Vector3(mesh.RefCorrected[r],mesh.RefCorrected[r+1],mesh.RefCorrected[r+2]);baseline[i]=b;
+                Vector3 p=b+mesh.BlendOffset[i],x=mesh.AxisX[i],y=mesh.AxisY[i],z=mesh.AxisZ[i];
+                mesh.World[i]=new Vector3(x.x*p.x+y.x*p.y+z.x*p.z+mesh.RefTrans[r],x.y*p.x+y.y*p.y+z.y*p.z+mesh.RefTrans[r+1],x.z*p.x+y.z*p.y+z.z*p.z+mesh.RefTrans[r+2]);
+                if(!Finite(mesh.World[i])){reason="Nonfinite/singular appended native skin map";return false;}
+            }
+            mesh.OriginalVertices=baseline;mesh.BaselineRevision=mesh.PoseRevision;mesh.BaselineDirty=true;refinedBaselineBuilds++;
             return true;
         }
         bool RefreshRefinedDisplay(Lease mesh)

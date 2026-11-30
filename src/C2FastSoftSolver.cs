@@ -1300,6 +1300,7 @@ namespace StudioSoftBody
         // just under the capsule; a vertex beside a capsule is pushed off it as usual. ids: skin
         // vertex indices, nodes: their solver node. Returns the number of vertices moved.
         internal static float SkinCoverDepth = .006f;
+        int[] fingerList = new int[0]; float[] fingerBox = new float[0];
         internal int ProjectSkinOnCapsules(float[] output, int[] ids, int[] nodes, C2FastColliders c, float margin)
         { return ids == null ? 0 : ProjectSkinOnCapsules(output, ids, nodes, c, margin, ids.Length); }
         // The first `count` entries of ids/nodes only.
@@ -1307,9 +1308,30 @@ namespace StudioSoftBody
         {
             int nc = c.CapsuleCount; if (nc == 0 || ids == null || nodes == null || count > ids.Length || count > nodes.Length) return 0;
             float[] q = c.Capsules; int moved = 0; float reach = SkinCoverDepth;
+            // Broad phase: only finger-sized capsules can act, and only on rows inside their
+            // reach. One box around all of them rejects most rows with a single test; a row
+            // inside it still checks every finger exactly as before.
+            if (fingerList.Length < nc) { fingerList = new int[nc]; fingerBox = new float[nc * 6]; }
+            int nf = 0; float bx0 = float.MaxValue, by0 = float.MaxValue, bz0 = float.MaxValue, bx1 = float.MinValue, by1 = float.MinValue, bz1 = float.MinValue;
+            for (int k = 0; k < nc; ++k)
+            {
+                int b = k * 7; if (q[b + 6] > OneSidedMaxRadius) continue;
+                float ext = q[b + 6] + margin + reach; int fb = nf * 6;
+                fingerBox[fb] = Math.Min(q[b], q[b + 3]) - ext; fingerBox[fb + 1] = Math.Min(q[b + 1], q[b + 4]) - ext; fingerBox[fb + 2] = Math.Min(q[b + 2], q[b + 5]) - ext;
+                fingerBox[fb + 3] = Math.Max(q[b], q[b + 3]) + ext; fingerBox[fb + 4] = Math.Max(q[b + 1], q[b + 4]) + ext; fingerBox[fb + 5] = Math.Max(q[b + 2], q[b + 5]) + ext;
+                fingerList[nf++] = k;
+                bx0 = Math.Min(bx0, Math.Min(q[b], q[b + 3]) - ext); bx1 = Math.Max(bx1, Math.Max(q[b], q[b + 3]) + ext);
+                by0 = Math.Min(by0, Math.Min(q[b + 1], q[b + 4]) - ext); by1 = Math.Max(by1, Math.Max(q[b + 1], q[b + 4]) + ext);
+                bz0 = Math.Min(bz0, Math.Min(q[b + 2], q[b + 5]) - ext); bz1 = Math.Max(bz1, Math.Max(q[b + 2], q[b + 5]) + ext);
+            }
+            if (nf == 0) return 0;
+            // A push can carry a row at most one capsule diameter plus the reach per pass.
+            float slack = 3f * (2f * (OneSidedMaxRadius + margin) + reach);
+            bx0 -= slack; by0 -= slack; bz0 -= slack; bx1 += slack; by1 += slack; bz1 += slack;
             for (int v = 0; v < count; ++v)
             {
                 int a = ids[v] * 3; if (a < 0 || a + 2 >= output.Length) continue;
+                { float x = output[a], y = output[a + 1], z = output[a + 2]; if (x < bx0 || x > bx1 || y < by0 || y > by1 || z < bz0 || z > bz1) continue; }
                 int node = nodes[v]; Region g = null;
                 foreach (Region rg in regions) if (node >= rg.Offset && node < rg.Offset + rg.N) { g = rg; break; }
                 if (g == null) continue;
@@ -1318,34 +1340,43 @@ namespace StudioSoftBody
                 bool hasN = hx * hx + hy * hy + hz * hz > .25f;
                 float px = output[a], py = output[a + 1], pz = output[a + 2]; bool changed = false;
                 for (int pass = 0; pass < 3; ++pass)
-                    for (int k = 0; k < nc; ++k)
+                {
+                    // A pass that moves nothing leaves the next passes nothing to do.
+                    bool passChanged = false;
+                    for (int fi = 0; fi < nf; ++fi)
                     {
-                        int b = k * 7; if (q[b + 6] > OneSidedMaxRadius) continue;
-                        float r = q[b + 6] + margin, ext = r + reach;
+                        int fb = fi * 6;
+                        if (px < fingerBox[fb] || px > fingerBox[fb + 3] || py < fingerBox[fb + 1] || py > fingerBox[fb + 4] ||
+                            pz < fingerBox[fb + 2] || pz > fingerBox[fb + 5]) continue;
+                        int b = fingerList[fi] * 7;
+                        float r = q[b + 6] + margin;
                         float ax = q[b], ay = q[b + 1], az = q[b + 2], bx = q[b + 3], by = q[b + 4], bz = q[b + 5];
-                        if (px < Math.Min(ax, bx) - ext || px > Math.Max(ax, bx) + ext || py < Math.Min(ay, by) - ext || py > Math.Max(ay, by) + ext ||
-                            pz < Math.Min(az, bz) - ext || pz > Math.Max(az, bz) + ext) continue;
                         float abx = bx - ax, aby = by - ay, abz = bz - az, ab2 = abx * abx + aby * aby + abz * abz;
                         float u = ab2 > 1e-12f ? ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / ab2 : 0f; u = u < 0 ? 0 : u > 1 ? 1 : u;
                         float dx = px - ax - abx * u, dy = py - ay - aby * u, dz = pz - az - abz * u, d2 = dx * dx + dy * dy + dz * dz;
                         float d = (float)Math.Sqrt(d2);
                         if (!hasN)
                         {
-                            if (d2 < r * r && d > 1e-7f) { float s = (r - d) / d; px += dx * s; py += dy * s; pz += dz * s; changed = true; }
+                            if (d2 < r * r && d > 1e-7f) { float s = (r - d) / d; px += dx * s; py += dy * s; pz += dz * s; passChanged = true; }
                             continue;
                         }
+                        bool inside = d2 < r * r; float gap = d - r;
+                        // Beyond the reach, the push below is never used: skip computing it.
+                        if (!inside && (gap >= reach || !(d > 1e-7f))) continue;
                         float ox, oy, oz;
                         OneSidedPush(ax, ay, az, bx, by, bz, r, px, py, pz, hx, hy, hz, out ox, out oy, out oz);
-                        if (d2 < r * r) { px += ox; py += oy; pz += oz; changed = true; continue; }
+                        if (inside) { px += ox; py += oy; pz += oz; passChanged = true; continue; }
                         // Lying over a finger (outside it, its axis deeper): only the part of the
                         // push that carries the skin round to the finger's inner side, fading out
                         // over SkinCoverDepth, so the skin moves continuously and never snaps.
-                        float gap = d - r; if (gap >= reach || !(d > 1e-7f)) continue;
                         float rs = (r - d) / d, w = 1f - gap / reach;
                         float cxd = ox - dx * rs, cyd = oy - dy * rs, czd = oz - dz * rs;
                         if (cxd * cxd + cyd * cyd + czd * czd < 1e-12f) continue;
-                        px += w * cxd; py += w * cyd; pz += w * czd; changed = true;
+                        px += w * cxd; py += w * cyd; pz += w * czd; passChanged = true;
                     }
+                    if (!passChanged) break;
+                    changed = true;
+                }
                 if (changed) { output[a] = px; output[a + 1] = py; output[a + 2] = pz; ++moved; }
             }
             return moved;

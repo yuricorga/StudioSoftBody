@@ -202,6 +202,13 @@ namespace StudioSoftBody
                         PreviousBoundsDelta=mesh.BoundsDelta,PreviousBoundsBasis=mesh.BoundsBasis};
                     for(int v=0;v<delta.Length;v++)
                     {
+                        if(Exact(delta[v],Vector3.zero))
+                        {
+                            // Zero bind motion is zero world motion: no map needed.
+                            item.Vertices[v]=mesh.OriginalVertices[v]+delta[v];
+                            if(!Finite(item.Vertices[v])){mesh.Pending=null;mesh.PendingHasDelta=false;Reject(mesh,"rejected current-pose cohort displacement at vertex "+v);return null;}
+                            continue;
+                        }
                         Vector3 world=Forward(mesh,v,delta[v]);item.Vertices[v]=mesh.OriginalVertices[v]+delta[v];
                         if(!Finite(world)||world.sqrMagnitude>MaximumWorldDelta*MaximumWorldDelta||!Finite(item.Vertices[v]))
                         {mesh.Pending=null;mesh.PendingHasDelta=false;Reject(mesh,"rejected current-pose cohort displacement at vertex "+v);return null;}
