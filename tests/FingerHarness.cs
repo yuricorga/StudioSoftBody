@@ -1,0 +1,195 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using StudioSoftBody;
+
+// Hands must never sink into the breast. A hand of four finger chains (three capsules each,
+// measured radii of a male hand) presses into the front of the left breast, and the skin must
+// stay under every finger: no skin may close over a finger between it and the direction it came
+// from. Scenarios: a slow press, a fast press, a hand placed deep in one frame (a Studio pose
+// change), and an oblique slide. Reports per scenario: fingers covered by skin (rays from the
+// finger axis back toward the approach side that hit the skin), the deepest covered point, and
+// the deepest skin vertex inside a finger.
+// Usage: FingerHarness.exe <bank.bin> <reference.mesh> [depth_m=0.03]
+static class FingerHarness
+{
+    static float[] rest; static int[] tris; static C2PreparedNativeBank bank;
+    static C2PreparedNativeBank.SolverRegion[] regions;
+    static float[] refs;
+
+    static int Main(string[] args)
+    {
+        bank = C2PreparedNativeBank.Load(Path.GetFullPath(args[0]));
+        using (BinaryReader r = new BinaryReader(File.OpenRead(args[1])))
+        {
+            int n = r.ReadInt32(), t = r.ReadInt32();
+            rest = new float[n * 3]; for (int i = 0; i < n * 3; ++i) rest[i] = r.ReadSingle();
+            tris = new int[t]; for (int i = 0; i < t; ++i) tris[i] = r.ReadInt32();
+        }
+        float depth = args.Length > 2 ? float.Parse(args[2], System.Globalization.CultureInfo.InvariantCulture) : .03f;
+        {
+            var ci = System.Globalization.CultureInfo.InvariantCulture; string e;
+            if ((e = Environment.GetEnvironmentVariable("OUTCUR")) != null) C2FastSoftSolver.OutwardFromCurrent = e == "1";
+            if ((e = Environment.GetEnvironmentVariable("CAPONE")) != null) C2FastSoftSolver.CapsuleOneSided = e == "1";
+            if ((e = Environment.GetEnvironmentVariable("FLIPCOS")) != null) C2FastSoftSolver.CapsuleFlipCos = float.Parse(e, ci);
+            if ((e = Environment.GetEnvironmentVariable("FACES")) != null) { C2FastSoftSolver.CapsuleFaces = e != "0"; C2FastSoftSolver.FaceCoverOnly = e == "1"; }
+        }
+        regions = bank.SolverRegions();
+        refs = new float[bank.NodeCount * 3];
+        if (!bank.TryBindNodesInto(rest, refs)) { Console.WriteLine("bind failed"); return 1; }
+        // Simulated skin triangles.
+        int[] ids = bank.SimulatedSourceVertexIds();
+        bool[] sim = new bool[rest.Length / 3]; foreach (int id in ids) sim[id] = true;
+        var skin = new List<int>();
+        for (int q = 0; q + 2 < tris.Length; q += 3) if (sim[tris[q]] && sim[tris[q + 1]] && sim[tris[q + 2]]) { skin.Add(tris[q]); skin.Add(tris[q + 1]); skin.Add(tris[q + 2]); }
+        skinTris = skin.ToArray(); skinIds = ids; skinNodes = bank.SimulatedSourceVertexNodes(ids);
+        {
+            var outer = new List<int>();
+            foreach (var g in regions)
+            {
+                var faces = new Dictionary<long, int[]>(); int[] t = g.Tets;
+                int[][] fi = { new[] { 0, 1, 2 }, new[] { 0, 1, 3 }, new[] { 0, 2, 3 }, new[] { 1, 2, 3 } };
+                for (int q = 0; q < t.Length; q += 4)
+                    foreach (int[] f in fi)
+                    {
+                        int[] v = { t[q + f[0]], t[q + f[1]], t[q + f[2]] }; Array.Sort(v);
+                        long key = ((long)v[0] * 100000 + v[1]) * 100000 + v[2];
+                        if (faces.ContainsKey(key)) faces.Remove(key); else faces[key] = v;
+                    }
+                foreach (int[] v in faces.Values) { outer.Add(g.Offset + v[0]); outer.Add(g.Offset + v[1]); outer.Add(g.Offset + v[2]); }
+            }
+            nodeTris = outer.ToArray();
+        }
+        int fails = 0;
+        fails += Run("slow press (1 s)", depth, 60, 0f, 0f);
+        fails += Run("fast press (0.15 s)", depth, 9, 0f, 0f);
+        fails += Run("placed deep in one frame", depth, 1, 0f, 0f);
+        fails += Run("press then slide down 3 cm", depth, 30, -.03f, 0f);
+        fails += Run("oblique press (45 deg)", depth, 30, 0f, 1f);
+        Console.WriteLine(fails == 0 ? "PASS" : "FAIL " + fails);
+        return fails == 0 ? 0 : 1;
+    }
+
+    static int[] skinTris, skinIds, nodeTris, skinNodes;
+
+    // Hand: four fingers pointing down (-y), side by side along x, pressing toward -z.
+    static readonly float[] Lengths = { .032f, .022f, .016f }, Radii = { .0085f, .0065f, .005f };
+
+    static int Run(string name, float depth, int pressFrames, float slideY, float oblique)
+    {
+        var p = new C2FastSoftParams { GoalFrequency = 1.8f, GoalDampingRatio = .55f, Support = .25f, CoreSupport = .5f, Elasticity = 2f,
+            DampingRate = 4f, GravityScale = .67f, MaxDeviation = .16f, BulkFreedom = .95f, DeformationOnly = true, Separation = true, SeparationGap = .005f, SeparationStrength = 1f };
+        var solver = new C2FastSoftSolver(regions, bank.NodeCount, false);
+        var c = new C2FastColliders();
+        // Front of the left breast: its tip, then the hand centred 2 cm above it.
+        var g = regions[0]; int tip = g.Offset; float best = float.MinValue;
+        for (int i = 0; i < g.NodeCount; ++i) { int n = g.Offset + i; if (refs[n * 3 + 2] > best) { best = refs[n * 3 + 2]; tip = n; } }
+        float cx = refs[tip * 3], cy = refs[tip * 3 + 1] + .02f;
+        // Surface z under the hand: the most forward node near each finger line.
+        float surface = float.MinValue;
+        for (int i = 0; i < g.NodeCount; ++i)
+        {
+            int n = (g.Offset + i) * 3;
+            if (Math.Abs(refs[n] - cx) < .03f && refs[n + 1] < cy + .005f && refs[n + 1] > cy - .07f) surface = Math.Max(surface, refs[n + 2]);
+        }
+        // Direction of approach: -z, or tilted down by 45 degrees.
+        float dz = -1f, dy = 0f;
+        if (oblique > 0) { dz = -.7071f; dy = -.7071f; }
+        float start = .012f, total = start + depth;
+        const float dt = 1f / 60f;
+        int settle = 20, hold = 60, slideFrames = slideY != 0 ? 40 : 0;
+        float worstCover = 0, worstInside = 0; int covered = 0, samples = 0, nodeCovered = 0;
+        for (int frame = 0; frame < settle + pressFrames + slideFrames + hold; ++frame)
+        {
+            float travel = frame < settle ? 0f : Math.Min(1f, (frame - settle + 1) / (float)pressFrames) * total;
+            float slide = slideFrames > 0 ? Math.Max(0f, Math.Min(1f, (frame - settle - pressFrames) / (float)slideFrames)) * slideY : 0f;
+            c.Clear();
+            Hand(c, cx, cy + slide, surface + start, travel, dy, dz, slide);
+            solver.Step(refs, dt, p, c, false);
+        }
+        float[] output = new float[rest.Length];
+        bank.TryTransferInto(rest, refs, solver.Positions, output);
+        if (Environment.GetEnvironmentVariable("NOSKIN") == null) solver.ProjectSkinOnCapsules(output, skinIds, skinNodes, c, .00125f);
+        // Coverage: from points on each finger axis, back toward the approach side.
+        for (int k = 0; k < c.CapsuleCount; ++k)
+        {
+            int b = k * 7; float[] q = c.Capsules;
+            for (int s = 0; s <= 4; ++s)
+            {
+                float u = s / 4f;
+                float px = q[b] + u * (q[b + 3] - q[b]), py = q[b + 1] + u * (q[b + 4] - q[b + 1]), pz = q[b + 2] + u * (q[b + 5] - q[b + 2]);
+                float hit = Ray(skinTris, output, px, py, pz, 0f, -dy, -dz, .08f);
+                { float nh = Ray(nodeTris, solver.Positions, px, py, pz, 0f, -dy, -dz, .08f); if (nh >= 0) { ++nodeCovered; if (Environment.GetEnvironmentVariable("NDIAG") != null) Console.WriteLine(string.Format("    node cover: finger {0} segment {1} u {2:F2} at {3:F1} mm", k / 3, k % 3, u, nh * 1000)); } }
+                ++samples;
+                if (hit >= 0)
+                {
+                    ++covered; worstCover = Math.Max(worstCover, hit);
+                    if (Environment.GetEnvironmentVariable("DIAG") != null)
+                        { float chest = float.MaxValue; foreach (var rg in regions) for (int pi = 0; pi < rg.Pins.Length; ++pi) { int n = (rg.Offset + rg.Pins[pi]) * 3; if (Math.Abs(refs[n] - px) < .012f && Math.Abs(refs[n + 1] - py) < .012f) chest = Math.Min(chest, refs[n + 2]); } Console.WriteLine(string.Format("    covered: finger {0} segment {1} u {2:F2} skin {3:F1} mm in front; axis z {4:F3}, chest wall (pinned) z nearby {5:F3}", k / 3, k % 3, u, hit * 1000, pz, chest)); }
+                }
+            }
+        }
+        foreach (int id in skinIds)
+        {
+            int a = id * 3;
+            for (int k = 0; k < c.CapsuleCount; ++k)
+            {
+                float d = Inside(c.Capsules, k, output[a], output[a + 1], output[a + 2]);
+                if (d > worstInside) worstInside = d;
+            }
+        }
+        bool ok = covered == 0 && worstInside < .0015f;
+        Console.WriteLine(string.Format("{0,-28} depth {1:F0} mm: finger axis points covered by skin {2}/{3} (by node surface {8}), deepest cover {4:F1} mm, deepest skin inside a finger {5:F1} mm, contacts {6} -> {7}",
+            name, depth * 1000, covered, samples, worstCover * 1000, worstInside * 1000, solver.LastContacts, ok ? "ok" : "BURIED", nodeCovered));
+        solver.Dispose();
+        return ok ? 0 : 1;
+    }
+
+    // Fingers start `start` in front of the surface and move `travel` along (0, dy, dz).
+    static void Hand(C2FastColliders c, float cx, float cy, float z0, float travel, float dy, float dz, float slide)
+    {
+        for (int f = 0; f < 4; ++f)
+        {
+            float x = cx + (f - 1.5f) * .019f;
+            float y = cy + travel * dy, z = z0 + travel * dz;
+            for (int s = 0; s < 3; ++s)
+            {
+                float y1 = y - Lengths[s];
+                c.AddCapsule(x, y, z, x, y1, z, Radii[s]);
+                y = y1;
+            }
+        }
+    }
+
+    // Distance into capsule k (positive inside).
+    static float Inside(float[] q, int k, float px, float py, float pz)
+    {
+        int b = k * 7; float abx = q[b + 3] - q[b], aby = q[b + 4] - q[b + 1], abz = q[b + 5] - q[b + 2];
+        float apx = px - q[b], apy = py - q[b + 1], apz = pz - q[b + 2];
+        float ab2 = abx * abx + aby * aby + abz * abz;
+        float u = ab2 > 1e-12f ? (apx * abx + apy * aby + apz * abz) / ab2 : 0f; u = u < 0 ? 0 : u > 1 ? 1 : u;
+        float dx = apx - abx * u, dy = apy - aby * u, dz = apz - abz * u;
+        return q[b + 6] - (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    // First skin hit along the ray within maxT, or -1.
+    static float Ray(int[] skinTris, float[] v, float ox, float oy, float oz, float dx, float dy, float dz, float maxT)
+    {
+        float bestT = -1;
+        for (int q = 0; q < skinTris.Length; q += 3)
+        {
+            int a = skinTris[q] * 3, b = skinTris[q + 1] * 3, cc = skinTris[q + 2] * 3;
+            float e1x = v[b] - v[a], e1y = v[b + 1] - v[a + 1], e1z = v[b + 2] - v[a + 2];
+            float e2x = v[cc] - v[a], e2y = v[cc + 1] - v[a + 1], e2z = v[cc + 2] - v[a + 2];
+            float px = dy * e2z - dz * e2y, py = dz * e2x - dx * e2z, pz = dx * e2y - dy * e2x;
+            float det = e1x * px + e1y * py + e1z * pz; if (Math.Abs(det) < 1e-12f) continue;
+            float inv = 1f / det, tx = ox - v[a], ty = oy - v[a + 1], tz = oz - v[a + 2];
+            float uu = (tx * px + ty * py + tz * pz) * inv; if (uu < 0 || uu > 1) continue;
+            float qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x;
+            float vv = (dx * qx + dy * qy + dz * qz) * inv; if (vv < 0 || uu + vv > 1) continue;
+            float t = (e2x * qx + e2y * qy + e2z * qz) * inv;
+            if (t > 0 && t < maxT && (bestT < 0 || t < bestT)) bestT = t;
+        }
+        return bestT;
+    }
+}

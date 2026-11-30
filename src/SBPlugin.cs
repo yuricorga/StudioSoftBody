@@ -17,14 +17,14 @@ namespace StudioSoftBody
     [DefaultExecutionOrder(21000)]
     public sealed class SBPlugin : BaseUnityPlugin
     {
-        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.3.8";
+        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.3.10";
         internal static SBPlugin Instance;
         ConfigEntry<KeyboardShortcut> shortcut;
         ConfigEntry<bool> panelVisible,diagnosticMode,diagnosticMesh,diagnosticPins,diagnosticColliders;
         ConfigEntry<float> liveDamping,liveElasticity,liveGravity,liveSupport,liveCoreSupport,liveBulkFreedom;
         ConfigEntry<float> liveWiggleFrequency,liveWiggleDamping,liveWiggleTravel,liveWiggleAngle,liveDeformationLimit;
         ConfigEntry<bool> gentleSeparation,softVolume;
-        ConfigEntry<float> propGrip; ConfigEntry<bool> contactOnly, characterCapsules, breastCollision, garmentsFollow;
+        ConfigEntry<float> propGrip; ConfigEntry<bool> contactOnly, characterCapsules, breastCollision, garmentsFollow, handsReachBreasts;
         ConfigEntry<float> separationGap,separationStrength,skinSoftness,chestMaxCompression,softTissueStrength,firmTissueStrength;
         ConfigEntry<float> squashSoftness,volumeRetention,wobbleDamping;
         ConfigEntry<float>[] skinAreas;
@@ -42,6 +42,7 @@ namespace StudioSoftBody
             internal int ActorId,Slot;
             internal C2Environment World;
             internal C2SkinContact Contact;
+            internal C2BustColliderFilter BustColliders;
         }
         readonly List<ActiveBody> bodies=new List<ActiveBody>(2);
         readonly List<C2SkinContact> frameContacts=new List<C2SkinContact>(2);
@@ -160,6 +161,9 @@ namespace StudioSoftBody
             propGrip=Config.Bind("Solver","Prop grip under pressure",.1f,new ConfigDescription("How strongly firmly pressed skin sticks to a Studio item (0 to 1). Higher: a hard push carries the breast along instead of slipping into it, but rubbing drags the skin more. Light touches always slide. Applies immediately.",new AcceptableValueRange<float>(0f,1f)));
             C2FastSoftSolver.PropGrip=Mathf.Clamp01(propGrip.Value);
             propGrip.SettingChanged+=delegate{C2FastSoftSolver.PropGrip=Mathf.Clamp01(propGrip.Value);};
+            handsReachBreasts=Config.Bind("Solver","Hands reach the breasts",true,"Takes hand and arm colliders (for example from KK_Colliders) off the breast bones of enabled characters, so hands are not pushed away before they touch the skin. The soft body handles hands like any other contact. Restored when the character is disabled. Applies immediately.");
+            C2BustColliderFilter.Enabled=handsReachBreasts.Value;
+            handsReachBreasts.SettingChanged+=delegate{C2BustColliderFilter.Enabled=handsReachBreasts.Value;};
             shortcut=Config.Bind("Interface","Panel shortcut",new KeyboardShortcut(KeyCode.F9),"Show or hide the independent Studio Soft Body panel.");
             panelVisible=Config.Bind("Interface","Show panel",false,"Show the Studio Soft Body panel. Enabling a character is always explicit.");
             diagnosticMode=Config.Bind("Inspection","Enabled",true,"Inspect the native solver with pause, step and geometry overlays.");
@@ -237,6 +241,7 @@ namespace StudioSoftBody
                 foreach(ActiveBody body in bodies)
                 {
                     C2SharedSceneCapture.MarkOwnedActor(body.Slot,body.ActorId,body.Root);
+                    if(body.BustColliders!=null)body.BustColliders.Tick();
                     body.World.Tick(dt,body.Root.position);C2AllocProfile.Add(C2AllocProfile.WorldTick,ref am);
                     ConfigureContact(body.Contact,ReferenceEquals(body.Actor,actor));C2AllocProfile.Add(C2AllocProfile.Configure,ref am);
                 }
@@ -393,6 +398,7 @@ namespace StudioSoftBody
                 OCIChar value=requested[i];Transform root=value.charInfo.transform;
                 if(!CharacterLive(value,root))throw new InvalidOperationException("Character was removed during membership change");
                 ActiveBody body=new ActiveBody {Actor=value,Root=root,ActorId=CharacterId(value),Slot=i};bodies.Add(body);
+                body.BustColliders=new C2BustColliderFilter(root);
                 body.World=new C2Environment(value);
                 Transform guide=value.guideObject==null?root:value.guideObject.transformTarget;
                 body.Contact=new C2SkinContact(value,root,guide,null,0f);
@@ -404,6 +410,7 @@ namespace StudioSoftBody
         void DisposeBodies()
         {
             // Followers and private mesh leases must be released before worlds.
+            foreach(ActiveBody body in bodies)try{if(body.BustColliders!=null)body.BustColliders.Restore();}catch(Exception error){Logger.LogError("Breast bone colliders: "+error);}
             foreach(ActiveBody body in bodies)try{if(body.Contact!=null)body.Contact.Dispose();}catch(Exception error){Logger.LogError("Mesh restoration: "+error);}
             foreach(ActiveBody body in bodies)try{if(body.World!=null)body.World.Dispose();}catch(Exception error){Logger.LogError("Contact cleanup: "+error);}
             bodies.Clear();frameContacts.Clear();

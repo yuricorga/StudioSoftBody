@@ -7,7 +7,7 @@ skin. The tissue keeps its volume, and her own bra and top dent along with it. W
 nothing touches the breasts the simulation sleeps, and the game's own breast physics, or
 those of a bone-physics plugin, are shown unchanged.
 
-> **Status: experimental test build (0.3.8).** Bug reports with screenshots and
+> **Status: experimental test build (0.3.10).** Bug reports with screenshots and
 > `BepInEx\LogOutput.log` are very welcome.
 
 ## Download and install

@@ -230,3 +230,54 @@ ship inside the DLL.
 - Removed the optional hooks into a private Studio companion tool (looked up by
   reflection): the "Hold Companion pose" toggle, the "Freeze character pose" setting,
   and the check that refused to enable while an old version of that tool was loaded.
+
+## 0.3.9: hands reach the breasts
+
+With KK_Colliders installed, the game's breast bones (`DynamicBone_Ver02` rooted at
+`cf_d_bust01_L/R`) carry colliders on both hands, forearms and upper arms (plus a floor
+collider). They pushed the breast bones away before a hand reached the skin, so the soft
+body never saw the contact. Studio items have no such collider, so they already reached
+the skin and were handled by the soft body.
+
+- `C2BustColliderFilter.cs`: while a character is enabled, every frame it takes colliders
+  attached to hand, finger, forearm or arm bones (hers or another character's) off her
+  breast bones' collider lists. Other colliders (floor, body) stay. Everything removed is
+  put back when she is disabled or the setting is turned off. It re-applies if another
+  plugin rebuilds the lists.
+- Setting: `[Solver] Hands reach the breasts` (default on).
+
+## 0.3.10: hands and fingers never sink into the breast
+
+Live finding (a male hand gripping a breast): the finger capsules matched the fingers (the
+distal phalanx of a male hand is only 4–6 mm from its bone), and the female skin was
+almost entirely outside them (deepest vertex 2.3 mm inside). Yet 321 hand vertices were
+under her skin, up to 31 mm deep. The skin had closed over the fingers: once a finger got
+past a node, the contact pushed that node radially, which is outward over the finger, and
+the tissue wrapped the finger and held it buried.
+
+`tests/FingerHarness.cs` reproduces it offline: four finger chains (radii 8.5 / 6.5 / 5 mm)
+press the front of the left breast, slow, fast, placed deep in one frame, pressed then
+slid, and at 45 degrees. It counts finger axis points that skin covers (a ray from the
+axis back toward the approach side hits the skin) and skin vertices inside a finger.
+Before, at 30 mm, all five scenarios buried fingers (up to 18 of 60 points covered,
+11 mm deep, skin up to 5.7 mm inside a finger).
+
+Three changes, all limited to hand-sized capsules (radius up to 12 mm; larger capsules,
+such as a shaft or an arm, press as before, and the squeeze and shaft-lift harnesses give
+identical numbers):
+
+- One-sided node contact (`C2FastSoftSolver.Collide`): a node whose capsule axis lies
+  deeper than itself (cosine with the tissue's outward direction above 0.25) is moved
+  inward along that direction until it leaves the capsule, never outward over it. The
+  outward direction comes from the animated shape (`AnimOutward`). The deformed shape's
+  normals fold inside a deep dent and made it worse.
+- Face contact (`CollideFaces`): surface triangles that bridge over a finger between two
+  nodes (the capsule's axis deeper than the face) are moved inward, shared among the
+  corners by barycentric weight. Thin fingertips (5 mm) could slip between nodes 6–9 mm
+  apart.
+- Skin projection (`ProjectSkinOnCapsules`, after the transfer to the visible mesh): a skin
+  vertex inside a finger, or lying over one within 6 mm, is moved to just under it.
+
+After: 15 mm and 30 mm presses pass in all five scenarios (0 covered, 0 mm inside). At
+45 mm the only covered point is 2–3 cm behind the pinned chest wall, a finger posed into
+the ribcage, which no breast tissue can avoid.

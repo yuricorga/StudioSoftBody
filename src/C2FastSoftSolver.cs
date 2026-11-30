@@ -195,6 +195,7 @@ namespace StudioSoftBody
             internal int[] SideMemo;            // unused (kept for layout)
             internal int[] CandStart, CandItems = new int[256]; // per surface node: nearby mesh triangles this frame
             internal int[] PrimStart, PrimItems = new int[256]; // per node: nearby spheres (-1-k) and capsules (k) this frame
+            internal int[] FaceCaps = new int[256]; internal int FaceCapCount; // (outer face start, capsule) pairs near each other this frame
             // The other breast: its outer faces (full node layout), their outward normals at frame start,
             // and per node the nearest few of them with the signed distance at frame start.
             internal int[] PartnerFaces; internal float[] PartnerNormal;
@@ -208,6 +209,7 @@ namespace StudioSoftBody
             internal int[] OuterFaces;          // boundary faces off the chest wall, oriented outward
             internal int[] NormalSource;        // interior node -> nearest surface node (itself for surface nodes)
             internal float[] Outward;           // per node, unit outward direction this frame
+            internal float[] AnimOutward;       // per node, unit outward direction of the animated shape (hands, bodies)
             internal uint[] InsideMask;         // per node: bit k = SDF prop k is inside the tissue here (ignored)
             internal uint[] TouchMask;          // per node: bit k = SDF prop k touches here from outside
             internal int[] NbrStart, NbrItems;  // edge neighbours
@@ -352,7 +354,7 @@ namespace StudioSoftBody
             g.SurfaceIndex = new int[n]; for (int i = 0; i < n; ++i) g.SurfaceIndex[i] = -1; for (int i = 0; i < g.Surface.Length; ++i) g.SurfaceIndex[g.Surface[i]] = i;
             // Interior nodes take the outward direction of the nearest outer-surface node.
             bool[] outerNode = new bool[n]; foreach (int vi in g.OuterFaces) outerNode[vi] = true;
-            g.NormalSource = new int[n]; g.Outward = new float[n * 3]; g.InsideMask = new uint[n]; g.TouchMask = new uint[n];
+            g.NormalSource = new int[n]; g.Outward = new float[n * 3]; g.AnimOutward = new float[n * 3]; g.InsideMask = new uint[n]; g.TouchMask = new uint[n];
             for (int i = 0; i < n; ++i)
             {
                 if (outerNode[i]) { g.NormalSource[i] = i; continue; }
@@ -1230,7 +1232,15 @@ namespace StudioSoftBody
                 for (int i = 0; i < g.N; ++i) { g.InsideMask[i] &= keep; g.TouchMask[i] &= keep; }
             }
             if (!OneSided) return;
-            int o = g.Offset, n = g.N; float[] t = OutwardFromCurrent ? x : tCur, nrm = g.Outward; int[] f = g.OuterFaces;
+            // Hands and bodies use the animated shape: a deep dent, or skin already folded over a
+            // finger, cannot turn the tissue's outside round. Props keep their own choice.
+            Normals(g, tCur, g.AnimOutward);
+            if (OutwardFromCurrent) Normals(g, x, g.Outward); else Array.Copy(g.AnimOutward, g.Outward, g.Outward.Length);
+        }
+
+        void Normals(Region g, float[] t, float[] nrm)
+        {
+            int o = g.Offset, n = g.N; int[] f = g.OuterFaces;
             Array.Clear(nrm, 0, nrm.Length);
             for (int q = 0; q < f.Length; q += 3)
             {
@@ -1283,6 +1293,75 @@ namespace StudioSoftBody
             return false;
         }
 
+        // Skin against hands and bodies, after the transfer to the visible mesh. Skin vertices sit
+        // between and slightly off the solver nodes, so a finger can still show through between
+        // them. Every simulated skin vertex inside a capsule, or lying over one within
+        // SkinCoverDepth, is moved inward (along the animated outward direction of its node) to
+        // just under the capsule; a vertex beside a capsule is pushed off it as usual. ids: skin
+        // vertex indices, nodes: their solver node. Returns the number of vertices moved.
+        internal static float SkinCoverDepth = .006f;
+        internal int ProjectSkinOnCapsules(float[] output, int[] ids, int[] nodes, C2FastColliders c, float margin)
+        {
+            int nc = c.CapsuleCount; if (nc == 0 || ids == null || nodes == null || nodes.Length != ids.Length) return 0;
+            float[] q = c.Capsules; int moved = 0; float reach = SkinCoverDepth;
+            for (int v = 0; v < ids.Length; ++v)
+            {
+                int a = ids[v] * 3; if (a < 0 || a + 2 >= output.Length) continue;
+                int node = nodes[v]; Region g = null;
+                foreach (Region rg in regions) if (node >= rg.Offset && node < rg.Offset + rg.N) { g = rg; break; }
+                if (g == null) continue;
+                int li = (node - g.Offset) * 3;
+                float hx = g.AnimOutward[li], hy = g.AnimOutward[li + 1], hz = g.AnimOutward[li + 2];
+                bool hasN = hx * hx + hy * hy + hz * hz > .25f;
+                float px = output[a], py = output[a + 1], pz = output[a + 2]; bool changed = false;
+                for (int pass = 0; pass < 2; ++pass)
+                    for (int k = 0; k < nc; ++k)
+                    {
+                        int b = k * 7; if (q[b + 6] > OneSidedMaxRadius) continue;
+                        float r = q[b + 6] + margin, ext = r + reach;
+                        float ax = q[b], ay = q[b + 1], az = q[b + 2], bx = q[b + 3], by = q[b + 4], bz = q[b + 5];
+                        if (px < Math.Min(ax, bx) - ext || px > Math.Max(ax, bx) + ext || py < Math.Min(ay, by) - ext || py > Math.Max(ay, by) + ext ||
+                            pz < Math.Min(az, bz) - ext || pz > Math.Max(az, bz) + ext) continue;
+                        float abx = bx - ax, aby = by - ay, abz = bz - az, ab2 = abx * abx + aby * aby + abz * abz;
+                        float u = ab2 > 1e-12f ? ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / ab2 : 0f; u = u < 0 ? 0 : u > 1 ? 1 : u;
+                        float dx = px - ax - abx * u, dy = py - ay - aby * u, dz = pz - az - abz * u, d2 = dx * dx + dy * dy + dz * dz;
+                        if (d2 < r * r)
+                        {
+                            float d = (float)Math.Sqrt(d2);
+                            if (hasN && (d < 1e-7f || dx * hx + dy * hy + dz * hz > CapsuleFlipCos * d))
+                            {
+                                float t = ExitCapsule(ax, ay, az, bx, by, bz, r, px, py, pz, -hx, -hy, -hz);
+                                px -= hx * t; py -= hy * t; pz -= hz * t;
+                            }
+                            else if (d > 1e-7f) { float s = (r - d) / d; px += dx * s; py += dy * s; pz += dz * s; }
+                            changed = true; continue;
+                        }
+                        if (!hasN) continue;
+                        // Lying over the capsule: the inward ray from the vertex meets it soon.
+                        float len = reach + 2f * r, s1, s2;
+                        SegmentSegment(px, py, pz, px - hx * len, py - hy * len, pz - hz * len, ax, ay, az, bx, by, bz, out s1, out s2);
+                        float mx = px - hx * len * s1, my = py - hy * len * s1, mz = pz - hz * len * s1;
+                        float ex = mx - (ax + abx * s2), ey = my - (ay + aby * s2), ez = mz - (az + abz * s2);
+                        if (ex * ex + ey * ey + ez * ez >= r * r) continue;
+                        // Entry along the ray (bisection from the vertex, outside, to m, inside).
+                        float lo = 0f, hi = len * s1;
+                        for (int it = 0; it < 14; ++it)
+                        {
+                            float tm = .5f * (lo + hi), cx = px - hx * tm, cy = py - hy * tm, cz = pz - hz * tm;
+                            float uu = ab2 > 1e-12f ? ((cx - ax) * abx + (cy - ay) * aby + (cz - az) * abz) / ab2 : 0f; uu = uu < 0 ? 0 : uu > 1 ? 1 : uu;
+                            float fx = cx - ax - abx * uu, fy = cy - ay - aby * uu, fz = cz - az - abz * uu;
+                            if (fx * fx + fy * fy + fz * fz < r * r) hi = tm; else lo = tm;
+                        }
+                        if (lo > reach) continue;
+                        float exit = ExitCapsule(ax, ay, az, bx, by, bz, r, mx, my, mz, -hx, -hy, -hz);
+                        float total = len * s1 + exit;
+                        px -= hx * total; py -= hy * total; pz -= hz * total; changed = true;
+                    }
+                if (changed) { output[a] = px; output[a + 1] = py; output[a + 2] = pz; ++moved; }
+            }
+            return moved;
+        }
+
         void Collide(Region g, C2FastColliders c, float margin, float friction, bool count) { Collide(g, c, margin, friction, count, true); }
 
         // judge: depth may mark a prop as inside (not after the deviation clamp, which can
@@ -1331,8 +1410,20 @@ namespace StudioSoftBody
                     float u = ab2 > 1e-12f ? (apx * abx + apy * aby + apz * abz) / ab2 : 0f; u = u < 0 ? 0 : u > 1 ? 1 : u;
                     float dx = apx - abx * u, dy = apy - aby * u, dz = apz - abz * u;
                     float d2 = dx * dx + dy * dy + dz * dz;
-                    if (d2 >= r * r || d2 < 1e-14f) continue;
-                    float d = (float)Math.Sqrt(d2), push = (r - d) / d;
+                    if (d2 >= r * r) continue;
+                    float d = (float)Math.Sqrt(d2), push;
+                    // One-sided: a hand or body is always outside the tissue. A node whose finger
+                    // axis lies deeper than itself (the finger got past it) goes inward under the
+                    // finger, never outward over it, so skin cannot close over a hand.
+                    float hx = 0, hy = 0, hz = 0;
+                    if (oneSided && CapsuleOneSided) { hx = g.AnimOutward[i * 3]; hy = g.AnimOutward[i * 3 + 1]; hz = g.AnimOutward[i * 3 + 2]; }
+                    if (q[b + 6] <= OneSidedMaxRadius && hx * hx + hy * hy + hz * hz > .25f && (d2 < 1e-14f || (dx * hx + dy * hy + dz * hz) > CapsuleFlipCos * d))
+                    {
+                        float t = ExitCapsule(qax, qay, qaz, qbx, qby, qbz, r, px, py, pz, -hx, -hy, -hz);
+                        dx = -hx * t; dy = -hy * t; dz = -hz * t; push = 1f; d = r - t; // PushAcc below adds r - d = t
+                    }
+                    else if (d2 < 1e-14f) continue;
+                    else push = (r - d) / d;
                     if (CapsuleFriction)
                     {
                         // Motion of this point of the capsule over the substep (its surface carries the skin it presses).
@@ -1499,6 +1590,7 @@ namespace StudioSoftBody
                 else if (partnerMoved) { sx[a] = px; sx[a + 1] = py; sx[a + 2] = pz; }
             }
             if (count) Interlocked.Add(ref contactCounter, contacts);
+            if (CapsuleFaces && oneSided && c.CapsuleCount > 0) CollideFaces(g, c, margin);
         }
 
         const float CandidateRadius = .02f, CandidateSlack = .01f;
@@ -1511,6 +1603,7 @@ namespace StudioSoftBody
         {
             int o = g.Offset, count = 0; int[] items = g.PrimItems;
             int ns = c.SphereCount, nc = c.CapsuleCount;
+            g.FaceCapCount = 0;
             if (ns + nc == 0) { Array.Clear(g.PrimStart, 0, g.PrimStart.Length); return; }
             float reach = PrimitiveReach;
             for (int i = 0; i < g.N; ++i)
@@ -1541,10 +1634,189 @@ namespace StudioSoftBody
                 }
             }
             g.PrimStart[g.N] = count;
+            if (!CapsuleFaces || nc == 0 || g.OuterFaces == null) return;
+            // Outer faces near a capsule: any capsule a corner node has as a candidate.
+            int[] f = g.OuterFaces; int fc = 0; int[] pairs = g.FaceCaps;
+            for (int t = 0; t < f.Length; t += 3)
+                for (int e = 0; e < 3; ++e)
+                {
+                    int v = f[t + e];
+                    for (int pi = g.PrimStart[v], pe = g.PrimStart[v + 1]; pi < pe; ++pi)
+                    {
+                        int k = items[pi]; if (k < 0 || c.Capsules[k * 7 + 6] > OneSidedMaxRadius) continue;
+                        bool dup = false;
+                        for (int back = fc - 2; back >= 0 && pairs[back] == t; back -= 2) if (pairs[back + 1] == k) { dup = true; break; }
+                        if (dup) continue;
+                        if (fc + 2 > pairs.Length) { Array.Resize(ref g.FaceCaps, pairs.Length * 2); pairs = g.FaceCaps; }
+                        pairs[fc++] = t; pairs[fc++] = k;
+                    }
+                }
+            g.FaceCapCount = fc / 2;
         }
+
+        // Surface triangles against hands and bodies. Node contacts alone let a thin finger slip
+        // between two surface nodes, so that the face between them bridges over the finger. Here
+        // a face the capsule reaches is moved inward (along the animated outward direction) until
+        // its closest point leaves the capsule, shared among its corners by barycentric weight.
+        internal static bool CapsuleFaces = true, FaceCoverOnly = true;
+        void CollideFaces(Region g, C2FastColliders c, float margin)
+        {
+            if (g.FaceCapCount == 0) return;
+            int o = g.Offset; int[] f = g.OuterFaces, pairs = g.FaceCaps; float[] q = c.Capsules, q0 = capStart, sx = x, hn = g.AnimOutward;
+            float al = g.Alpha;
+            for (int p = 0; p < g.FaceCapCount; ++p)
+            {
+                int t = pairs[2 * p], k = pairs[2 * p + 1];
+                if (q[k * 7 + 6] > OneSidedMaxRadius) continue;
+                int i0 = f[t], i1 = f[t + 1], i2 = f[t + 2];
+                int a0 = (o + i0) * 3, a1 = (o + i1) * 3, a2 = (o + i2) * 3;
+                int b = k * 7; float r = q[b + 6] + margin;
+                float qax = q0[b] + al * (q[b] - q0[b]), qay = q0[b + 1] + al * (q[b + 1] - q0[b + 1]), qaz = q0[b + 2] + al * (q[b + 2] - q0[b + 2]);
+                float qbx = q0[b + 3] + al * (q[b + 3] - q0[b + 3]), qby = q0[b + 4] + al * (q[b + 4] - q0[b + 4]), qbz = q0[b + 5] + al * (q[b + 5] - q0[b + 5]);
+                float w0, w1, w2, d2;
+                SegmentTriangle(qax, qay, qaz, qbx, qby, qbz, sx, a0, a1, a2, out w0, out w1, out w2, out d2);
+                if (d2 >= r * r) continue;
+                float nx = hn[i0 * 3] + hn[i1 * 3] + hn[i2 * 3], ny = hn[i0 * 3 + 1] + hn[i1 * 3 + 1] + hn[i2 * 3 + 1], nz = hn[i0 * 3 + 2] + hn[i1 * 3 + 2] + hn[i2 * 3 + 2];
+                float nl = (float)Math.Sqrt(nx * nx + ny * ny + nz * nz); if (nl < 1e-6f) continue;
+                nx /= nl; ny /= nl; nz /= nl;
+                float cx = w0 * sx[a0] + w1 * sx[a1] + w2 * sx[a2], cy = w0 * sx[a0 + 1] + w1 * sx[a1 + 1] + w2 * sx[a2 + 1], cz = w0 * sx[a0 + 2] + w1 * sx[a1 + 2] + w2 * sx[a2 + 2];
+                if (FaceCoverOnly)
+                {
+                    // Only a face lying over the finger (its axis deeper than the face); an ordinary
+                    // press from outside is the node contacts' work.
+                    float abx = qbx - qax, aby = qby - qay, abz = qbz - qaz, ab2 = abx * abx + aby * aby + abz * abz;
+                    float u = ab2 > 1e-12f ? ((cx - qax) * abx + (cy - qay) * aby + (cz - qaz) * abz) / ab2 : 0f; u = u < 0 ? 0 : u > 1 ? 1 : u;
+                    float sxp = qax + abx * u - cx, syp = qay + aby * u - cy, szp = qaz + abz * u - cz;
+                    if (sxp * nx + syp * ny + szp * nz >= 0f) continue;
+                }
+                float depth = ExitCapsule(qax, qay, qaz, qbx, qby, qbz, r, cx, cy, cz, -nx, -ny, -nz);
+                if (depth <= 0f) continue;
+                float m0 = g.IsPin[i0] ? 0f : w0, m1 = g.IsPin[i1] ? 0f : w1, m2 = g.IsPin[i2] ? 0f : w2;
+                float s = m0 * m0 + m1 * m1 + m2 * m2; if (s < 1e-6f) continue;
+                float scale = depth / s;
+                sx[a0] -= nx * m0 * scale; sx[a0 + 1] -= ny * m0 * scale; sx[a0 + 2] -= nz * m0 * scale;
+                sx[a1] -= nx * m1 * scale; sx[a1 + 1] -= ny * m1 * scale; sx[a1 + 2] -= nz * m1 * scale;
+                sx[a2] -= nx * m2 * scale; sx[a2 + 1] -= ny * m2 * scale; sx[a2 + 2] -= nz * m2 * scale;
+            }
+        }
+
+        // Closest point of triangle (x[a0], x[a1], x[a2]) to segment a-b: its barycentric weights
+        // and the squared distance.
+        static void SegmentTriangle(float ax, float ay, float az, float bx, float by, float bz, float[] x, int a0, int a1, int a2,
+            out float w0, out float w1, out float w2, out float d2)
+        {
+            float px = x[a0], py = x[a0 + 1], pz = x[a0 + 2];
+            float e1x = x[a1] - px, e1y = x[a1 + 1] - py, e1z = x[a1 + 2] - pz;
+            float e2x = x[a2] - px, e2y = x[a2 + 1] - py, e2z = x[a2 + 2] - pz;
+            float best = float.MaxValue; w0 = 1; w1 = w2 = 0;
+            // Segment crossing the triangle.
+            {
+                float dx = bx - ax, dy = by - ay, dz = bz - az;
+                float hx = dy * e2z - dz * e2y, hy = dz * e2x - dx * e2z, hz = dx * e2y - dy * e2x;
+                float det = e1x * hx + e1y * hy + e1z * hz;
+                if (Math.Abs(det) > 1e-14f)
+                {
+                    float inv = 1f / det, sx = ax - px, sy = ay - py, sz = az - pz;
+                    float u = (sx * hx + sy * hy + sz * hz) * inv;
+                    float qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x;
+                    float v = (dx * qx + dy * qy + dz * qz) * inv, s = (e2x * qx + e2y * qy + e2z * qz) * inv;
+                    if (u >= 0 && v >= 0 && u + v <= 1 && s >= 0 && s <= 1) { w0 = 1 - u - v; w1 = u; w2 = v; d2 = 0; return; }
+                }
+            }
+            // Segment end points against the triangle.
+            for (int e = 0; e < 2; ++e)
+            {
+                float qx = e == 0 ? ax : bx, qy = e == 0 ? ay : by, qz = e == 0 ? az : bz, u, v;
+                ClosestBary(px, py, pz, e1x, e1y, e1z, e2x, e2y, e2z, qx, qy, qz, out u, out v);
+                float cx = px + u * e1x + v * e2x - qx, cy = py + u * e1y + v * e2y - qy, cz = pz + u * e1z + v * e2z - qz;
+                float dd = cx * cx + cy * cy + cz * cz;
+                if (dd < best) { best = dd; w0 = 1 - u - v; w1 = u; w2 = v; }
+            }
+            // Segment against the three edges.
+            for (int e = 0; e < 3; ++e)
+            {
+                // edge from corner (bu0, bv0) to (bu1, bv1) in (u, v)
+                float bu0 = e == 0 ? 0 : e == 1 ? 1 : 0, bv0 = e == 0 ? 0 : e == 1 ? 0 : 1;
+                float bu1 = e == 0 ? 1 : e == 1 ? 0 : 0, bv1 = e == 0 ? 0 : e == 1 ? 1 : 0;
+                float c0x = px + bu0 * e1x + bv0 * e2x, c0y = py + bu0 * e1y + bv0 * e2y, c0z = pz + bu0 * e1z + bv0 * e2z;
+                float c1x = px + bu1 * e1x + bv1 * e2x, c1y = py + bu1 * e1y + bv1 * e2y, c1z = pz + bu1 * e1z + bv1 * e2z;
+                float s, tt;
+                SegmentSegment(ax, ay, az, bx, by, bz, c0x, c0y, c0z, c1x, c1y, c1z, out s, out tt);
+                float dx = ax + s * (bx - ax) - (c0x + tt * (c1x - c0x)), dy = ay + s * (by - ay) - (c0y + tt * (c1y - c0y)), dz = az + s * (bz - az) - (c0z + tt * (c1z - c0z));
+                float dd = dx * dx + dy * dy + dz * dz;
+                if (dd < best) { best = dd; float u = bu0 + tt * (bu1 - bu0), v = bv0 + tt * (bv1 - bv0); w0 = 1 - u - v; w1 = u; w2 = v; }
+            }
+            d2 = best;
+        }
+
+        // Closest point of triangle p + u*e1 + v*e2 to q (Ericson, region tests).
+        static void ClosestBary(float px, float py, float pz, float e1x, float e1y, float e1z, float e2x, float e2y, float e2z,
+            float qx, float qy, float qz, out float u, out float v)
+        {
+            float apx = qx - px, apy = qy - py, apz = qz - pz;
+            float d1 = e1x * apx + e1y * apy + e1z * apz, d2 = e2x * apx + e2y * apy + e2z * apz;
+            if (d1 <= 0 && d2 <= 0) { u = 0; v = 0; return; }
+            float bpx = apx - e1x, bpy = apy - e1y, bpz = apz - e1z;
+            float d3 = e1x * bpx + e1y * bpy + e1z * bpz, d4 = e2x * bpx + e2y * bpy + e2z * bpz;
+            if (d3 >= 0 && d4 <= d3) { u = 1; v = 0; return; }
+            float vc = d1 * d4 - d3 * d2;
+            if (vc <= 0 && d1 >= 0 && d3 <= 0) { u = d1 / (d1 - d3); v = 0; return; }
+            float cpx = apx - e2x, cpy = apy - e2y, cpz = apz - e2z;
+            float d5 = e1x * cpx + e1y * cpy + e1z * cpz, d6 = e2x * cpx + e2y * cpy + e2z * cpz;
+            if (d6 >= 0 && d5 <= d6) { u = 0; v = 1; return; }
+            float vb = d5 * d2 - d1 * d6;
+            if (vb <= 0 && d2 >= 0 && d6 <= 0) { u = 0; v = d2 / (d2 - d6); return; }
+            float va = d3 * d6 - d5 * d4;
+            if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) { float w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); u = 1 - w; v = w; return; }
+            float den = 1f / (va + vb + vc); u = vb * den; v = vc * den;
+        }
+
+        // Parameters s, t of the closest points of segments p1-q1 and p2-q2 (Ericson).
+        static void SegmentSegment(float p1x, float p1y, float p1z, float q1x, float q1y, float q1z,
+            float p2x, float p2y, float p2z, float q2x, float q2y, float q2z, out float s, out float t)
+        {
+            float d1x = q1x - p1x, d1y = q1y - p1y, d1z = q1z - p1z, d2x = q2x - p2x, d2y = q2y - p2y, d2z = q2z - p2z;
+            float rx = p1x - p2x, ry = p1y - p2y, rz = p1z - p2z;
+            float a = d1x * d1x + d1y * d1y + d1z * d1z, e = d2x * d2x + d2y * d2y + d2z * d2z, f = d2x * rx + d2y * ry + d2z * rz;
+            if (a <= 1e-12f && e <= 1e-12f) { s = t = 0; return; }
+            if (a <= 1e-12f) { s = 0; t = Clamp01(f / e); return; }
+            float c = d1x * rx + d1y * ry + d1z * rz;
+            if (e <= 1e-12f) { t = 0; s = Clamp01(-c / a); return; }
+            float b = d1x * d2x + d1y * d2y + d1z * d2z, den = a * e - b * b;
+            s = den > 1e-14f ? Clamp01((b * f - c * e) / den) : 0f;
+            t = (b * s + f) / e;
+            if (t < 0) { t = 0; s = Clamp01(-c / a); }
+            else if (t > 1) { t = 1; s = Clamp01((b - c) / a); }
+        }
+        static float Clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
         // Capsules (other bodies) press with the same friction as props: against their own surface motion,
         // so skin a moving end presses rides with it instead of sliding off round it (0.3.6 rev 8b).
         internal static bool CapsuleFriction = true;
+        // Hands and bodies never end up inside the tissue: a node whose capsule axis is deeper than
+        // itself (cosine between the push and the tissue's outward direction above this) is moved
+        // inward under the capsule instead of outward over it.
+        internal static bool CapsuleOneSided = true;
+        internal static float CapsuleFlipCos = .25f;
+        internal static float OneSidedMaxRadius = .012f; // only hand-sized capsules (fingers, thumb); larger ones press as before
+
+        // Smallest t >= 0 at which p + t*dir (dir unit) leaves the capsule a-b of radius r. The
+        // inside of a capsule is convex, so along the ray it is one interval that contains t = 0.
+        internal static float ExitCapsule(float ax, float ay, float az, float bx, float by, float bz, float r,
+            float px, float py, float pz, float dx, float dy, float dz)
+        {
+            float abx = bx - ax, aby = by - ay, abz = bz - az, ab2 = abx * abx + aby * aby + abz * abz;
+            float lo = 0f, hi = 2f * r + (float)Math.Sqrt(ab2) + 1e-4f, r2 = r * r;
+            for (int it = 0; it < 18; ++it)
+            {
+                float t = .5f * (lo + hi);
+                float qx = px + dx * t - ax, qy = py + dy * t - ay, qz = pz + dz * t - az;
+                float u = ab2 > 1e-12f ? (qx * abx + qy * aby + qz * abz) / ab2 : 0f; u = u < 0 ? 0 : u > 1 ? 1 : u;
+                float ex = qx - abx * u, ey = qy - aby * u, ez = qz - abz * u;
+                if (ex * ex + ey * ey + ez * ez < r2) lo = t; else hi = t;
+            }
+            return hi;
+        }
         internal static float CapsuleSweepMax = .12f; // farther than this in one frame: a placement, not a sweep
 
         void MatchCapsules(C2FastColliders c)

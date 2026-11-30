@@ -1,4 +1,4 @@
-# Studio Soft Body 0.3.8 (test build)
+# Studio Soft Body 0.3.10 (test build)
 
 Soft, physically simulated breasts for **Koikatsu CharaStudio**. Hands, other
 characters, Studio items and the other breast press, squeeze and dent the skin, and the
@@ -109,6 +109,7 @@ Not needed: Python, CUDA, Blender, VNGE.
 | One-sided prop contacts | on | Items push only from outside, never drag the breast from inside |
 | Characters as simple capsules | on | Cheap, fast collision for other characters |
 | Prop grip under pressure | 0.1 | How much firmly pressed skin sticks to an item |
+| Hands reach the breasts | on | Removes hand and arm bone-physics colliders (KK_Colliders) from her breast bones while she is enabled, so hands touch the skin instead of pushing the breast away |
 | Substep rate | 480 | Higher is stiffer and more precise, and costs more CPU |
 
 ### Known limitations

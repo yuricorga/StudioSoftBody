@@ -213,6 +213,9 @@ namespace StudioSoftBody
                 if (!bank.TryTransferInto(input.NativeWorldPositions, refs, solver.Positions, output))
                 { solver.Reset(); return Fail(input, "solver produced an invalid shape; reset to the animated pose"); }
                 if (colliders.SdfCount > 0 && !paused) ProjectSkin(output);
+                // Hands and bodies: no skin vertex inside or just over a capsule.
+                if (colliders.CapsuleCount > 0 && !paused && C2FastSoftSolver.CapsuleOneSided)
+                    solver.ProjectSkinOnCapsules(output, simulatedSourceVertexIds, skinNodes, colliders, Math.Max(0f, SkinMargin) * .5f);
                 double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 if (diag)
                 {
