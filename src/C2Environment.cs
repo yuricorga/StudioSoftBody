@@ -7,7 +7,7 @@ using UnityEngine.SceneManagement;
 
 namespace StudioSoftBody
 {
-    // A local contact world, independent of Companion 1 and of any navigation
+    // A local contact world, independent of any navigation
     // graph. Proxies exist only for queries: never leave them in physics steps.
     internal sealed class C2Environment : IDisposable
     {
@@ -1625,8 +1625,7 @@ namespace StudioSoftBody
             if ((String.Equals(n, "sky", StringComparison.OrdinalIgnoreCase) || n.IndexOf("skydome", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 n.IndexOf("skybox", StringComparison.OrdinalIgnoreCase) >= 0) && ItemOwner(t) == null) return true;
             return String.Equals(n, "GuideObjectWorkplace", StringComparison.OrdinalIgnoreCase) ||
-                n.StartsWith("mo_koi_sky", StringComparison.OrdinalIgnoreCase) ||
-                n.StartsWith("StudioCompanion.", StringComparison.OrdinalIgnoreCase);
+                n.StartsWith("mo_koi_sky", StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool SelectionLayer(int layer)

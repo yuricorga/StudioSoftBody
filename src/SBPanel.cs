@@ -126,7 +126,6 @@ namespace StudioSoftBody
             diagnosticStep=MakeButton(p,"One step",114,62,106,28,delegate{
                 owner.DiagnosticStep();RefreshSkinControls();},new Color(.13f,.23f,.27f));
             MakeButton(p,"Restart",228,62,106,28,delegate{owner.RestartInspection();},new Color(.13f,.23f,.27f));
-            AddSkinToggle(p,"Hold Companion pose (optional)",0,94,334,delegate{return owner.DiagnosticFreezePose;},delegate(bool v){owner.DiagnosticFreezePose=v;});
             AddSkinToggle(p,"Wireframe",0,125,164,delegate{return owner.DiagnosticShowMesh;},delegate(bool v){owner.DiagnosticShowMesh=v;});
             AddSkinToggle(p,"Pins",170,125,164,delegate{return owner.DiagnosticShowPins;},delegate(bool v){owner.DiagnosticShowPins=v;});
             AddSkinToggle(p,"Contact shapes",0,155,334,delegate{return owner.DiagnosticShowColliders;},delegate(bool v){owner.DiagnosticShowColliders=v;});

@@ -383,7 +383,7 @@ namespace StudioSoftBody
         {
             if(transform.GetComponent<GuideBase>()!=null||transform.GetComponent<ParticleSystem>()!=null)return true;
             string name=(transform.name??"").ToLowerInvariant();
-            return name.StartsWith("c2.")||name.StartsWith("studiocompanion.")||name.IndexOf("hair")>=0||
+            return name.StartsWith("c2.")||name.IndexOf("hair")>=0||
                 name.IndexOf("accessor")>=0||name.IndexOf("ca_slot")>=0||name.StartsWith("acs_")||name.StartsWith("ca_");
         }
         private static bool BodySource(Actor actor,Renderer renderer)

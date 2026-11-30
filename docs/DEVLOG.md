@@ -227,3 +227,6 @@ ship inside the DLL.
   inspection overlays off), so the release no longer ships a `.cfg`.
 - The PowerShell build, install and package scripts were replaced by
   `StudioSoftBody.csproj`.
+- Removed the optional hooks into a private Studio companion tool (looked up by
+  reflection): the "Hold Companion pose" toggle, the "Freeze character pose" setting,
+  and the check that refused to enable while an old version of that tool was loaded.

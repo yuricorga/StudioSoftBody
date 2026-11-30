@@ -20,7 +20,7 @@ namespace StudioSoftBody
         public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.3.8";
         internal static SBPlugin Instance;
         ConfigEntry<KeyboardShortcut> shortcut;
-        ConfigEntry<bool> panelVisible,diagnosticMode,diagnosticFreeze,diagnosticMesh,diagnosticPins,diagnosticColliders;
+        ConfigEntry<bool> panelVisible,diagnosticMode,diagnosticMesh,diagnosticPins,diagnosticColliders;
         ConfigEntry<float> liveDamping,liveElasticity,liveGravity,liveSupport,liveCoreSupport,liveBulkFreedom;
         ConfigEntry<float> liveWiggleFrequency,liveWiggleDamping,liveWiggleTravel,liveWiggleAngle,liveDeformationLimit;
         ConfigEntry<bool> gentleSeparation,softVolume;
@@ -48,11 +48,10 @@ namespace StudioSoftBody
         long nextCohort,lastPublishedCohort;
         long sceneHostFrames,sceneHostTicks,sceneHostPeakTicks;
         string cohortStatus="No active simulation";
-        bool diagnosticPaused,paintMode,paintElasticity,externalHold,closed;
-        OCIChar externalHoldActor;
+        bool diagnosticPaused,paintMode,paintElasticity,closed;
         int diagnosticStepRequest;
         float paintRadius=.04f,paintTarget=.5f,paintStrength=3f;
-        string status="Select a character in the Studio workspace, then enable it.",authoringStatus="",holdNote="";
+        string status="Select a character in the Studio workspace, then enable it.",authoringStatus="";
         StreamWriter sessionLog;
         float nextLog,nextRecoveryLog;
         internal bool BlocksPointer {get{return isActiveAndEnabled&&(PaintMode||panel!=null&&panel.PointerBlocked);}}
@@ -68,7 +67,7 @@ namespace StudioSoftBody
                 if(panelVisible==null)return;
                 if(!value&&panelVisible.Value&&panel!=null)panel.BlockClosingFrame();
                 panelVisible.Value=value;
-                if(value)OptionalCompanion("FreeCursor",null);else PaintMode=false;
+                if(!value)PaintMode=false;
             }
         }
         internal string SelectedName {get{return Name(Selected());}}
@@ -83,7 +82,6 @@ namespace StudioSoftBody
         internal bool BodyDeformation {get{return contact!=null;}set{if(value)EnableSelected();else DisableFocused();}}
         internal bool DiagnosticMode {get{return diagnosticMode.Value;}set{diagnosticMode.Value=value;}}
         internal bool DiagnosticPaused {get{return diagnosticPaused;}set{diagnosticPaused=value;}}
-        internal bool DiagnosticFreezePose {get{return diagnosticFreeze.Value;}set{diagnosticFreeze.Value=value;SyncExternalHold();}}
         internal bool DiagnosticShowMesh {get{return diagnosticMesh.Value;}set{diagnosticMesh.Value=value;}}
         internal bool DiagnosticShowPins {get{return diagnosticPins.Value;}set{diagnosticPins.Value=value;}}
         internal bool DiagnosticShowColliders {get{return diagnosticColliders.Value;}set{diagnosticColliders.Value=value;}}
@@ -107,9 +105,8 @@ namespace StudioSoftBody
             set
             {
                 paintMode=value&&IsActive&&SBInputGuard.Ready;
-                if(paintMode){DiagnosticMode=true;DiagnosticShowMesh=true;OptionalCompanion("FreeCursor",null);}
+                if(paintMode){DiagnosticMode=true;DiagnosticShowMesh=true;}
                 else if(materialBrush!=null)materialBrush.Tick(null,false,false,paintRadius,paintTarget,paintStrength,true);
-                SyncExternalHold();
             }
         }
         internal bool PaintElasticity {get{return paintElasticity;}set{paintElasticity=value;paintTarget=value?1f:.5f;}}
@@ -118,8 +115,8 @@ namespace StudioSoftBody
         internal float PaintStrength {get{return paintStrength;}set{paintStrength=Mathf.Clamp(value,.1f,8f);}}
         internal string MaterialLine {get{return "Shared material / both actors: "+C2MaterialProfile.Status+(String.IsNullOrEmpty(authoringStatus)?"":"; "+authoringStatus);}}
         internal string PaintLine {get{return (IsActive&&materialBrush!=null?materialBrush.Status:"Enable a character before painting.")+
-            (String.IsNullOrEmpty(authoringStatus)?"":" "+authoringStatus)+(String.IsNullOrEmpty(holdNote)?"":" "+holdNote);}}
-        internal string DiagnosticLine {get{return (contact==null?"Enable a character to inspect the simulation.":contact.DiagnosticLine)+(String.IsNullOrEmpty(holdNote)?"":" "+holdNote);}}
+            (String.IsNullOrEmpty(authoringStatus)?"":" "+authoringStatus);}}
+        internal string DiagnosticLine {get{return (contact==null?"Enable a character to inspect the simulation.":contact.DiagnosticLine);}}
         internal string SkinSummary {get{return contact==null?"Prepared bank coverage: breasts. Other body regions are not validated.":contact.Summary;}}
         internal void FillPaint(){if(IsActive)C2MaterialProfile.Fill(paintTarget,paintElasticity);}
         internal void SavePaint(){C2MaterialProfile.Save();}
@@ -166,7 +163,6 @@ namespace StudioSoftBody
             shortcut=Config.Bind("Interface","Panel shortcut",new KeyboardShortcut(KeyCode.F9),"Show or hide the independent Studio Soft Body panel.");
             panelVisible=Config.Bind("Interface","Show panel",false,"Show the Studio Soft Body panel. Enabling a character is always explicit.");
             diagnosticMode=Config.Bind("Inspection","Enabled",true,"Inspect the native solver with pause, step and geometry overlays.");
-            diagnosticFreeze=Config.Bind("Inspection","Freeze character pose",false,"Ask an optional Companion to hold its owned pose; native Animator, FK and IK are never disabled.");
             diagnosticMesh=Config.Bind("Inspection","Show simulation mesh",false,"Show solved physics and the native reference mesh.");
             diagnosticPins=Config.Bind("Inspection","Show attachments",false,"Draw attachment vertices.");
             diagnosticColliders=Config.Bind("Inspection","Show contact shapes",false,"Draw admitted collision shapes.");
@@ -244,7 +240,6 @@ namespace StudioSoftBody
                     body.World.Tick(dt,body.Root.position);C2AllocProfile.Add(C2AllocProfile.WorldTick,ref am);
                     ConfigureContact(body.Contact,ReferenceEquals(body.Actor,actor));C2AllocProfile.Add(C2AllocProfile.Configure,ref am);
                 }
-                SyncExternalHold();
                 frameContacts.Clear();bool captured=true;
                 // Every exact follower write is removed before ANY native pose
                 // is captured. No actor can observe a partner's display clone.
@@ -322,8 +317,6 @@ namespace StudioSoftBody
         {
             if(closed||!isActiveAndEnabled){status="Studio Soft Body is unavailable.";return false;}
             if(!SBInputGuard.Ready){status=SBInputGuard.Status;Note(status);return false;}
-            string legacy=LegacyOwner();
-            if(legacy!=null){status=legacy;return false;}
             if(selected==null||selected.charInfo==null||!CharacterLive(selected,selected.charInfo.transform))
             {status="Select a live character in the Studio workspace first.";return false;}
             if(IsCharacterActive(selected)){FocusCharacter(selected);return true;}
@@ -346,8 +339,8 @@ namespace StudioSoftBody
         {
             paintMode=false;
             if(materialBrush!=null)materialBrush.Tick(null,false,false,paintRadius,paintTarget,paintStrength,true);
-            ReleaseExternalHold();
-            contact=null;world=null;actor=null;actorRoot=null;diagnosticPaused=false;diagnosticStepRequest=0;holdNote="";
+            
+            contact=null;world=null;actor=null;actorRoot=null;diagnosticPaused=false;diagnosticStepRequest=0;
             DisposeBodies();
             status=reason;
             Note(reason);
@@ -361,7 +354,7 @@ namespace StudioSoftBody
                 {
                     if(!ReferenceEquals(actor,value))
                     {
-                        PaintMode=false;ReleaseExternalHold();actor=body.Actor;actorRoot=body.Root;world=body.World;contact=body.Contact;
+                        PaintMode=false;actor=body.Actor;actorRoot=body.Root;world=body.World;contact=body.Contact;
                     }
                     status="Focus: "+Name(actor)+". Shared material affects "+bodies.Count+" active character(s).";return true;
                 }
@@ -390,7 +383,7 @@ namespace StudioSoftBody
         }
         void RebuildBodies(List<OCIChar> requested,OCIChar focus)
         {
-            PaintMode=false;ReleaseExternalHold();contact=null;world=null;actor=null;actorRoot=null;
+            PaintMode=false;contact=null;world=null;actor=null;actorRoot=null;
             DisposeBodies();lastPublishedCohort=0;cohortStatus="Preparing both characters together";
             if(requested.Count>2)throw new InvalidOperationException("Two active characters maximum");
             string[] keys=new string[requested.Count];
@@ -434,75 +427,6 @@ namespace StudioSoftBody
         {try{foreach(OCIChar value in StudioAPI.GetSelectedCharacters())return value;}catch{}return null;}
         internal static string Name(OCIChar value)
         {try{return value!=null&&value.charInfo!=null?value.charInfo.chaFile.parameter.fullname:"None";}catch{return "Unknown character";}}
-        static string LegacyOwner()
-        {
-            try
-            {
-                PluginInfo info;
-                if(Chainloader.PluginInfos.TryGetValue("org.codex.koikatsu.companion2",out info)&&info.Metadata.Version.CompareTo(new System.Version(0,6,0))<0)
-                    return "Companion "+info.Metadata.Version+" still owns deformation. Install Companion 0.6.0+ and restart Studio before enabling Soft Body.";
-                foreach(Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-                {
-                    Type type=assembly.GetType("Companion2.C2Plugin",false);if(type==null)continue;
-                    FieldInfo field=type.GetField("Version",BindingFlags.Public|BindingFlags.Static);
-                    string text=field==null?null:field.GetRawConstantValue() as string;
-                    if(text==null||new System.Version(text).CompareTo(new System.Version(0,6,0))<0)
-                        return "An older Companion deformation owner is loaded. Install Companion 0.6.0+ and restart Studio.";
-                }
-            }
-            catch(Exception error){return "Cannot verify exclusive mesh ownership: "+error.GetBaseException().Message;}
-            return null;
-        }
-        static Type companionApi;
-        static MethodInfo companionControlled,companionCursor,companionHold;
-        static float nextCompanionLookup;
-        static bool FindCompanion()
-        {
-            if(companionApi!=null)return true;
-            if(Time.unscaledTime<nextCompanionLookup)return false;
-            nextCompanionLookup=Time.unscaledTime+1f;
-            foreach(Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                Type type=assembly.GetType("Companion2.Companion2Api",false);if(type==null)continue;
-                companionControlled=type.GetMethod("ControlledCharacter",BindingFlags.Public|BindingFlags.Static);
-                companionCursor=type.GetMethod("FreeCursor",BindingFlags.Public|BindingFlags.Static);
-                companionHold=type.GetMethod("SetExternalPoseHold",BindingFlags.Public|BindingFlags.Static);
-                companionApi=type;return true;
-            }
-            return false;
-        }
-        static bool CompanionOwns(OCIChar value)
-        {
-            try
-            {
-                return value!=null&&FindCompanion()&&companionControlled!=null&&ReferenceEquals(companionControlled.Invoke(null,null),value);
-            }
-            catch{return false;}
-        }
-        static bool OptionalCompanion(string name,object[] arguments)
-        {
-            try
-            {
-                if(!FindCompanion())return false;
-                MethodInfo method=name=="FreeCursor"?companionCursor:companionHold;if(method==null)return false;
-                object result=method.Invoke(null,arguments);
-                return method.ReturnType!=typeof(bool)||(bool)result;
-            }
-            catch{return false;}
-        }
-        void SyncExternalHold()
-        {
-            bool wanted=IsActive&&(paintMode||DiagnosticMode&&DiagnosticFreezePose);
-            bool owned=wanted&&CompanionOwns(actor);
-            if(externalHold&&!owned)ReleaseExternalHold();
-            if(owned&&!externalHold){externalHold=OptionalCompanion("SetExternalPoseHold",new object[]{true});if(externalHold)externalHoldActor=actor;}
-            holdNote=wanted?(externalHold?"Companion pose held.":"Pose hold requires Companion control; native animation / FK / IK continue."):"";
-        }
-        void ReleaseExternalHold()
-        {
-            if(externalHold&&CompanionOwns(externalHoldActor))OptionalCompanion("SetExternalPoseHold",new object[]{false});
-            externalHold=false;externalHoldActor=null;
-        }
         internal string StatusJson()
         {
             string members="";

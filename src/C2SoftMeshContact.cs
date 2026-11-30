@@ -245,7 +245,7 @@ namespace StudioSoftBody
             }
             if(diagnosticOverlay==null)
             {
-                GameObject overlayRoot=new GameObject("Companion 2 simulation inspection");
+                GameObject overlayRoot=new GameObject("C2.SimulationInspection");
                 diagnosticOverlay=overlayRoot.AddComponent<C2DeformationOverlay>();
             }
             InspectionFrame=debug;
