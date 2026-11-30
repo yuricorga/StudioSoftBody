@@ -7,7 +7,8 @@ skin. The tissue keeps its volume, and her own bra and top dent along with it. W
 nothing touches the breasts the simulation sleeps, and the game's own breast physics, or
 those of a bone-physics plugin, are shown unchanged.
 
-> **Status: prototype test build (0.4.2).** 0.4.2 fixes her own fingers pushing the breast
+> **Status: prototype test build (0.4.3).** 0.4.3 adds version info to the DLL (fewer antivirus
+> false positives). 0.4.2 fixes her own fingers pushing the breast
 > from about 1 cm away, so they now touch the skin. 0.4.1 made breast skin detail faster (about
 > 60 FPS at detail 1 where 0.4.0 gave about 40). 0.4.0 added finer breast skin so finger
 > dents look rounder. Bug reports with screenshots and `BepInEx\LogOutput.log` are very

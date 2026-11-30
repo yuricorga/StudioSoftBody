@@ -458,3 +458,11 @@ centimetre away (Kashima scene, right hand over a very large breast).
   measured from its own skin.
 - The F9 panel waits for Studio to finish loading, so a panel left open no longer shows
   over the loading screen.
+
+## 0.4.3: DLL version info
+
+Some testers' antivirus flagged the DLL. The released zips and DLLs scored 0 on
+VirusTotal, so this was a local heuristic. The DLL had no version resource (0.0.0.0, no
+product, company or description), which machine-learning scanners treat as suspicious for
+an unsigned DLL. `src/AssemblyInfo.cs` now sets title, description, product, company,
+copyright and the assembly/file version from `SBPlugin.Version`. No behaviour change.
