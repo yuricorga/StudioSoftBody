@@ -17,7 +17,7 @@ namespace StudioSoftBody
     [DefaultExecutionOrder(21000)]
     public sealed class SBPlugin : BaseUnityPlugin
     {
-        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.3.10";
+        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.3.12";
         internal static SBPlugin Instance;
         ConfigEntry<KeyboardShortcut> shortcut;
         ConfigEntry<bool> panelVisible,diagnosticMode,diagnosticMesh,diagnosticPins,diagnosticColliders;

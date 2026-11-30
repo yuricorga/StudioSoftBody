@@ -7,7 +7,7 @@ skin. The tissue keeps its volume, and her own bra and top dent along with it. W
 nothing touches the breasts the simulation sleeps, and the game's own breast physics, or
 those of a bone-physics plugin, are shown unchanged.
 
-> **Status: experimental test build (0.3.10).** Bug reports with screenshots and
+> **Status: experimental test build (0.3.12).** Bug reports with screenshots and
 > `BepInEx\LogOutput.log` are very welcome.
 
 ## Download and install
@@ -40,8 +40,9 @@ In Studio, press **F9**, select the character, and click **Enable selected**.
   each other where something presses them together.
 - **Hands and fingers.** Fingers and thumbs (capsules up to 12 mm thick) are one-sided:
   tissue that a finger gets past goes inward under it, never outward over it, so skin
-  can't close over a hand. Surface faces that bridge over a thin fingertip between two
-  nodes are pushed inward too. After the transfer to the visible mesh, any skin vertex
+  can't close over a hand. That tissue is carried round the finger gradually, at most
+  0.5 mm per contact pass, so the dent forms smoothly and holds still. After the transfer
+  to the visible mesh, any skin vertex
   inside a finger, or lying just over one, is moved under it. Hand and arm colliders
   from bone-physics mods (KK_Colliders) are taken off her breast bones while she is
   enabled, so hands touch the skin instead of pushing the whole breast away
@@ -121,7 +122,9 @@ tests\RemapHarness.exe assets\isotropic10-native-bank.bin <innie.mesh> <other.me
 
 The hand check, `tests/FingerHarness.cs`, presses a four-finger hand into the breast
 (slowly, fast, placed deep in one frame, pressed then slid, and at 45 degrees) and fails
-if skin covers any finger or any skin vertex sits inside one. Compile it with
+if skin covers any finger or any skin vertex sits inside one. It also reports the physics
+time per frame, and how much the skin still moves while the hand holds still (a settled
+dent should not twitch). Compile it with
 `tests\HarnessStubs.cs`, `src\C2PreparedNativeBank.cs`, `src\C2BodyRemap.cs`,
 `src\C2FastSoftSolver.cs` and `src\C2FastSdf.cs` (same options as above), then run:
 

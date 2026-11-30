@@ -31,8 +31,13 @@ static class FingerHarness
             var ci = System.Globalization.CultureInfo.InvariantCulture; string e;
             if ((e = Environment.GetEnvironmentVariable("OUTCUR")) != null) C2FastSoftSolver.OutwardFromCurrent = e == "1";
             if ((e = Environment.GetEnvironmentVariable("CAPONE")) != null) C2FastSoftSolver.CapsuleOneSided = e == "1";
-            if ((e = Environment.GetEnvironmentVariable("FLIPCOS")) != null) C2FastSoftSolver.CapsuleFlipCos = float.Parse(e, ci);
-            if ((e = Environment.GetEnvironmentVariable("FACES")) != null) { C2FastSoftSolver.CapsuleFaces = e != "0"; C2FastSoftSolver.FaceCoverOnly = e == "1"; }
+            if ((e = Environment.GetEnvironmentVariable("FACES")) != null) C2FastSoftSolver.CapsuleFaces = e != "0";
+            if ((e = Environment.GetEnvironmentVariable("UNWRAP")) != null) C2FastSoftSolver.UnwrapStep = float.Parse(e, ci);
+            if ((e = Environment.GetEnvironmentVariable("FCORNER")) != null) C2FastSoftSolver.FaceCornerSkip = float.Parse(e, ci);
+            if ((e = Environment.GetEnvironmentVariable("FBAND")) != null) C2FastSoftSolver.FaceDeadBand = float.Parse(e, ci);
+            if ((e = Environment.GetEnvironmentVariable("FRELAX")) != null) C2FastSoftSolver.FaceRelax = float.Parse(e, ci);
+            if ((e = Environment.GetEnvironmentVariable("FACESALL")) != null) C2FastSoftSolver.FacesLastPassOnly = e != "1";
+            if ((e = Environment.GetEnvironmentVariable("PREACH")) != null) C2FastSoftSolver.PrimitiveReach = float.Parse(e, ci);
         }
         regions = bank.SolverRegions();
         refs = new float[bank.NodeCount * 3];
@@ -71,6 +76,8 @@ static class FingerHarness
     }
 
     static int[] skinTris, skinIds, nodeTris, skinNodes;
+    static float[] jitterNow, jitterPrev, nodePrev;
+    static float Sq3(float[] a, float[] b, int i) { float x = a[i * 3] - b[i * 3], y = a[i * 3 + 1] - b[i * 3 + 1], z = a[i * 3 + 2] - b[i * 3 + 2]; return x * x + y * y + z * z; }
 
     // Hand: four fingers pointing down (-y), side by side along x, pressing toward -z.
     static readonly float[] Lengths = { .032f, .022f, .016f }, Radii = { .0085f, .0065f, .005f };
@@ -99,17 +106,59 @@ static class FingerHarness
         const float dt = 1f / 60f;
         int settle = 20, hold = 60, slideFrames = slideY != 0 ? 40 : 0;
         float worstCover = 0, worstInside = 0; int covered = 0, samples = 0, nodeCovered = 0;
+        long stepTicks = 0; int stepFrames = 0; float jitterMax = 0; int jitterCount = 0; float nodeJitter = 0; string nodeJitterNote = "";
         for (int frame = 0; frame < settle + pressFrames + slideFrames + hold; ++frame)
         {
             float travel = frame < settle ? 0f : Math.Min(1f, (frame - settle + 1) / (float)pressFrames) * total;
             float slide = slideFrames > 0 ? Math.Max(0f, Math.Min(1f, (frame - settle - pressFrames) / (float)slideFrames)) * slideY : 0f;
             c.Clear();
             Hand(c, cx, cy + slide, surface + start, travel, dy, dz, slide);
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             solver.Step(refs, dt, p, c, false);
+            if (frame >= settle) { stepTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0; ++stepFrames; }
+            // Jitter: the hand is still during the last 40 frames of the hold, so the visible skin
+            // must be still too. Frame-to-frame skin motion there is twitching.
+            int last = settle + pressFrames + slideFrames + hold;
+            if (frame >= last - 41)
+            {
+                if (jitterNow == null || jitterNow.Length != rest.Length) { jitterNow = new float[rest.Length]; jitterPrev = new float[rest.Length]; }
+                bank.TryTransferInto(rest, refs, solver.Positions, jitterNow);
+                if (Environment.GetEnvironmentVariable("NOSKIN") == null) solver.ProjectSkinOnCapsules(jitterNow, skinIds, skinNodes, c, .00125f);
+                if (frame >= last - 40)
+                    foreach (int id in skinIds)
+                    {
+                        int a = id * 3; float mx = jitterNow[a] - jitterPrev[a], my = jitterNow[a + 1] - jitterPrev[a + 1], mz = jitterNow[a + 2] - jitterPrev[a + 2];
+                        float m = (float)Math.Sqrt(mx * mx + my * my + mz * mz);
+                        if (m > jitterMax) jitterMax = m;
+                        if (m > .0005f) ++jitterCount;
+                    }
+                float[] sw = jitterPrev; jitterPrev = jitterNow; jitterNow = sw;
+                // Nodes: the one that moves most, and where it is relative to the fingers.
+                float[] xs = solver.Positions;
+                if (nodePrev == null || nodePrev.Length != xs.Length) nodePrev = new float[xs.Length];
+                if (frame >= last - 40)
+                    for (int nd = 0; nd < xs.Length / 3; ++nd)
+                    {
+                        float mx = xs[nd * 3] - nodePrev[nd * 3], my = xs[nd * 3 + 1] - nodePrev[nd * 3 + 1], mz = xs[nd * 3 + 2] - nodePrev[nd * 3 + 2];
+                        float m = (float)Math.Sqrt(mx * mx + my * my + mz * mz);
+                        if (m > nodeJitter)
+                        {
+                            nodeJitter = m; float bestGap = 9; int bk = -1;
+                            for (int k = 0; k < c.CapsuleCount; ++k) { float gin = -Inside(c.Capsules, k, xs[nd * 3], xs[nd * 3 + 1], xs[nd * 3 + 2]); if (gin < bestGap) { bestGap = gin; bk = k; } }
+                            nodeJitterNote = string.Format("node {0} moved {1:F2} mm, nearest finger {2} seg {3} surface gap {4:F1} mm, rest-to-now {5:F1} mm, frame {6}",
+                                nd, m * 1000, bk / 3, bk % 3, bestGap * 1000, 1000 * (float)Math.Sqrt(Sq3(xs, refs, nd)), frame);
+                        }
+                    }
+                Array.Copy(xs, nodePrev, xs.Length);
+            }
         }
+        Console.WriteLine(string.Format("    jitter (hand still, 40 frames): largest skin move per frame {0:F2} mm, moves over 0.5 mm {1}", jitterMax * 1000, jitterCount));
+        if (Environment.GetEnvironmentVariable("JDIAG") != null) Console.WriteLine("    worst " + nodeJitterNote);
         float[] output = new float[rest.Length];
         bank.TryTransferInto(rest, refs, solver.Positions, output);
+        long s0 = System.Diagnostics.Stopwatch.GetTimestamp();
         if (Environment.GetEnvironmentVariable("NOSKIN") == null) solver.ProjectSkinOnCapsules(output, skinIds, skinNodes, c, .00125f);
+        double skinMs = (System.Diagnostics.Stopwatch.GetTimestamp() - s0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         // Coverage: from points on each finger axis, back toward the approach side.
         for (int k = 0; k < c.CapsuleCount; ++k)
         {
@@ -141,6 +190,7 @@ static class FingerHarness
         bool ok = covered == 0 && worstInside < .0015f;
         Console.WriteLine(string.Format("{0,-28} depth {1:F0} mm: finger axis points covered by skin {2}/{3} (by node surface {8}), deepest cover {4:F1} mm, deepest skin inside a finger {5:F1} mm, contacts {6} -> {7}",
             name, depth * 1000, covered, samples, worstCover * 1000, worstInside * 1000, solver.LastContacts, ok ? "ok" : "BURIED", nodeCovered));
+        Console.WriteLine(string.Format("    timing: {0:F2} ms per frame in contact (physics), skin projection {1:F2} ms", stepTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / Math.Max(1, stepFrames), skinMs));
         solver.Dispose();
         return ok ? 0 : 1;
     }

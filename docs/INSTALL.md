@@ -1,4 +1,4 @@
-# Studio Soft Body 0.3.10 (test build)
+# Studio Soft Body 0.3.12 (test build)
 
 Soft, physically simulated breasts for **Koikatsu CharaStudio**. Hands, other
 characters, Studio items and the other breast press, squeeze and dent the skin, and the

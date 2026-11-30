@@ -281,3 +281,65 @@ identical numbers):
 After: 15 mm and 30 mm presses pass in all five scenarios (0 covered, 0 mm inside). At
 45 mm the only covered point is 2–3 cm behind the pinned chest wall, a finger posed into
 the ribcage, which no breast tissue can avoid.
+
+## 0.3.11: no slowdown when fingers touch
+
+In Studio the simulation slowed down while fingers touched the breast (a dildo did
+not). `FingerHarness` now times the physics per frame (one thread, both breasts):
+
+| Case | ms per frame |
+|---|---|
+| hand just off the skin (solver awake) | 7.1 |
+| fingers pressing, 0.3.9 contact rules | 7.0 |
+| fingers pressing, 0.3.10 | 38 |
+| fingers pressing, 0.3.11 | 8–11 |
+
+The 0.3.10 face pass tested every face within the 4 cm node reach against every finger
+capsule (15 per hand), with an exact segment–triangle test, in all three contact passes
+of all eight substeps. Now:
+
+- Per frame, a face–capsule pair is kept only if the face's bounding sphere comes within
+  the capsule's radius plus its travel this frame plus 4 mm.
+- Per pass, the same bounding-sphere test runs before the exact test.
+- The face pass runs once per substep, in the main contact pass, not in all three.
+
+All finger scenarios still pass at 15 and 30 mm. With the face pass off entirely (7 ms),
+a hand placed deep in one frame left one finger point covered, so it stays. Squeeze and
+shaft-lift results are unchanged.
+
+## 0.3.12: a pressing hand holds still
+
+With 0.3.11 a hand pressing deep made the breast twitch: the dent formed, but the
+surface jumped around while the hand was still. `FingerHarness` now measures this over
+the last 40 frames of the hold: the largest skin vertex move per frame, and how many
+moves exceed 0.5 mm. A still hand on a settled breast should give almost nothing.
+
+0.3.11 moved skin vertices by 76–155 mm in single frames of the hold. 0.3.12, largest
+move per frame over all five scenarios:
+
+| Press depth | 0.3.12 |
+|---|---|
+| 10 mm | 0.07 mm |
+| 20 mm | 0.19 mm |
+| 30 mm | 0.57 mm |
+
+The causes:
+
+- A node that a finger had passed was flipped to the finger's inner side in one jump,
+  up to two finger radii (about 17 mm), past its neighbours. That turned elements inside
+  out, and they pushed back. The one-sided push is now continuous: a node is moved to the
+  nearest point of the finger's surface on its inner side, at most 0.5 mm per contact
+  pass beyond the plain outward push. A node now goes round a finger over a few substeps.
+  1 mm per pass already twitched (up to 16 mm per frame at 30 mm).
+- The surface face pass from 0.3.10 moved the corners of faces that crossed a finger.
+  Faces kept going in and out of contact from one substep to the next, which was the rest
+  of the twitching. It was softened in every way tried (skip corner hits, a 1.5 mm dead
+  band, a partial push) and still jumped by 5–20 mm per frame. With the gradual node push
+  it is no longer needed: up to 30 mm deep no finger point is covered and no skin vertex
+  is inside a finger, in all five scenarios, without it. It is off. Physics time is back
+  to 7–8 ms per frame.
+
+Deeper presses (35 and 40 mm in the harness) put the outermost fingers past the pinned
+chest wall, where the breast is thin at the side. That pose has no physical answer, and
+some skin stays over those finger points with either rule. Squeeze and shaft-lift results
+are identical to the old solver.
