@@ -38,6 +38,14 @@ In Studio, press **F9**, select the character, and click **Enable selected**.
   from their skin. Studio items are distance grids, and they push only from outside:
   an item inside the breast never drags it from within. The two breasts collide with
   each other where something presses them together.
+- **Hands and fingers.** Fingers and thumbs (capsules up to 12 mm thick) are one-sided:
+  tissue that a finger gets past goes inward under it, never outward over it, so skin
+  can't close over a hand. Surface faces that bridge over a thin fingertip between two
+  nodes are pushed inward too. After the transfer to the visible mesh, any skin vertex
+  inside a finger, or lying just over one, is moved under it. Hand and arm colliders
+  from bone-physics mods (KK_Colliders) are taken off her breast bones while she is
+  enabled, so hands touch the skin instead of pushing the whole breast away
+  (`src/C2BustColliderFilter.cs`).
 - **Rendering.** The body mesh is cloned per character, and solved node motion is
   carried to the skin vertices through fixed barycentric frame bindings. Clothes within
   3.5 cm of the skin are bound to the nearest skin vertices and follow them. They keep at
@@ -87,6 +95,7 @@ bank in `BepInEx\StudioSoftBody-data\`.
 | `src/C2PreparedNativeBank.cs`, `C2BodyRemap.cs` | Bank loading and remapping to other bodies |
 | `src/C2GarmentFollow.cs` | Clothes following the skin |
 | `src/C2NativeCollisionSnapshot.cs`, `C2BoneCapsules.cs`, `C2FastSdf.cs` | Contact world |
+| `src/C2BustColliderFilter.cs` | Takes hand and arm bone-physics colliders off her breast bones while enabled |
 | `src/breast-source-reference.txt` | Bind positions of the bank's source vertices (embedded in the DLL) |
 | `assets/isotropic10-native-bank.bin` | Prepared breast volume, a checksummed binary data file (embedded in the DLL) |
 | `assets/default.materials.json` | Tested skin tuning (embedded in the DLL) |
@@ -109,6 +118,19 @@ Command Prompt in the repository folder):
 C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe /nologo /langversion:5 /nowarn:675 /out:tests\RemapHarness.exe /reference:"C:\Games\Koikatsu\CharaStudio_Data\Managed\UnityEngine.dll" /resource:src\breast-source-reference.txt,StudioSoftBody.breast-source-reference.txt tests\RemapHarness.cs tests\HarnessStubs.cs src\C2PreparedNativeBank.cs src\C2BodyRemap.cs
 tests\RemapHarness.exe assets\isotropic10-native-bank.bin <innie.mesh> <other.mesh>...
 ```
+
+The hand check, `tests/FingerHarness.cs`, presses a four-finger hand into the breast
+(slowly, fast, placed deep in one frame, pressed then slid, and at 45 degrees) and fails
+if skin covers any finger or any skin vertex sits inside one. Compile it with
+`tests\HarnessStubs.cs`, `src\C2PreparedNativeBank.cs`, `src\C2BodyRemap.cs`,
+`src\C2FastSoftSolver.cs` and `src\C2FastSdf.cs` (same options as above), then run:
+
+```
+tests\FingerHarness.exe assets\isotropic10-native-bank.bin <innie.mesh> [depth_m=0.03]
+```
+
+The `.mesh` files are a body's bind vertices and triangles exported from the game
+(two int32 counts, then floats and int32 indices); none are included here.
 
 ## Compatibility notes
 
