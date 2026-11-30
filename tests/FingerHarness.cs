@@ -38,6 +38,8 @@ static class FingerHarness
             if ((e = Environment.GetEnvironmentVariable("FRELAX")) != null) C2FastSoftSolver.FaceRelax = float.Parse(e, ci);
             if ((e = Environment.GetEnvironmentVariable("FACESALL")) != null) C2FastSoftSolver.FacesLastPassOnly = e != "1";
             if ((e = Environment.GetEnvironmentVariable("PREACH")) != null) C2FastSoftSolver.PrimitiveReach = float.Parse(e, ci);
+            if ((e = Environment.GetEnvironmentVariable("ONESIDEDR")) != null) C2FastSoftSolver.OneSidedMaxRadius = float.Parse(e, ci);
+            Palm = Environment.GetEnvironmentVariable("PALM") == "1";
         }
         regions = bank.SolverRegions();
         refs = new float[bank.NodeCount * 3];
@@ -196,8 +198,13 @@ static class FingerHarness
     }
 
     // Fingers start `start` in front of the surface and move `travel` along (0, dy, dz).
+    // PALM=1: a palm capsule above the fingers as Studio measures it (wrist to middle knuckle,
+    // radius 16.5 mm, over the 12 mm finger limit), so a placed hand is tested whole.
+    static bool Palm;
+
     static void Hand(C2FastColliders c, float cx, float cy, float z0, float travel, float dy, float dz, float slide)
     {
+        if (Palm) { float y = cy + travel * dy, z = z0 + travel * dz + .008f; c.AddCapsule(cx, y + .08f, z, cx, y + .005f, z, .0165f); }
         for (int f = 0; f < 4; ++f)
         {
             float x = cx + (f - 1.5f) * .019f;

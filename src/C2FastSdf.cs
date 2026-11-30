@@ -58,10 +58,13 @@ namespace StudioSoftBody
             // millimetres deep and points the push sideways, so skin that gets in stays in.
             // Keep only faces with the inside of the union on one side and the outside on
             // the other; the sign still uses every face (the union's winding number).
+            long tw0 = System.Diagnostics.Stopwatch.GetTimestamp();
             float[] sv = OuterOnly ? OuterSurface(tv, valid, extent) : tv;
+            LastOuterTicks = System.Diagnostics.Stopwatch.GetTimestamp() - tw0; LastWindingCalls = 0;
             if (!OuterOnly && sv.Length != valid * 9) { sv = new float[valid * 9]; Array.Copy(tv, sv, valid * 9); }
             int surf = sv.Length / 9;
             float[] d = new float[nx * ny * nz];
+            Bins bins = BruteForce ? null : new Bins(sv, surf, bx0, by0, bz0, bx1, by1, bz1);
             for (int k = 0; k < nz; ++k)
                 for (int j = 0; j < ny; ++j)
                 {
@@ -70,26 +73,118 @@ namespace StudioSoftBody
                     {
                         float px = bx0 + i * h, py = by0 + j * h, pz = bz0 + k * h;
                         float best = float.MaxValue;
-                        for (int t = 0; t < surf; ++t)
-                        {
-                            int o = t * 9;
-                            float qx, qy, qz;
-                            Closest(sv, o, px, py, pz, out qx, out qy, out qz);
-                            float dx = px - qx, dy = py - qy, dz = pz - qz, d2 = dx * dx + dy * dy + dz * dz;
-                            if (d2 < best) best = d2;
-                        }
+                        if (bins != null) best = bins.Nearest(sv, px, py, pz);
+                        else
+                            for (int t = 0; t < surf; ++t)
+                            {
+                                int o = t * 9;
+                                float qx, qy, qz;
+                                Closest(sv, o, px, py, pz, out qx, out qy, out qz);
+                                float dx = px - qx, dy = py - qy, dz = pz - qz, d2 = dx * dx + dy * dy + dz * dz;
+                                if (d2 < best) best = d2;
+                            }
                         float dist = (float)Math.Sqrt(best);
                         bool inside;
                         // Inside-ness of the union only changes across the outer surface, which
                         // cannot lie between two neighbours whose distances sum past the spacing,
                         // so the sign carries over without another winding sum.
                         if (prevDist >= 0 && prevDist + dist > h * 1.001f) inside = prevInside;
-                        else inside = Inside(Winding(tv, valid, px, py, pz));
+                        else { inside = Inside(Winding(tv, valid, px, py, pz)); ++LastWindingCalls; }
                         prevInside = inside; prevDist = dist;
                         d[(k * ny + j) * nx + i] = inside ? -dist : dist;
                     }
                 }
             return new C2FastSdf(bx0, by0, bz0, h, nx, ny, nz, d);
+        }
+
+        internal static bool BruteForce; // tests: measure every cell to every face (the reference)
+        internal static long LastOuterTicks; internal static int LastWindingCalls; // tests
+
+        // Faces bucketed in a coarse grid over the sampling box. The nearest face to a point is
+        // searched ring by ring outward from the point's bucket, and the search stops once no
+        // face in an unvisited bucket can be nearer than the best found: the same answer as
+        // measuring to every face, without measuring to most of them. Without it a prop of a
+        // few hundred faces took seconds to build, and the prop could not be touched meanwhile.
+        sealed class Bins
+        {
+            readonly int nx, ny, nz; readonly float x0, y0, z0, s;
+            readonly int[] start, items, stamp; int query;
+
+            internal Bins(float[] sv, int count, float bx0, float by0, float bz0, float bx1, float by1, float bz1)
+            {
+                float ex = bx1 - bx0, ey = by1 - by0, ez = bz1 - bz0, e = Math.Max(ex, Math.Max(ey, ez));
+                int per = Math.Max(1, Math.Min(32, (int)Math.Ceiling(Math.Pow(Math.Max(1, count) / 2.0, 1.0 / 3.0))));
+                s = Math.Max(1e-5f, e / per); x0 = bx0; y0 = by0; z0 = bz0;
+                nx = Math.Max(1, (int)Math.Ceiling(ex / s)); ny = Math.Max(1, (int)Math.Ceiling(ey / s)); nz = Math.Max(1, (int)Math.Ceiling(ez / s));
+                int[] counts = new int[nx * ny * nz + 1];
+                for (int pass = 0; pass < 2; ++pass)
+                {
+                    if (pass == 1)
+                    {
+                        start = new int[counts.Length]; int sum = 0;
+                        for (int b = 0; b < counts.Length - 1; ++b) { start[b] = sum; sum += counts[b]; counts[b] = 0; }
+                        start[counts.Length - 1] = sum; items = new int[sum];
+                    }
+                    for (int t = 0; t < count; ++t)
+                    {
+                        int o = t * 9;
+                        float lx = Math.Min(sv[o], Math.Min(sv[o + 3], sv[o + 6])), hx = Math.Max(sv[o], Math.Max(sv[o + 3], sv[o + 6]));
+                        float ly = Math.Min(sv[o + 1], Math.Min(sv[o + 4], sv[o + 7])), hy = Math.Max(sv[o + 1], Math.Max(sv[o + 4], sv[o + 7]));
+                        float lz = Math.Min(sv[o + 2], Math.Min(sv[o + 5], sv[o + 8])), hz = Math.Max(sv[o + 2], Math.Max(sv[o + 5], sv[o + 8]));
+                        int i0 = Cell(lx, x0, nx), i1 = Cell(hx, x0, nx), j0 = Cell(ly, y0, ny), j1 = Cell(hy, y0, ny), k0 = Cell(lz, z0, nz), k1 = Cell(hz, z0, nz);
+                        for (int k = k0; k <= k1; ++k) for (int j = j0; j <= j1; ++j) for (int i = i0; i <= i1; ++i)
+                        {
+                            int b = (k * ny + j) * nx + i;
+                            if (pass == 0) ++counts[b]; else items[start[b] + counts[b]++] = t;
+                        }
+                    }
+                }
+                stamp = new int[Math.Max(1, count)];
+            }
+
+            int Cell(float v, float origin, int n) { int c = (int)Math.Floor((v - origin) / s); return c < 0 ? 0 : c >= n ? n - 1 : c; }
+
+            // Squared distance to the nearest face.
+            internal float Nearest(float[] sv, float px, float py, float pz)
+            {
+                if (++query == int.MaxValue) { Array.Clear(stamp, 0, stamp.Length); query = 1; }
+                int ci = Cell(px, x0, nx), cj = Cell(py, y0, ny), ck = Cell(pz, z0, nz);
+                int rmax = Math.Max(Math.Max(Math.Max(ci, nx - 1 - ci), Math.Max(cj, ny - 1 - cj)), Math.Max(ck, nz - 1 - ck));
+                float best = float.MaxValue;
+                for (int r = 0; r <= rmax; ++r)
+                {
+                    int i0 = Math.Max(0, ci - r), i1 = Math.Min(nx - 1, ci + r), j0 = Math.Max(0, cj - r), j1 = Math.Min(ny - 1, cj + r), k0 = Math.Max(0, ck - r), k1 = Math.Min(nz - 1, ck + r);
+                    for (int k = k0; k <= k1; ++k)
+                        for (int j = j0; j <= j1; ++j)
+                        {
+                            // Rows on the ring's faces are walked whole; other rows only at both ends.
+                            bool shell = r == 0 || k == ck - r || k == ck + r || j == cj - r || j == cj + r;
+                            for (int i = i0; i <= i1; ++i)
+                            {
+                                if (!shell && i != ci - r && i != ci + r) { if (i < ci + r && ci + r <= i1) i = ci + r - 1; continue; }
+                                int b = (k * ny + j) * nx + i;
+                                for (int q = start[b], qe = start[b + 1]; q < qe; ++q)
+                                {
+                                    int t = items[q]; if (stamp[t] == query) continue; stamp[t] = query;
+                                    float qx, qy, qz; Closest(sv, t * 9, px, py, pz, out qx, out qy, out qz);
+                                    float dx = px - qx, dy = py - qy, dz = pz - qz, d2 = dx * dx + dy * dy + dz * dz;
+                                    if (d2 < best) best = d2;
+                                }
+                            }
+                        }
+                    // Nearest point outside the visited block, over the sides that still have buckets.
+                    float bound = float.MaxValue;
+                    if (ci - r > 0) bound = Math.Min(bound, px - (x0 + (ci - r) * s));
+                    if (ci + r < nx - 1) bound = Math.Min(bound, x0 + (ci + r + 1) * s - px);
+                    if (cj - r > 0) bound = Math.Min(bound, py - (y0 + (cj - r) * s));
+                    if (cj + r < ny - 1) bound = Math.Min(bound, y0 + (cj + r + 1) * s - py);
+                    if (ck - r > 0) bound = Math.Min(bound, pz - (z0 + (ck - r) * s));
+                    if (ck + r < nz - 1) bound = Math.Min(bound, z0 + (ck + r + 1) * s - pz);
+                    if (bound == float.MaxValue) break;
+                    if (bound > 0 && best <= bound * bound) break;
+                }
+                return best;
+            }
         }
 
         // Generalized winding number (either triangle winding): about 1 inside one closed

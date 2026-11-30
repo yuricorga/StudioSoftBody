@@ -33,7 +33,12 @@ namespace StudioSoftBody
             internal OCIChar Actor; internal Transform Root;
             internal readonly List<Cap> Caps = new List<Cap>();
             internal int BodyVertices = -1; internal bool Measured;
+            internal bool Own;              // the soft body's own character: only her arms (hands are C2Environment's)
         }
+        // Her own upper arm starts this far down from the shoulder joint: the shoulder and armpit
+        // always sit against the side of the breast, so a capsule there would press it in any pose.
+        internal static float OwnShoulderSkip = .35f;
+        internal static bool OwnArms = true;
 
         readonly Dictionary<int, Character> characters = new Dictionary<int, Character>();
         readonly List<int> gone = new List<int>();
@@ -52,6 +57,9 @@ namespace StudioSoftBody
             foreach (Character c in characters.Values)
             {
                 if (c.Root == null || !c.Root.gameObject.activeInHierarchy) continue;
+                // Studio's workspace eye hides a character without deactivating it.
+                if (c.Actor == null || c.Actor.charInfo == null || !c.Actor.charInfo.visibleAll) continue;
+                if (c.Own && !OwnArms) continue;
                 if ((c.Root.position - query.center).sqrMagnitude > Range * Range) continue;
                 if (!c.Measured) Measure(c);
                 if (!c.Measured) continue;
@@ -83,11 +91,13 @@ namespace StudioSoftBody
             foreach (ObjectCtrlInfo info in Studio.Studio.Instance.dicObjectCtrl.Values)
             {
                 OCIChar actor = info as OCIChar;
-                if (actor == null || ReferenceEquals(actor, own) || actor.charInfo == null) continue;
+                if (actor == null || actor.charInfo == null) continue;
+                bool isOwn = ReferenceEquals(actor, own);
                 int id = actor.charInfo.GetInstanceID();
                 gone.Remove(id);
                 Character c;
-                if (!characters.TryGetValue(id, out c)) characters[id] = c = new Character { Actor = actor, Root = actor.charInfo.transform };
+                if (!characters.TryGetValue(id, out c)) characters[id] = c = new Character { Actor = actor, Root = actor.charInfo.transform, Own = isOwn };
+                else if (c.Own != isOwn) { c.Own = isOwn; c.Measured = false; }
                 else if (c.Measured)
                 {
                     // Re-measure when the body mesh changed (another outfit or body).
@@ -112,10 +122,21 @@ namespace StudioSoftBody
             foreach (Transform t in c.Root.GetComponentsInChildren<Transform>(true)) if (!bone.ContainsKey(t.name)) bone[t.name] = t;
             Func<string, Transform> J = n => { Transform t; return bone.TryGetValue(n, out t) ? t : null; };
             Action<string, string, int> seg = (a, b, g) => { Transform ta = J(a), tb = J(b); if (ta != null && tb != null && (ta.position - tb.position).magnitude > .01f) c.Caps.Add(new Cap { A = ta, B = tb, Group = g }); };
+            // A tapering bone as consecutive pieces, each measured from its own skin.
+            Action<string, string, float[]> pieces = (a, b, u) =>
+            {
+                Transform ta = J(a), tb = J(b);
+                if (ta == null || tb == null || (ta.position - tb.position).magnitude <= .01f) return;
+                for (int k = 0; k + 1 < u.Length; ++k) c.Caps.Add(new Cap { A = ta, B = tb, Group = 0, U0 = u[k], U1 = u[k + 1] });
+            };
             foreach (string s in new[] { "L", "R" })
             {
-                seg("cf_j_arm00_" + s, "cf_j_forearm01_" + s, 0);
-                seg("cf_j_forearm01_" + s, "cf_j_hand_" + s, 0);
+                // Arms: thick shoulder/elbow, slim elbow/wrist. Her own upper arm leaves out the
+                // shoulder (see OwnShoulderSkip); the left-out part is still measured below so its
+                // skin does not inflate the next piece, then dropped.
+                if (c.Own) pieces("cf_j_arm00_" + s, "cf_j_forearm01_" + s, new[] { 0f, OwnShoulderSkip, (1f + OwnShoulderSkip) * .5f, 1f });
+                else pieces("cf_j_arm00_" + s, "cf_j_forearm01_" + s, new[] { 0f, .5f, 1f });
+                pieces("cf_j_forearm01_" + s, "cf_j_hand_" + s, new[] { 0f, .5f, 1f });
                 seg("cf_j_hand_" + s, "cf_j_middle01_" + s, 0);
                 foreach (string f in new[] { "thumb", "index", "middle", "ring", "little" })
                     for (int k = 1; k <= 3; ++k)
@@ -163,33 +184,74 @@ namespace StudioSoftBody
             if (body == null || body.sharedMesh == null) { Note = "character capsules: no body mesh on " + c.Root.name; return; }
             c.BodyVertices = body.sharedMesh.vertexCount;
             Vector3 lateral = c.Root.right;
-            MeasureGroup(c, Skin(body), 0, lateral);
-            SkinnedMeshRenderer face = FindSkin(c.Root, "cf_O_face");
-            if (face != null) MeasureGroup(c, Skin(face), 1, lateral);
-            if (penis != null) MeasureGroup(c, Skin(penis), 2, lateral);
-            if (balls != null) MeasureGroup(c, Skin(balls), 3, lateral);
+            if (c.Own)
+            {
+                // Only skin that moves with the arms: in her own pose an arm may lie across her
+                // chest, and breast or torso vertices must not count as arm.
+                MeasureGroup(c, Skin(body, true), 0, lateral);
+                c.Caps.RemoveAll(cap => !IsOwnArm(cap));
+            }
+            else
+            {
+                MeasureGroup(c, Skin(body, false), 0, lateral);
+                SkinnedMeshRenderer face = FindSkin(c.Root, "cf_O_face");
+                if (face != null) MeasureGroup(c, Skin(face, false), 1, lateral);
+                if (penis != null) MeasureGroup(c, Skin(penis, false), 2, lateral);
+                if (balls != null) MeasureGroup(c, Skin(balls, false), 3, lateral);
+            }
             c.Caps.RemoveAll(cap => !(cap.Radius > .002f));
             c.Measured = c.Caps.Count > 0;
         }
 
+        // Her own arm pieces: upper arm (past the shoulder) and forearm.
+        static bool IsOwnArm(Cap cap)
+        {
+            if (cap.Sphere || cap.Slab || cap.A == null || cap.B == null) return false;
+            string a = cap.A.name;
+            if (a.StartsWith("cf_j_arm00_")) return cap.U0 >= OwnShoulderSkip - 1e-4f;
+            return a.StartsWith("cf_j_forearm01_");
+        }
+
+        // Skin bones that move with the arm (upper arm, elbow, forearm, wrist, hand, fingers).
+        static bool ArmBone(Transform t)
+        {
+            if (t == null) return false;
+            string n = t.name;
+            return n.Contains("arm") || n.Contains("elbo") || n.Contains("wrist") || n.Contains("hand") ||
+                n.Contains("thumb") || n.Contains("index") || n.Contains("middle") || n.Contains("ring") || n.Contains("little");
+        }
+
         // CPU-skinned world positions of a skinned mesh's vertices (once, at measurement).
-        static Vector3[] Skin(SkinnedMeshRenderer r)
+        // armsOnly: vertices mostly weighted to other bones are left out (returned shorter).
+        static Vector3[] Skin(SkinnedMeshRenderer r, bool armsOnly)
         {
             Mesh m = r.sharedMesh; if (m == null) return new Vector3[0];
             Vector3[] v = m.vertices; BoneWeight[] w = m.boneWeights; Matrix4x4[] bind = m.bindposes; Transform[] bones = r.bones;
             if (w == null || w.Length != v.Length || bones == null) return new Vector3[0];
             Matrix4x4[] map = new Matrix4x4[bones.Length];
             for (int i = 0; i < bones.Length; ++i) map[i] = bones[i] != null && i < bind.Length ? bones[i].localToWorldMatrix * bind[i] : Matrix4x4.zero;
+            bool[] arm = null;
+            if (armsOnly) { arm = new bool[bones.Length]; for (int i = 0; i < bones.Length; ++i) arm[i] = ArmBone(bones[i]); }
+            List<Vector3> kept = armsOnly ? new List<Vector3>(v.Length / 4) : null;
             Vector3[] o = new Vector3[v.Length];
             for (int i = 0; i < v.Length; ++i)
             {
                 BoneWeight b = w[i]; Vector3 p = Vector3.zero;
+                if (armsOnly)
+                {
+                    float armWeight = (b.weight0 > 0 && b.boneIndex0 < arm.Length && arm[b.boneIndex0] ? b.weight0 : 0f) +
+                        (b.weight1 > 0 && b.boneIndex1 < arm.Length && arm[b.boneIndex1] ? b.weight1 : 0f) +
+                        (b.weight2 > 0 && b.boneIndex2 < arm.Length && arm[b.boneIndex2] ? b.weight2 : 0f) +
+                        (b.weight3 > 0 && b.boneIndex3 < arm.Length && arm[b.boneIndex3] ? b.weight3 : 0f);
+                    if (armWeight < .6f) continue;
+                }
                 if (b.weight0 > 0) p += map[b.boneIndex0].MultiplyPoint3x4(v[i]) * b.weight0;
                 if (b.weight1 > 0) p += map[b.boneIndex1].MultiplyPoint3x4(v[i]) * b.weight1;
                 if (b.weight2 > 0) p += map[b.boneIndex2].MultiplyPoint3x4(v[i]) * b.weight2;
                 if (b.weight3 > 0) p += map[b.boneIndex3].MultiplyPoint3x4(v[i]) * b.weight3;
-                o[i] = p;
+                if (armsOnly) kept.Add(p); else o[i] = p;
             }
+            if (armsOnly) return kept.ToArray();
             return o;
         }
 

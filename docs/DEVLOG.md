@@ -466,3 +466,63 @@ VirusTotal, so this was a local heuristic. The DLL had no version resource (0.0.
 product, company or description), which machine-learning scanners treat as suspicious for
 an unsigned DLL. `src/AssemblyInfo.cs` now sets title, description, product, company,
 copyright and the assembly/file version from `SBPlugin.Version`. No behaviour change.
+
+## 0.4.4: new panel, her arms, hidden characters, faster prop grids
+
+Wild test pass in Studio (Kashima, large breasts; yuri; Studio spheres), logged in
+`softbody-video/sbtest-log.txt`; test scene `SoftBodyTest_arms_hand_ball.png`.
+
+- Her own arms touch her breasts: forearms and upper arms below the shoulder (from 35% of
+  the upper arm, `C2BoneCapsules.OwnShoulderSkip`) are measured from arm-weighted skin and
+  sent as capsules like another character's. Config `[Solver] Her own arms touch her
+  breasts` (default on, applies immediately). Arms down with hands together under the
+  chest: 10.1 mm press over 5.6k vertices with it on, 0.4 mm off. T-pose: nothing.
+- Hidden characters no longer press. Studio's workspace eye clears `visibleAll` but leaves
+  the character active, and the capsule list only skipped inactive ones: a hidden man's
+  hand still dented her breast by 96 mm. Hidden characters are now skipped.
+- Prop distance grids build 1.5-2.8x faster (exact same grid, `tests/SdfBench.cs` with
+  `REF=1` compares cell by cell). A new prop, or one at a new size, is skipped until its
+  grid exists; pushed into the breast meanwhile, it ends up "inside" and goes through.
+  A Studio sphere took 3.1 s in game before, 1.2 s now. Faces are bucketed in a coarse
+  grid and searched ring by ring, stopping when no unvisited face can be nearer. A 3D
+  flood of the inside/outside sign was tried and rejected: on the vibrator mesh (open,
+  overlapping parts) it disagreed with the winding number at 476 cells.
+
+Seen and left as is:
+
+- A hand enabled or shown already 4 cm or more inside the breast is swallowed (skin closes
+  over the back of the hand); at 1.5 cm it presses correctly, and pulling it out and back
+  in recovers. Only fingers (radius up to 12 mm) use the one-sided rule. Making every
+  capsule one-sided halved the shaft-lift rise at 9 cm and raised settling speed 60x in
+  the squeeze harness, so the limit stays. `FingerHarness` now takes `PALM=1` (a 16.5 mm
+  palm) and `ONESIDEDR`; at 30 mm the palm is never covered with either limit.
+- Contact state is per prop slot and grid; identical props share a grid. Checked offline
+  (a twin prop taking an inside prop's slot, an inside prop changing slot): no carry-over,
+  because state clears where a prop's bounds leave and a placed prop is re-classified.
+- Enabling is not saved with scenes (documented), and reloading a scene while enabled
+  disables cleanly.
+
+### The panel, rebuilt like other Studio plugins
+
+`SBPanel.cs` was a hand-built uGUI canvas with bare sliders. It is now an immediate-mode
+window in KKAPI's skin (`IMGUIUtils.SolidBackgroundGuiSkin`, `DragResizeEatWindow`,
+`DrawTooltip`), the same look and handling as most Studio plugins.
+
+- Starts closed in every Studio session (the old saved `[Interface] Show panel` is no
+  longer read). Shown by F9 or a new button on Studio's left toolbar (`CustomToolbarButtons`; its
+  replacement overloads are not in KKAPI 1.46). The two stay in step.
+- Moves by its title, resizes by its edges, opens left of Studio's workspace list.
+  It takes the pointer only over itself (`SBInputGuard` already blocks Studio's camera,
+  shortcuts and uGUI there) and the keyboard only while one of its number boxes is typed in.
+- Every number: slider, a box for the exact value (Enter or clicking away applies and
+  clamps; Esc cancels; a comma works as the decimal point), its unit, and Reset to the
+  default. Hovering a name shows its help; "Show descriptions" prints it under each
+  setting (config `[Interface] Show descriptions`, off by default, kept between sessions). The slider compares against the clamped value, so a value outside its range
+  (from the config file) is never rewritten just by drawing it.
+- New Contact tab: the `[Solver]` switches that used to need ConfigurationManager (contact
+  only, her own arms, hands reach, simple capsules, breast collision, clothes follow,
+  smooth dents), prop grip and skin detail. Switches read ON / OFF.
+- Tabs: Contact, Response, Weight, Bounce (was Spring), Separation (was in Contact),
+  Paint, Inspect. Brush radius is in centimetres.
+- See-through: `[Interface] Panel opacity` (0.2 to 1, slider at the bottom of the panel)
+  fades the backgrounds of the window and its controls; text stays solid.

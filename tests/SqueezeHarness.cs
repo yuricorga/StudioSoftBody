@@ -11,6 +11,7 @@ static class SqueezeHarness
 {
     static int Main(string[] args)
     {
+        { string osr = Environment.GetEnvironmentVariable("ONESIDEDR"); if (osr != null) C2FastSoftSolver.OneSidedMaxRadius = float.Parse(osr, System.Globalization.CultureInfo.InvariantCulture); }
         var bank = C2PreparedNativeBank.Load(Path.GetFullPath(args[0]));
         byte[] raw = File.ReadAllBytes(args[1]);
         float[] rest = new float[raw.Length / 4]; Buffer.BlockCopy(raw, 0, rest, 0, raw.Length);

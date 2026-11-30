@@ -17,18 +17,23 @@ namespace StudioSoftBody
     [DefaultExecutionOrder(21000)]
     public sealed class SBPlugin : BaseUnityPlugin
     {
-        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.4.3";
+        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.4.4";
         internal static SBPlugin Instance;
         // Main thread only.
         internal static void LogInfo(string message){SBPlugin p=Instance;if(p!=null){p.Logger.LogInfo(message);p.Note(message);}}
         internal static void LogWarning(string message){SBPlugin p=Instance;if(p!=null){p.Logger.LogWarning(message);p.Note(message);}}
         ConfigEntry<KeyboardShortcut> shortcut;
-        ConfigEntry<bool> panelVisible,diagnosticMode,diagnosticMesh,diagnosticPins,diagnosticColliders;
+        ConfigEntry<bool> diagnosticMode,diagnosticMesh,diagnosticPins,diagnosticColliders;
         ConfigEntry<float> liveDamping,liveElasticity,liveGravity,liveSupport,liveCoreSupport,liveBulkFreedom;
         ConfigEntry<float> liveWiggleFrequency,liveWiggleDamping,liveWiggleTravel,liveWiggleAngle,liveDeformationLimit;
         ConfigEntry<bool> gentleSeparation,softVolume;
-        ConfigEntry<float> propGrip; ConfigEntry<bool> contactOnly, characterCapsules, breastCollision, garmentsFollow, handsReachBreasts, smoothDents;
-        ConfigEntry<int> skinDetail;
+        // Read by the panel, which shows them as plain options.
+        internal ConfigEntry<float> propGrip; internal ConfigEntry<bool> contactOnly, characterCapsules, breastCollision, garmentsFollow, handsReachBreasts, smoothDents, ownArms;
+        internal ConfigEntry<int> skinDetail;
+        internal ConfigEntry<bool> panelDescriptions;
+        internal ConfigEntry<float> panelOpacity;
+        // Not saved: every Studio session starts with the panel closed.
+        bool panelVisible;
         ConfigEntry<float> separationGap,separationStrength,skinSoftness,chestMaxCompression,softTissueStrength,firmTissueStrength;
         ConfigEntry<float> squashSoftness,volumeRetention,wobbleDamping;
         ConfigEntry<float>[] skinAreas;
@@ -66,12 +71,11 @@ namespace StudioSoftBody
         internal OCIChar ActiveCharacter {get{return actor;}}
         internal bool Visible
         {
-            get{return panelVisible!=null&&panelVisible.Value;}
+            get{return panelVisible;}
             set
             {
-                if(panelVisible==null)return;
-                if(!value&&panelVisible.Value&&panel!=null)panel.BlockClosingFrame();
-                panelVisible.Value=value;
+                if(!value&&panelVisible&&panel!=null)panel.BlockClosingFrame();
+                panelVisible=value;
                 if(!value)PaintMode=false;
             }
         }
@@ -153,6 +157,9 @@ namespace StudioSoftBody
             characterCapsules=Config.Bind("Solver","Characters as simple capsules",true,"Other characters (body, hands, penis) touch the breasts as simple capsules along their bones, measured once from their skin. Almost no cost. Off: their full skinned meshes are captured and searched every frame (exact shape, but slow and can make the soft body lag). Applies immediately.");
             C2BoneCapsules.Enabled=characterCapsules.Value;
             characterCapsules.SettingChanged+=delegate{C2BoneCapsules.Enabled=characterCapsules.Value;};
+            ownArms=Config.Bind("Solver","Her own arms touch her breasts",true,"Her forearms and upper arms (below the shoulder) press her breasts like her hands do: arms squeezing them together, a forearm resting across or under them. Off: only her hands and fingers touch them. Applies immediately.");
+            C2BoneCapsules.OwnArms=ownArms.Value;
+            ownArms.SettingChanged+=delegate{C2BoneCapsules.OwnArms=ownArms.Value;};
             breastCollision=Config.Bind("Solver","Breasts collide with each other",true,"Where something presses the breasts (hands squeezing, a shaft between them), the left and right breast meet instead of passing into each other. Away from contact their natural shape is left as it is. Applies immediately.");
             C2FastSoftBackend.BreastCollision=breastCollision.Value;
             breastCollision.SettingChanged+=delegate{C2FastSoftBackend.BreastCollision=breastCollision.Value;};
@@ -175,7 +182,8 @@ namespace StudioSoftBody
             C2FastSoftBackend.SmoothDents=smoothDents.Value;
             smoothDents.SettingChanged+=delegate{C2FastSoftBackend.SmoothDents=smoothDents.Value;};
             shortcut=Config.Bind("Interface","Panel shortcut",new KeyboardShortcut(KeyCode.F9),"Show or hide the independent Studio Soft Body panel.");
-            panelVisible=Config.Bind("Interface","Show panel",false,"Show the Studio Soft Body panel. Enabling a character is always explicit.");
+            panelOpacity=Config.Bind("Interface","Panel opacity",1f,new ConfigDescription("How solid the panel's background is: 1 is solid, lower lets the scene show through. Text stays readable.",new AcceptableValueRange<float>(.2f,1f)));
+            panelDescriptions=Config.Bind("Interface","Show descriptions",false,"Print each setting's help under it in the panel. Off: hover a setting's name to read it.");
             diagnosticMode=Config.Bind("Inspection","Enabled",true,"Inspect the native solver with pause, step and geometry overlays.");
             diagnosticMesh=Config.Bind("Inspection","Show simulation mesh",false,"Show solved physics and the native reference mesh.");
             diagnosticPins=Config.Bind("Inspection","Show attachments",false,"Draw attachment vertices.");

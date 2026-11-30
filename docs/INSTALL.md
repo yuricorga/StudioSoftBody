@@ -1,10 +1,15 @@
-# Studio Soft Body 0.4.3 (prototype test build)
+# Studio Soft Body 0.4.4 (prototype test build)
 
 Soft, physically simulated breasts for **Koikatsu CharaStudio**. Hands, other
 characters, Studio items and the other breast press, squeeze and dent the skin, and the
 tissue keeps its volume. Her own bra and top dent along with the skin.
 
-This is a **prototype test build**. New in 0.4.3: the DLL carries version and product
+This is a **prototype test build**. New in 0.4.4: a new panel, in the same style as other
+Studio plugins, with a slider and a box to type the exact value for every setting, Reset
+buttons, help on hover, a see-through option and a button on Studio's left toolbar; her
+forearms and upper arms press her breasts like her hands do; a character hidden with
+Studio's eye no longer presses; a new Studio item is ready to touch about 2.5 times sooner.
+New in 0.4.3: the DLL carries version and product
 information, so antivirus scanners are less likely to flag it. New in 0.4.2: her own fingers touch the skin instead
 of pushing the breast from about 1 cm away; another character's thumb fits its skin better;
 the F9 panel no longer shows over Studio's loading screen. New in 0.4.1: it runs much faster, about 60 FPS at
@@ -98,15 +103,30 @@ Not needed: Python, CUDA, Blender, VNGE.
 ## How to use
 
 1. Open CharaStudio and load or create a scene with a female character.
-2. Press **F9** to show the Studio Soft Body panel.
+2. Press **F9**, or click the soft-ball button on Studio's left toolbar, to show the
+   Studio Soft Body panel. It starts closed every time Studio starts. Drag its title to
+   move it and its edges to resize it; it only takes the mouse while the pointer is over it.
 3. Select the character in Studio's workspace, then click **Enable selected**.
    - Enabling is always manual, and it is not saved in scenes or cards. After loading a
      scene, enable her again.
 4. Touch her breasts with her own or another character's hands, another body, a penis,
    or a Studio item. Pose, drag or animate them into contact.
-5. **Disable focused** or **Disable all / restore** gives back the original meshes.
+5. **Disable focused** or **Disable all** gives back the original meshes.
 
-### Main settings (F1 → Studio Soft Body → Solver)
+### The panel
+
+- **Tabs:** Contact (what touches the breasts), Response, Weight, Bounce, Separation,
+  Paint and Inspect.
+- **Every number** has a slider and a box to type the exact value: press Enter or click
+  elsewhere to apply it (it is kept inside the allowed range), Esc to cancel. **Reset**
+  puts back the default.
+- **Help:** hover a setting's name. **Show descriptions** (bottom, off by default) prints
+  the help under every setting.
+- **See-through** (bottom, 20 to 100%) lets the scene show through the panel.
+- Settings apply at once and are kept. **Save to bank file** also writes the skin
+  settings and painted map into the shared bank.
+
+### Main settings (panel Contact tab, or F1 → Studio Soft Body → Solver)
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -119,6 +139,7 @@ Not needed: Python, CUDA, Blender, VNGE.
 | Hands reach the breasts | on | Removes hand and arm bone-physics colliders (KK_Colliders) from her breast bones while she is enabled, so hands touch the skin instead of pushing the breast away |
 | Substep rate | 480 | Higher is stiffer and more precise, and costs more CPU |
 | Breast skin detail | 1 | 0 uses the body mesh as it is. 1 splits each breast triangle in four (about 4,750 more vertices). 2 splits it in sixteen: sharpest, but costs about 15 ms more per frame. Applies to characters enabled after the change |
+| Her own arms touch her breasts | on | Her forearms and upper arms press her breasts like her hands do (arms squeezing them together, a forearm across or under them). Applies immediately |
 | Smooth dents | on | Rounds the skin around a pressing hand instead of sharp facets. Applies immediately |
 
 ### Known limitations

@@ -1,319 +1,477 @@
 using System;
-using System.Collections.Generic;
+using System.Globalization;
+using KKAPI.Utilities;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
+// CustomToolbarButtons is marked obsolete in KKAPI 1.4x, but the overloads it points to are not
+// in the KKAPI that ships with current repacks; it still works there.
+#pragma warning disable 618
+
 namespace StudioSoftBody
 {
+    // The Studio Soft Body window, drawn with Unity's immediate GUI in the KKAPI skin like other
+    // Studio plugins. It floats over Studio, can be moved by its title and resized by its edges,
+    // and takes the mouse and keyboard only while the pointer is over it or one of its number
+    // boxes is being typed in. A button on Studio's left toolbar and the shortcut show and hide it.
     internal sealed class SBPanel : MonoBehaviour, IDisposable
     {
+        const int WindowId = 0x5B0D7;
+        const string FieldPrefix = "sb_";
+        static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+        static readonly string[] TabNames = { "Contact", "Response", "Weight", "Bounce", "Separation", "Paint", "Inspect" };
+
         SBPlugin owner;
-        Canvas canvas;
-        RectTransform window;
-        Text selection,state,cohortState,diagnosticRunLabel,diagnosticState,skinState,materialState,weightState,paintState;
-        Button enable,disable,diagnosticRun,diagnosticStep;
-        GameObject[] skinPages;
-        Button[] skinNavigation;
-        Font font;
-        float refresh;
-        bool syncingSkinControls,pointerCapture,disposed;
-        int closeFrame=-1;
-        readonly Color ink=new Color(.88f,.92f,.95f),muted=new Color(.60f,.69f,.75f),accent=new Color(.18f,.66f,.66f);
-        readonly List<SkinToggleBinding> skinToggles=new List<SkinToggleBinding>();
-        readonly List<SkinSliderBinding> skinSliders=new List<SkinSliderBinding>();
-        SkinSliderBinding paintTargetBinding;
-        sealed class SkinToggleBinding {internal Toggle Toggle;internal Func<bool> Read;}
-        sealed class SkinSliderBinding
-        {internal Slider Slider;internal Text Label;internal string Title,Unit,Format;internal Func<float> Read;}
+        Rect windowRect;
+        Vector2 scroll;
+        int tab;
+        bool ownerEnabled = true, disposed, pointerCapture, typing, shown, placed;
+        int closeFrame = -1;
+
+        // The number box being typed in: its id, text, and where the value goes when it is accepted.
+        string editId, editText;
+        float editMin, editMax, editScale = 1f;
+        Action<float> editApply;
+
+        GUIStyle description, status, heading, unitStyle;
+        KKAPI.Studio.UI.ToolbarToggle toolbar;
+        bool toolbarTried;
+        Texture2D icon;
+
+        internal static SBPanel Create(SBPlugin plugin)
+        {
+            GameObject go = new GameObject("Studio Soft Body interface");
+            DontDestroyOnLoad(go);
+            SBPanel result = go.AddComponent<SBPanel>(); result.owner = plugin;
+            return result;
+        }
+
+        // Typing in one of the panel's number boxes, or in any Studio text field.
         internal bool TextEntryActive
         {
             get
             {
-                if(Studio.Studio.IsInstance()&&Studio.Studio.Instance.isInputNow)return true;
-                EventSystem events=EventSystem.current;
-                GameObject focused=events==null?null:events.currentSelectedGameObject;
-                InputField field=focused==null?null:focused.GetComponent<InputField>();
-                return field!=null&&field.isFocused;
+                if (typing && Shown) return true;
+                if (Studio.Studio.IsInstance() && Studio.Studio.Instance.isInputNow) return true;
+                EventSystem events = EventSystem.current;
+                GameObject focused = events == null ? null : events.currentSelectedGameObject;
+                InputField field = focused == null ? null : focused.GetComponent<InputField>();
+                return field != null && field.isFocused;
             }
         }
+
+        // The pointer is over the window, or a press that began on it is still held.
         internal bool PointerBlocked
         {
             get
             {
-                if(disposed||window==null||owner==null||!owner.isActiveAndEnabled){pointerCapture=false;return false;}
-                bool held=Input.GetMouseButton(0)||Input.GetMouseButton(1)||Input.GetMouseButton(2);
-                if(!held)pointerCapture=false;
-                if(closeFrame==Time.frameCount)return true;
-                if(!owner.Visible||!window.gameObject.activeSelf)return pointerCapture;
-                bool over=RectTransformUtility.RectangleContainsScreenPoint(window,Input.mousePosition,null);
-                if(over&&(Input.GetMouseButtonDown(0)||Input.GetMouseButtonDown(1)||Input.GetMouseButtonDown(2)))pointerCapture=true;
-                return over||pointerCapture;
+                if (disposed || owner == null || !owner.isActiveAndEnabled) { pointerCapture = false; return false; }
+                bool held = Input.GetMouseButton(0) || Input.GetMouseButton(1) || Input.GetMouseButton(2);
+                if (!held) pointerCapture = false;
+                if (closeFrame == Time.frameCount) return true;
+                if (!Shown) return pointerCapture;
+                Vector2 mouse = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
+                bool over = windowRect.Contains(mouse);
+                if (over && (Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1) || Input.GetMouseButtonDown(2))) pointerCapture = true;
+                return over || pointerCapture;
             }
         }
+
         internal bool KeyboardBlocked
         {
             get
             {
-                if(disposed||owner==null||!owner.isActiveAndEnabled)return false;
-                if(TextEntryActive||PointerBlocked)return true;
-                EventSystem events=EventSystem.current;
-                GameObject selected=events==null?null:events.currentSelectedGameObject;
-                return owner.Visible&&selected!=null&&window!=null&&selected.transform.IsChildOf(window);
+                if (disposed || owner == null || !owner.isActiveAndEnabled) return false;
+                return TextEntryActive || PointerBlocked;
             }
         }
-        internal void BlockClosingFrame(){closeFrame=Time.frameCount;}
-        internal static SBPanel Create(SBPlugin plugin)
-        {
-            GameObject go=new GameObject("Studio Soft Body interface",typeof(RectTransform),typeof(Canvas),typeof(CanvasScaler),typeof(GraphicRaycaster),typeof(SBPanel));
-            DontDestroyOnLoad(go);SBPanel result=go.GetComponent<SBPanel>();result.owner=plugin;result.Build();return result;
-        }
-        void Build()
-        {
-            canvas=GetComponent<Canvas>();canvas.renderMode=RenderMode.ScreenSpaceOverlay;canvas.sortingOrder=32762;
-            GetComponent<CanvasScaler>().uiScaleMode=CanvasScaler.ScaleMode.ConstantPixelSize;
-            font=Resources.GetBuiltinResource<Font>("Arial.ttf");
-            window=Box(transform,"Studio Soft Body window",new Color(.075f,.095f,.12f,.98f),0,0,370,576);
-            window.anchoredPosition=new Vector2(Mathf.Max(0,Screen.width-400),-90);
-            RectTransform header=Box(window,"Drag header",new Color(.10f,.15f,.19f),0,0,370,58);
-            SBPanelDrag drag=header.gameObject.AddComponent<SBPanelDrag>();drag.Window=window;
-            Label(header,"STUDIO SOFT BODY",18,10,290,25,18,ink,FontStyle.Bold);
-            Label(header,SBPlugin.Version+"  /  "+owner.ShortcutLabel+" to hide",18,37,290,17,11,muted);
-            MakeButton(header,"×",330,13,27,28,delegate{owner.Visible=false;},new Color(.18f,.22f,.27f));
-            selection=Label(window,"",18,68,334,58,12,ink,FontStyle.Bold);
-            enable=MakeButton(window,"Enable selected",18,132,164,31,delegate{owner.EnableSelected();},accent);
-            disable=MakeButton(window,"Disable focused",188,132,164,31,delegate{owner.DisableFocused();},new Color(.22f,.25f,.29f));
-            MakeButton(window,"Focus selected",18,168,164,27,delegate{owner.FocusSelected();},new Color(.13f,.23f,.27f));
-            MakeButton(window,"Disable all / restore",188,168,164,27,delegate{owner.DisableCharacter("Disabled all characters; original meshes restored.");},new Color(.22f,.25f,.29f));
-            state=Label(window,"",18,202,334,23,11,muted);
-            state.supportRichText=false;
-            cohortState=Label(window,"",18,227,334,20,10,muted);cohortState.supportRichText=false;
-            RectTransform content=Box(window,"Skin controls",new Color(0,0,0,0),18,254,334,281);
-            BuildSkin(content);
-            Label(window,"2 active maximum / Breast bank / Shared material and map",18,550,334,17,10,muted);
-            Tick();
-        }
-        void BuildSkin(Transform p)
-        {
-            string[] names={"Inspect","Response","Weight","Spring","Contact","Paint"};
-            float[] widths={50f,61f,49f,49f,58f,47f};float navigationX=0f;
-            skinPages=new GameObject[names.Length];skinNavigation=new Button[names.Length];
-            for(int i=0;i<names.Length;i++)
-            {
-                int page=i;
-                skinNavigation[i]=MakeButton(p,names[i],navigationX,0,widths[i],27,delegate{SelectSkinPage(page);},new Color(.13f,.23f,.27f));
-                navigationX+=widths[i]+4f;
-                Text navigationLabel=skinNavigation[i].GetComponentInChildren<Text>();
-                navigationLabel.fontSize=10;navigationLabel.horizontalOverflow=HorizontalWrapMode.Overflow;
-                RectTransform content=Box(p,"Skin "+names[i],new Color(0,0,0,0),0,32,334,249);
-                skinPages[i]=content.gameObject;
-            }
-            BuildSkinInspection(skinPages[0].transform);
-            BuildSkinResponse(skinPages[1].transform);
-            BuildSkinWeight(skinPages[2].transform);
-            BuildSkinSpring(skinPages[3].transform);
-            BuildSkinContact(skinPages[4].transform);
-            BuildSkinPainting(skinPages[5].transform);
-            SelectSkinPage(0);RefreshSkinControls();
-        }
-        void BuildSkinInspection(Transform p)
-        {
-            AddSkinToggle(p,"Focused breast simulation",0,0,334,delegate{return owner.BodyDeformation;},delegate(bool v){owner.BodyDeformation=v;});
-            AddSkinToggle(p,"Inspection mode (shared timing)",0,29,334,delegate{return owner.DiagnosticMode;},delegate(bool v){owner.DiagnosticMode=v;});
-            diagnosticRun=MakeButton(p,"Pause",0,62,106,28,delegate{
-                owner.DiagnosticPaused=!owner.DiagnosticPaused;RefreshSkinControls();},new Color(.13f,.23f,.27f));
-            diagnosticRunLabel=diagnosticRun.GetComponentInChildren<Text>();
-            diagnosticStep=MakeButton(p,"One step",114,62,106,28,delegate{
-                owner.DiagnosticStep();RefreshSkinControls();},new Color(.13f,.23f,.27f));
-            MakeButton(p,"Restart",228,62,106,28,delegate{owner.RestartInspection();},new Color(.13f,.23f,.27f));
-            AddSkinToggle(p,"Wireframe",0,125,164,delegate{return owner.DiagnosticShowMesh;},delegate(bool v){owner.DiagnosticShowMesh=v;});
-            AddSkinToggle(p,"Pins",170,125,164,delegate{return owner.DiagnosticShowPins;},delegate(bool v){owner.DiagnosticShowPins=v;});
-            AddSkinToggle(p,"Contact shapes",0,155,334,delegate{return owner.DiagnosticShowColliders;},delegate(bool v){owner.DiagnosticShowColliders=v;});
-            Label(p,"Native animation, FK and IK remain available.",0,186,334,15,10,muted);
-            diagnosticState=Label(p,"",0,205,334,21,9,ink);diagnosticState.supportRichText=false;
-            skinState=Label(p,"",0,228,334,21,9,muted);skinState.supportRichText=false;
-        }
-        void BuildSkinResponse(Transform p)
-        {
-            Label(p,"Shared response for active characters.",0,0,334,27,11,ink);
-            AddSkinSlider(p,"Damping",34,0f,40f,delegate{return owner.LiveDamping;},delegate(float v){owner.LiveDamping=v;},"","F1","Higher settles sooner.");
-            AddSkinSlider(p,"Elasticity",104,.1f,2f,delegate{return owner.LiveElasticity;},delegate(float v){owner.LiveElasticity=v;},"x","F2","Higher = firmer.");
-            MakeButton(p,"Save",0,176,334,29,delegate{owner.SavePaint();},new Color(.13f,.23f,.27f));
-            materialState=Label(p,"",0,213,334,36,10,muted);materialState.supportRichText=false;
-        }
-        void BuildSkinContact(Transform p)
-        {
-            AddSkinToggle(p,"Gentle breast separation",0,0,334,delegate{return owner.GentleSeparation;},delegate(bool v){owner.GentleSeparation=v;});
-            AddSkinSlider(p,"Near-contact spacing",37,.5f,5f,delegate{return owner.SeparationGap;},delegate(float v){owner.SeparationGap=v;}," mm","F1","A small space between the two surfaces.");
-            AddSkinSlider(p,"Separation strength",111,0f,1f,delegate{return owner.SeparationStrength;},delegate(float v){owner.SeparationStrength=v;},"","F2","How much of the breasts' own overlap is taken out; 0.5 and above: all of it.");
-            MakeButton(p,"Save",0,185,334,28,delegate{owner.SavePaint();},new Color(.13f,.23f,.27f));
-            Label(p,"Keeps the breasts apart where they overlap or are pressed together.",0,221,334,26,10,muted);
-        }
-        void BuildSkinWeight(Transform p)
-        {
-            Label(p,"Shared weight and tissue support.",0,0,334,16,11,ink);
-            AddSkinSlider(p,"Gravity",16,0f,2f,delegate{return owner.LiveGravity;},delegate(float v){owner.LiveGravity=v;}," g","F2","");
-            AddSkinSlider(p,"Tissue support",58,.25f,4f,delegate{return owner.LiveSupport;},delegate(float v){owner.LiveSupport=v;},"x","F2","");
-            AddSkinSlider(p,"Internal support",100,0f,3f,delegate{return owner.LiveCoreSupport;},delegate(float v){owner.LiveCoreSupport=v;},"x","F2","");
-            AddSkinSlider(p,"Whole-breast freedom",142,0f,.95f,delegate{return owner.LiveBulkFreedom;},delegate(float v){owner.LiveBulkFreedom=v;},"","F2","");
-            MakeButton(p,"Save",0,190,334,26,delegate{owner.SavePaint();},new Color(.13f,.23f,.27f));
-            weightState=Label(p,"",0,221,334,28,10,muted);weightState.supportRichText=false;
-        }
-        void BuildSkinPainting(Transform p)
-        {
-            AddSkinToggle(p,"Paint focused skin (shared map)",0,0,334,delegate{return owner.PaintMode;},delegate(bool v){owner.PaintMode=v;});
-            AddSkinToggle(p,"Paint elasticity (off: damping)",0,29,334,delegate{return owner.PaintElasticity;},delegate(bool v){owner.PaintElasticity=v;});
-            AddSkinSlider(p,"Brush radius",63,.005f,.15f,delegate{return owner.PaintRadius;},delegate(float v){owner.PaintRadius=v;}," m","F3","");
-            paintTargetBinding=AddSkinSlider(p,"Damping value",108,0f,1f,delegate{return owner.PaintTarget;},delegate(float v){owner.PaintTarget=v;},"","F2","");
-            MakeButton(p,"Fill",0,156,164,26,delegate{owner.FillPaint();},new Color(.13f,.23f,.27f));
-            MakeButton(p,"Save",170,156,164,26,delegate{owner.SavePaint();},new Color(.13f,.23f,.27f));
-            Button load=MakeButton(p,"Load custom bank",0,188,334,30,delegate{owner.ReloadBakedMesh();},new Color(.13f,.23f,.27f));
-            load.GetComponentInChildren<Text>().fontSize=11;
-            paintState=Label(p,"",0,224,334,24,10,muted);paintState.supportRichText=false;
-        }
-        void BuildSkinSpring(Transform p)
-        {
-            AddSkinSlider(p,"Spring return (Hz)",0,1f,8f,delegate{return owner.LiveWiggleFrequency;},delegate(float v){owner.LiveWiggleFrequency=v;},"","F2","");
-            AddSkinSlider(p,"Settling (ratio)",44,.25f,2f,delegate{return owner.LiveWiggleDamping;},delegate(float v){owner.LiveWiggleDamping=v;},"","F2","");
-            AddSkinSlider(p,"Bone travel (mm)",88,1f,25f,delegate{return owner.LiveWiggleTravel;},delegate(float v){owner.LiveWiggleTravel=v;},"","F1","");
-            AddSkinSlider(p,"Bone angle (deg)",132,0f,25f,delegate{return owner.LiveWiggleAngle;},delegate(float v){owner.LiveWiggleAngle=v;},"","F1","");
-            AddSkinSlider(p,"Surface deformation (mm)",176,5f,80f,delegate{return owner.LiveDeformationLimit;},delegate(float v){owner.LiveDeformationLimit=v;},"","F1","");
-            MakeButton(p,"Save",0,226,334,23,delegate{owner.SavePaint();},new Color(.13f,.23f,.27f));
-        }
-        void SelectSkinPage(int index)
-        {
-            if(skinPages!=null)for(int i=0;i<skinPages.Length;i++)
-            {
-                skinPages[i].SetActive(i==index);
-                skinNavigation[i].GetComponent<Image>().color=i==index?accent:new Color(.13f,.23f,.27f);
-            }
-            refresh=0;
-        }
-        SkinSliderBinding AddSkinSlider(Transform p,string title,float y,float min,float max,Func<float> read,Action<float> write,string unit,string format,string hint)
-        {
-            Text label=Label(p,"",0,y,334,18,12,ink);
-            bool hasHint=!String.IsNullOrEmpty(hint);
-            if(hasHint)Label(p,hint,0,y+20,334,15,10,muted);
-            RectTransform area=Box(p,title+" slider",new Color(0,0,0,0),0,y+(hasHint?35:20),334,24);
-            RectTransform track=Box(area,"Track",new Color(.19f,.26f,.31f),0,9,334,6);
-            Slider slider=area.gameObject.AddComponent<Slider>();slider.minValue=min;slider.maxValue=max;slider.value=read();
-            RectTransform fill=Box(track,"Fill",accent,0,0,334,6);Stretch(fill);
-            RectTransform handle=Box(area,"Handle",ink,0,4,15,16);
-            slider.fillRect=fill;slider.handleRect=handle;slider.targetGraphic=handle.GetComponent<Image>();slider.direction=Slider.Direction.LeftToRight;
-            SkinSliderBinding binding=new SkinSliderBinding { Slider=slider,Label=label,Title=title,Unit=unit,Format=format,Read=read };
-            skinSliders.Add(binding);
-            slider.onValueChanged.AddListener(delegate(float value){
-                if(syncingSkinControls)return;
-                write(value);refresh=0;RefreshSkinControls();
-            });
-            return binding;
-        }
-        void AddSkinToggle(Transform p,string title,float x,float y,float width,Func<bool> read,Action<bool> write)
-        {
-            RectTransform line=Box(p,title,new Color(0,0,0,0),x,y,width,29);
-            RectTransform checkBox=Box(line,"Box",new Color(.18f,.25f,.29f),0,3,23,23);
-            RectTransform mark=Box(checkBox,"Checked",accent,5,5,13,13);
-            Toggle toggle=line.gameObject.AddComponent<Toggle>();toggle.targetGraphic=checkBox.GetComponent<Image>();
-            toggle.graphic=mark.GetComponent<Image>();toggle.isOn=read();
-            Label(line,title,34,4,width-34,23,13,ink);
-            skinToggles.Add(new SkinToggleBinding { Toggle=toggle,Read=read });
-            toggle.onValueChanged.AddListener(delegate(bool value){
-                if(syncingSkinControls)return;
-                write(value);refresh=0;RefreshSkinControls();
-            });
-        }
-        void RefreshSkinControls()
-        {
-            if(owner==null)return;
-            syncingSkinControls=true;
-            try
-            {
-                for(int i=0;i<skinToggles.Count;i++)
-                {
-                    SkinToggleBinding binding=skinToggles[i];bool value=binding.Read();
-                    if(binding.Toggle.isOn!=value)binding.Toggle.isOn=value;
-                }
-                for(int i=0;i<skinSliders.Count;i++)
-                {
-                    SkinSliderBinding binding=skinSliders[i];
-                    if(binding==paintTargetBinding)
-                    {
-                        binding.Slider.minValue=owner.PaintElasticity?.1f:0f;
-                        binding.Slider.maxValue=owner.PaintElasticity?2f:1f;
-                        binding.Title=owner.PaintElasticity?"Elasticity value":"Damping value";
-                    }
-                    float value=binding.Read();
-                    if(Mathf.Abs(binding.Slider.value-value)>1e-5f)binding.Slider.value=value;
-                    binding.Label.text=binding.Title+"  "+value.ToString(binding.Format)+binding.Unit;
-                }
-            }
-            finally { syncingSkinControls=false; }
-            bool available=owner.BodyDeformation&&owner.DiagnosticMode;
-            if(diagnosticRun!=null)diagnosticRun.interactable=available;
-            if(diagnosticRunLabel!=null)diagnosticRunLabel.text=owner.DiagnosticPaused?"Run":"Pause";
-            if(diagnosticStep!=null)diagnosticStep.interactable=available&&owner.DiagnosticPaused;
-            if(diagnosticState!=null)diagnosticState.text=CompactSkinStatus(owner.DiagnosticLine);
-            if(skinState!=null)skinState.text=CompactSkinStatus(owner.SkinSummary);
-            if(materialState!=null)materialState.text=CompactSkinStatus(owner.MaterialLine);
-            if(weightState!=null)weightState.text=CompactSkinStatus(owner.MaterialLine);
-            if(paintState!=null)paintState.text=CompactSkinStatus(owner.PaintLine);
-        }
-        static string CompactSkinStatus(string value)
-        {
-            if(String.IsNullOrEmpty(value))return "";
-            value=value.Replace('\r',' ').Replace('\n',' ').Trim();
-            return value.Length<=128?value:value.Substring(0,125)+"...";
-        }
+
+        bool Shown { get { return shown && ownerEnabled && !disposed; } }
+
+        internal void BlockClosingFrame() { closeFrame = Time.frameCount; }
+        internal void SetOwnerEnabled(bool value) { ownerEnabled = value; if (!value) { pointerCapture = false; typing = false; } }
+
         internal void Tick()
         {
-            if(disposed||owner==null)return;
+            if (disposed || owner == null) return;
             // The shown state is saved; wait for Studio itself before drawing over its loading screen.
-            bool show=owner.Visible&&KKAPI.Studio.StudioAPI.StudioLoaded;
-            window.gameObject.SetActive(show);
-            if(!show)return;
-            if(Time.unscaledTime<refresh)return;refresh=Time.unscaledTime+.2f;
-            selection.text="Selected: "+CompactName(owner.SelectedName,42)+"\nActive "+owner.ActiveCount+"/2: "+CompactName(owner.ActiveNames,40)+"\nFocus: "+CompactName(owner.ActiveName,42);
-            enable.interactable=SBInputGuard.Ready;
-            disable.interactable=owner.IsActive;
-            state.text=CompactSkinStatus(SBInputGuard.Ready?owner.StatusLine:SBInputGuard.Status);
-            cohortState.text=CompactSkinStatus(owner.CohortLine);
-            RefreshSkinControls();
+            shown = owner.Visible && KKAPI.Studio.StudioAPI.StudioLoaded;
+            if (!shown) { typing = false; editId = null; }
+            if (!toolbarTried && KKAPI.Studio.StudioAPI.InsideStudio) AddToolbarButton();
+            if (toolbar != null && toolbar.Value != owner.Visible)
+                try { toolbar.SetValue(owner.Visible, false); } catch (Exception e) { Debug.LogWarning("[Studio Soft Body] toolbar: " + e.Message); }
         }
-        static string CompactName(string value,int maximum)
-        {return value==null?"":value.Length<=maximum?value:value.Substring(0,maximum-3)+"...";}
-        internal void SetOwnerEnabled(bool value){if(canvas!=null)canvas.enabled=value;if(!value)pointerCapture=false;}
-        RectTransform Box(Transform p,string name,Color color,float x,float y,float width,float height)
+
+        void AddToolbarButton()
         {
-            GameObject go=new GameObject(name,typeof(RectTransform),typeof(Image));go.transform.SetParent(p,false);
-            RectTransform r=go.GetComponent<RectTransform>();r.anchorMin=r.anchorMax=new Vector2(0,1);r.pivot=new Vector2(0,1);
-            r.anchoredPosition=new Vector2(x,-y);r.sizeDelta=new Vector2(width,height);go.GetComponent<Image>().color=color;return r;
+            toolbarTried = true;
+            try
+            {
+                icon = MakeIcon();
+                toolbar = KKAPI.Studio.UI.CustomToolbarButtons.AddLeftToolbarToggle(icon, owner.Visible, delegate (bool on) { if (owner != null && owner.Visible != on) owner.Visible = on; });
+            }
+            catch (Exception e) { toolbar = null; Debug.LogWarning("[Studio Soft Body] Could not add the toolbar button: " + e.Message); }
         }
-        Text Label(Transform p,string value,float x,float y,float width,float height,int size,Color color,FontStyle style=FontStyle.Normal)
+
+        void OnGUI()
         {
-            GameObject go=new GameObject("Label",typeof(RectTransform),typeof(Text));go.transform.SetParent(p,false);
-            RectTransform r=go.GetComponent<RectTransform>();r.anchorMin=r.anchorMax=new Vector2(0,1);r.pivot=new Vector2(0,1);
-            r.anchoredPosition=new Vector2(x,-y);r.sizeDelta=new Vector2(width,height);
-            Text t=go.GetComponent<Text>();t.font=font;t.fontSize=size;t.color=color;t.text=value;t.fontStyle=style;t.raycastTarget=false;
-            t.horizontalOverflow=HorizontalWrapMode.Wrap;t.verticalOverflow=VerticalWrapMode.Truncate;return t;
+            if (!Shown) return;
+            GUISkin previous = GUI.skin;
+            GUI.skin = IMGUIUtils.SolidBackgroundGuiSkin;
+            try
+            {
+                if (!placed)
+                {
+                    placed = true;
+                    float h = Mathf.Min(620f, Screen.height - 140f);
+                    // Left of Studio's workspace list, which sits at the right edge.
+                    windowRect = new Rect(Mathf.Max(80f, Screen.width - 920f), 90f, 440f, Mathf.Max(320f, h));
+                }
+                MakeStyles();
+                // See-through: the window's and its controls' backgrounds take the opacity; text stays solid.
+                Color previousBackground = GUI.backgroundColor;
+                GUI.backgroundColor = new Color(1f, 1f, 1f, Opacity);
+                windowRect = GUILayout.Window(WindowId, windowRect, DrawWindow, "Studio Soft Body " + SBPlugin.Version);
+                GUI.backgroundColor = previousBackground;
+                // Keep at least the title on screen.
+                windowRect.width = Mathf.Clamp(windowRect.width, 360f, Mathf.Max(360f, Screen.width));
+                windowRect.height = Mathf.Clamp(windowRect.height, 260f, Mathf.Max(260f, Screen.height));
+                windowRect.x = Mathf.Clamp(windowRect.x, 60f - windowRect.width, Screen.width - 60f);
+                windowRect.y = Mathf.Clamp(windowRect.y, 0f, Screen.height - 30f);
+            }
+            finally { GUI.skin = previous; }
         }
-        Button MakeButton(Transform p,string title,float x,float y,float width,float height,Action pressed,Color color)
+
+        void MakeStyles()
         {
-            RectTransform r=Box(p,title,color,x,y,width,height);Button b=r.gameObject.AddComponent<Button>();b.targetGraphic=r.GetComponent<Image>();
-            Text label=Label(r,title,5,0,width-10,height,13,ink,FontStyle.Bold);label.alignment=TextAnchor.MiddleCenter;
-            b.onClick.AddListener(delegate{pressed();refresh=0;});return b;
+            if (description != null) return;
+            description = new GUIStyle(GUI.skin.label) { wordWrap = true, fontSize = 11 };
+            description.normal.textColor = new Color(.72f, .78f, .82f);
+            status = new GUIStyle(GUI.skin.label) { wordWrap = true, fontSize = 11 };
+            status.normal.textColor = new Color(.80f, .86f, .70f);
+            heading = new GUIStyle(GUI.skin.label) { fontStyle = FontStyle.Bold };
+            unitStyle = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleLeft };
         }
-        static void Stretch(RectTransform r){r.anchorMin=Vector2.zero;r.anchorMax=Vector2.one;r.offsetMin=r.offsetMax=Vector2.zero;}
-        public void Dispose(){if(disposed)return;disposed=true;pointerCapture=false;Destroy(gameObject);}
-    }
-    internal sealed class SBPanelDrag : MonoBehaviour,IBeginDragHandler,IDragHandler
-    {
-        internal RectTransform Window;
-        public void OnBeginDrag(PointerEventData e){}
-        public void OnDrag(PointerEventData e)
+
+        void DrawWindow(int id)
         {
-            if(Window==null)return;Vector2 pos=Window.anchoredPosition+e.delta;
-            pos.x=Mathf.Clamp(pos.x,0,Mathf.Max(0,Screen.width-Window.rect.width));
-            pos.y=Mathf.Clamp(pos.y,-Mathf.Max(0,Screen.height-58),0);Window.anchoredPosition=pos;
+            // A number box left by clicking elsewhere keeps what was typed.
+            string focused = GUI.GetNameOfFocusedControl();
+            if (editId != null && focused != FieldPrefix + editId) CommitEdit();
+            typing = !String.IsNullOrEmpty(focused) && focused.StartsWith(FieldPrefix, StringComparison.Ordinal);
+
+            if (GUI.Button(new Rect(windowRect.width - 24f, 2f, 20f, 16f), new GUIContent("X", "Hide the panel (" + owner.ShortcutLabel + " or the toolbar button shows it again).")))
+                owner.Visible = false;
+
+            DrawCharacters();
+            GUILayout.Space(4);
+            tab = GUILayout.SelectionGrid(tab, TabNames, 4);
+            GUILayout.Space(2);
+            scroll = GUILayout.BeginScrollView(scroll, false, false);
+            switch (tab)
+            {
+                case 0: DrawContact(); break;
+                case 1: DrawResponse(); break;
+                case 2: DrawWeight(); break;
+                case 3: DrawBounce(); break;
+                case 4: DrawSeparation(); break;
+                case 5: DrawPaint(); break;
+                default: DrawInspect(); break;
+            }
+            GUILayout.EndScrollView();
+            Slider("opacity", "See-through", "How solid the panel's background is. 100% is solid; lower lets the scene show through the panel. Text stays readable.",
+                20f, 100f, 100f, 0, "%", delegate { return Opacity * 100f; }, delegate (float v) { if (owner.panelOpacity != null) owner.panelOpacity.Value = Mathf.Clamp(v * .01f, .2f, 1f); });
+            GUILayout.BeginHorizontal();
+            bool showDescriptions = ShowDescriptions;
+            showDescriptions = Check(showDescriptions, new GUIContent("Show descriptions", "Plain-language help under every setting. Hover a setting's name for the same help as a tooltip."));
+            if (showDescriptions != ShowDescriptions) owner.panelDescriptions.Value = showDescriptions;
+            GUILayout.FlexibleSpace();
+            GUILayout.Label(owner.ShortcutLabel + " shows / hides", description);
+            GUILayout.EndHorizontal();
+
+            IMGUIUtils.DrawTooltip(windowRect, (int)Mathf.Min(360f, windowRect.width - 30f));
+            windowRect = IMGUIUtils.DragResizeEatWindow(id, windowRect);
+        }
+
+        void DrawCharacters()
+        {
+            GUILayout.BeginVertical(GUI.skin.box);
+            GUILayout.Label("Selected: " + Short(owner.SelectedName, 48));
+            GUILayout.Label("Active " + owner.ActiveCount + "/2: " + Short(owner.ActiveNames, 46) + "    Focus: " + Short(owner.ActiveName, 24));
+            GUILayout.BeginHorizontal();
+            GUI.enabled = SBInputGuard.Ready;
+            if (GUILayout.Button(new GUIContent("Enable selected", "Turn the soft body on for the character selected in Studio's workspace. Two characters can be active at once."))) owner.EnableSelected();
+            GUI.enabled = owner.IsActive;
+            if (GUILayout.Button(new GUIContent("Disable focused", "Turn it off for the focused character and restore its original mesh."))) owner.DisableFocused();
+            GUI.enabled = true;
+            GUILayout.EndHorizontal();
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(new GUIContent("Focus selected", "Make the selected active character the one the Inspect and Paint tabs work on."))) owner.FocusSelected();
+            if (GUILayout.Button(new GUIContent("Disable all", "Turn the soft body off for every character and restore their original meshes."))) owner.DisableCharacter("Disabled all characters; original meshes restored.");
+            GUILayout.EndHorizontal();
+            GUILayout.Label(Compact(SBInputGuard.Ready ? owner.StatusLine : SBInputGuard.Status), status);
+            string cohort = Compact(owner.CohortLine);
+            if (cohort.Length > 0) GUILayout.Label(cohort, description);
+            GUILayout.EndVertical();
+        }
+
+        void DrawContact()
+        {
+            Heading("What touches the breasts");
+            Option(owner.contactOnly, "Simulate only on contact");
+            Option(owner.ownArms, "Her own arms touch her breasts");
+            Option(owner.handsReachBreasts, "Hands reach the breasts");
+            Option(owner.characterCapsules, "Other characters as simple capsules");
+            Option(owner.breastCollision, "Breasts collide with each other");
+            Option(owner.garmentsFollow, "Clothes follow the skin");
+            Option(owner.smoothDents, "Smooth dents");
+            Slider("propGrip", "Prop grip", owner.propGrip.Description.Description, 0f, 1f, (float)owner.propGrip.DefaultValue, 2, "",
+                delegate { return owner.propGrip.Value; }, delegate (float v) { owner.propGrip.Value = v; });
+            Heading("Skin detail");
+            int detail = Mathf.Clamp(owner.skinDetail.Value, 0, 2);
+            int picked = GUILayout.Toolbar(detail, new[] {
+                new GUIContent("Body mesh", "0: the body's own breast mesh."),
+                new GUIContent("x4 (default)", "1: each breast triangle split in four."),
+                new GUIContent("x16", "2: split in sixteen. Sharpest, costs about 15 ms more per frame.") });
+            if (picked != detail) owner.skinDetail.Value = picked;
+            Describe(owner.skinDetail.Description.Description);
+        }
+
+        void DrawResponse()
+        {
+            Heading("Skin response (shared by active characters)");
+            Slider("damping", "Damping", "How fast movement dies out. Low: the breasts keep moving after a push or a pose change. High: they settle almost at once.",
+                0f, 40f, 4f, 1, "/s", delegate { return owner.LiveDamping; }, delegate (float v) { owner.LiveDamping = v; });
+            Slider("elasticity", "Elasticity", "How firm the skin is. Low: soft, deep dents that recover slowly. High: firm skin that springs back quickly.",
+                .1f, 2f, .35f, 2, "x", delegate { return owner.LiveElasticity; }, delegate (float v) { owner.LiveElasticity = v; });
+            SaveRow(owner.MaterialLine);
+        }
+
+        void DrawWeight()
+        {
+            Heading("Weight and support (shared by active characters)");
+            Slider("gravity", "Gravity", "How heavy the tissue is. 1 is normal gravity, 0 is weightless, 2 is twice as heavy.",
+                0f, 2f, 1f, 2, "g", delegate { return owner.LiveGravity; }, delegate (float v) { owner.LiveGravity = v; });
+            Slider("support", "Tissue support", "How strongly the tissue keeps its shape against gravity and presses. Higher: the breast sags and dents less.",
+                .25f, 4f, .25f, 2, "x", delegate { return owner.LiveSupport; }, delegate (float v) { owner.LiveSupport = v; });
+            Slider("core", "Internal support", "Support deep inside the breast that carries its weight, so a heavy breast does not fold under itself. 0: none.",
+                0f, 3f, .5f, 2, "x", delegate { return owner.LiveCoreSupport; }, delegate (float v) { owner.LiveCoreSupport = v; });
+            Slider("bulk", "Whole-breast freedom", "How freely each breast moves as one piece on the chest. 0 holds every point to its pose; 0.95 is loose.",
+                0f, .95f, .95f, 2, "", delegate { return owner.LiveBulkFreedom; }, delegate (float v) { owner.LiveBulkFreedom = v; });
+            SaveRow(owner.MaterialLine);
+        }
+
+        void DrawBounce()
+        {
+            Heading("Bounce of the whole breast (shared)");
+            Slider("wfreq", "Spring return", "How fast the breast springs back after the body moves, in bounces per second. Low: slow, heavy sway. High: quick jiggle.",
+                1f, 8f, 1.8f, 2, "Hz", delegate { return owner.LiveWiggleFrequency; }, delegate (float v) { owner.LiveWiggleFrequency = v; });
+            Slider("wdamp", "Settling", "How quickly the bounce stops. Under 1 it overshoots and wobbles a few times; 1 and above it settles without wobbling.",
+                .25f, 2f, .55f, 2, "", delegate { return owner.LiveWiggleDamping; }, delegate (float v) { owner.LiveWiggleDamping = v; });
+            Slider("wtravel", "Bone travel", "The farthest the breast may move away from its pose while bouncing.",
+                1f, 25f, 8f, 1, "mm", delegate { return owner.LiveWiggleTravel; }, delegate (float v) { owner.LiveWiggleTravel = v; });
+            Slider("wangle", "Bone angle", "The most the breast may tilt away from its pose while bouncing. 0: it only moves, never tilts.",
+                0f, 25f, 12f, 1, "deg", delegate { return owner.LiveWiggleAngle; }, delegate (float v) { owner.LiveWiggleAngle = v; });
+            Slider("wlimit", "Surface deformation", "The farthest any point of the skin may move from its normal shape. Lower keeps extreme dents and stretching in check.",
+                5f, 80f, 80f, 1, "mm", delegate { return owner.LiveDeformationLimit; }, delegate (float v) { owner.LiveDeformationLimit = v; });
+            SaveRow(null);
+        }
+
+        void DrawSeparation()
+        {
+            Heading("Left and right breast");
+            bool sep = Check(owner.GentleSeparation, new GUIContent("Gentle breast separation", "Left and right breast do not overlap: where their shapes overlap they flatten against each other, and where something presses them together they meet."));
+            if (sep != owner.GentleSeparation) owner.GentleSeparation = sep;
+            Describe("Left and right breast do not overlap: where their shapes overlap they flatten against each other, and where something presses them together they meet.");
+            Slider("sgap", "Spacing", "A small space kept between the two breasts where they meet.",
+                .5f, 5f, 5f, 1, "mm", delegate { return owner.SeparationGap; }, delegate (float v) { owner.SeparationGap = v; });
+            Slider("sstr", "Strength", "How much of their own overlap is taken out: 0 none, 0.5 and above all of it.",
+                0f, 1f, 1f, 2, "", delegate { return owner.SeparationStrength; }, delegate (float v) { owner.SeparationStrength = v; });
+            SaveRow(null);
+        }
+
+        void DrawPaint()
+        {
+            Heading("Paint a value onto the skin");
+            Describe("Click and drag on the focused character's breast to paint. Studio's camera and selection ignore the mouse while painting is on. The map is shared by all characters; Save writes it to the bank file.");
+            bool paint = Check(owner.PaintMode, new GUIContent("Paint on the focused character", "Needs an enabled character. Turns on the wireframe so you can see the brush."));
+            if (paint != owner.PaintMode) owner.PaintMode = paint;
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(new GUIContent("Paint", "Which value the brush writes."), GUILayout.Width(130));
+            int what = GUILayout.Toolbar(owner.PaintElasticity ? 1 : 0, new[] { new GUIContent("Damping", "How fast movement dies out at that spot."), new GUIContent("Elasticity", "How firm the skin is at that spot.") });
+            if ((what == 1) != owner.PaintElasticity) owner.PaintElasticity = what == 1;
+            GUILayout.EndHorizontal();
+            Slider("pradius", "Brush radius", "Size of the brush on the skin.",
+                .5f, 15f, 4f, 1, "cm", delegate { return owner.PaintRadius * 100f; }, delegate (float v) { owner.PaintRadius = v * .01f; });
+            if (owner.PaintElasticity)
+                Slider("ptarget_e", "Elasticity value", "Elasticity painted under the brush, relative to the shared value: 1 leaves it as it is, below 1 softer, above 1 firmer.",
+                    .1f, 2f, 1f, 2, "x", delegate { return owner.PaintTarget; }, delegate (float v) { owner.PaintTarget = v; });
+            else
+                Slider("ptarget_d", "Damping value", "Damping painted under the brush, from 0 (keeps moving) to 1 (settles at once).",
+                    0f, 1f, .5f, 2, "", delegate { return owner.PaintTarget; }, delegate (float v) { owner.PaintTarget = v; });
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(new GUIContent("Fill", "Paint the value over the whole breast of the focused character."))) owner.FillPaint();
+            if (GUILayout.Button(new GUIContent("Save", "Write the painted map and the shared settings to the bank file."))) owner.SavePaint();
+            if (GUILayout.Button(new GUIContent("Load custom bank", "Reload the baked bank file from disk and restart the active characters."))) owner.ReloadBakedMesh();
+            GUILayout.EndHorizontal();
+            GUILayout.Label(Compact(owner.PaintLine), status);
+        }
+
+        void DrawInspect()
+        {
+            Heading("Look inside the simulation");
+            bool diag = Check(owner.DiagnosticMode, new GUIContent("Inspection mode", "Lets you pause and step the simulation and draw its geometry. Animation, FK and IK keep working."));
+            if (diag != owner.DiagnosticMode) owner.DiagnosticMode = diag;
+            Describe("Pause freezes the soft body (not Studio); One step advances it by one frame. Restart rebuilds the active characters from their current pose.");
+            GUILayout.BeginHorizontal();
+            GUI.enabled = owner.BodyDeformation && owner.DiagnosticMode;
+            if (GUILayout.Button(owner.DiagnosticPaused ? "Run" : "Pause")) owner.DiagnosticPaused = !owner.DiagnosticPaused;
+            GUI.enabled = owner.BodyDeformation && owner.DiagnosticMode && owner.DiagnosticPaused;
+            if (GUILayout.Button("One step")) owner.DiagnosticStep();
+            GUI.enabled = owner.IsActive;
+            if (GUILayout.Button("Restart")) owner.RestartInspection();
+            GUI.enabled = true;
+            GUILayout.EndHorizontal();
+            GUILayout.BeginHorizontal();
+            bool mesh = Check(owner.DiagnosticShowMesh, new GUIContent("Wireframe", "Draw the solved skin over the native mesh."));
+            if (mesh != owner.DiagnosticShowMesh) owner.DiagnosticShowMesh = mesh;
+            bool pins = Check(owner.DiagnosticShowPins, new GUIContent("Pins", "Draw the points that hold the skin to the body."));
+            if (pins != owner.DiagnosticShowPins) owner.DiagnosticShowPins = pins;
+            bool col = Check(owner.DiagnosticShowColliders, new GUIContent("Contact shapes", "Draw the hands, arms, bodies and items the skin collides with."));
+            if (col != owner.DiagnosticShowColliders) owner.DiagnosticShowColliders = col;
+            GUILayout.EndHorizontal();
+            GUILayout.Label(Compact(owner.DiagnosticLine), status);
+            GUILayout.Label(Compact(owner.SkinSummary), description);
+        }
+
+        // A checkbox whose state reads at a glance: an ON / OFF switch, then its name. Both toggle it.
+        bool Check(bool value, GUIContent content)
+        {
+            GUILayout.BeginHorizontal();
+            Color previous = GUI.backgroundColor;
+            GUI.backgroundColor = value ? new Color(.35f, .95f, .55f, previous.a) : new Color(.75f, .75f, .75f, previous.a);
+            if (GUILayout.Button(new GUIContent(value ? "ON" : "OFF", content.tooltip), GUILayout.Width(42))) value = !value;
+            GUI.backgroundColor = previous;
+            if (GUILayout.Button(content, GUI.skin.label)) value = !value;
+            GUILayout.EndHorizontal();
+            return value;
+        }
+
+        void SaveRow(string line)
+        {
+            GUILayout.Space(4);
+            if (GUILayout.Button(new GUIContent("Save to bank file", "Settings here are kept in the plugin's config at once. Save also writes them, with the painted map, into the shared bank file."))) owner.SavePaint();
+            if (!String.IsNullOrEmpty(line)) GUILayout.Label(Compact(line), description);
+        }
+
+        void Heading(string text) { GUILayout.Space(2); GUILayout.Label(text, heading); }
+        float Opacity { get { return owner.panelOpacity == null ? 1f : Mathf.Clamp(owner.panelOpacity.Value, .2f, 1f); } }
+        bool ShowDescriptions { get { return owner.panelDescriptions != null && owner.panelDescriptions.Value; } }
+        void Describe(string text) { if (ShowDescriptions && !String.IsNullOrEmpty(text)) GUILayout.Label(text, description); }
+
+        void Option(BepInEx.Configuration.ConfigEntry<bool> entry, string title)
+        {
+            if (entry == null) return;
+            string help = entry.Description.Description;
+            bool value = Check(entry.Value, new GUIContent(title, help));
+            if (value != entry.Value) entry.Value = value;
+            Describe(help);
+        }
+
+        // One setting: name (hover for help), slider, a box to type the exact value, its unit and a reset button.
+        void Slider(string id, string title, string help, float min, float max, float defaultValue, int decimals, string unit, Func<float> read, Action<float> write)
+        {
+            float value = read();
+            string format = "F" + decimals;
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(new GUIContent(title, help), GUILayout.Width(130));
+            GUILayout.BeginVertical();
+            GUILayout.Space(7);
+            // The slider clamps what it is given: compare with the clamped value, so a value outside
+            // the range (set in the config file, or not loaded yet) is only changed by the user.
+            float onSlider = Mathf.Clamp(value, min, max);
+            float slid = GUILayout.HorizontalSlider(onSlider, min, max, GUILayout.MinWidth(60));
+            GUILayout.EndVertical();
+            if (Mathf.Abs(slid - onSlider) > 1e-6f) { value = (float)Math.Round(slid, decimals); write(value); if (editId == id) editId = null; }
+
+            string name = FieldPrefix + id;
+            bool editing = editId == id;
+            Event e = Event.current;
+            if (editing && e.type == EventType.KeyDown && GUI.GetNameOfFocusedControl() == name)
+            {
+                if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter) { CommitEdit(); GUI.FocusControl(null); e.Use(); editing = false; }
+                else if (e.keyCode == KeyCode.Escape) { editId = null; GUI.FocusControl(null); e.Use(); editing = false; }
+            }
+            string shown = editing ? editText : value.ToString(format, Invariant);
+            GUI.SetNextControlName(name);
+            string typed = GUILayout.TextField(shown, GUILayout.Width(54));
+            if (typed != shown)
+            {
+                editId = id; editText = typed; editMin = min; editMax = max; editApply = write; editScale = 1f;
+            }
+            GUILayout.Label(new GUIContent(unit, "Range " + min.ToString(format, Invariant) + " to " + max.ToString(format, Invariant) + (unit.Length > 0 ? " " + unit : "")), unitStyle, GUILayout.Width(30));
+            if (GUILayout.Button(new GUIContent("Reset", "Back to the default, " + defaultValue.ToString(format, Invariant) + (unit.Length > 0 ? " " + unit : "") + "."), GUILayout.Width(48)))
+            { write(defaultValue); if (editId == id) editId = null; }
+            GUILayout.EndHorizontal();
+            Describe(help);
+        }
+
+        void CommitEdit()
+        {
+            string text = editText; Action<float> apply = editApply;
+            float min = editMin, max = editMax, scale = editScale;
+            editId = null; editApply = null;
+            if (apply == null || text == null) return;
+            float value;
+            if (!float.TryParse(text.Trim().Replace(',', '.'), NumberStyles.Float, Invariant, out value)) return;
+            apply(Mathf.Clamp(value * scale, min, max));
+        }
+
+        static string Compact(string value)
+        {
+            if (String.IsNullOrEmpty(value)) return "";
+            return value.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        }
+        static string Short(string value, int maximum)
+        { return value == null ? "" : value.Length <= maximum ? value : value.Substring(0, maximum - 3) + "..."; }
+
+        // A soft ball with a dent, in Studio's toolbar size.
+        static Texture2D MakeIcon()
+        {
+            const int size = 32;
+            Texture2D t = new Texture2D(size, size, TextureFormat.ARGB32, false);
+            Color clear = new Color(0, 0, 0, 0), body = new Color(.30f, .78f, .76f), shade = new Color(.12f, .42f, .44f), light = new Color(.85f, .97f, .95f);
+            for (int y = 0; y < size; ++y)
+                for (int x = 0; x < size; ++x)
+                {
+                    float px = x + .5f, py = y + .5f;
+                    float dx = px - 16f, dy = py - 14.5f;
+                    float r = Mathf.Sqrt(dx * dx + dy * dy);
+                    // A finger pressing in from the upper right.
+                    float fx = px - 25f, fy = py - 24f;
+                    bool dent = Mathf.Sqrt(fx * fx + fy * fy) < 7.5f;
+                    Color c = clear;
+                    if (r < 12.5f && !dent)
+                    {
+                        float k = Mathf.Clamp01((dx * -.5f + dy * .6f) / 12.5f * .5f + .5f);
+                        c = Color.Lerp(shade, body, k);
+                        if (Mathf.Sqrt((px - 11.5f) * (px - 11.5f) + (py - 19.5f) * (py - 19.5f)) < 3f) c = light;
+                        c.a = Mathf.Clamp01(12.5f - r);
+                    }
+                    t.SetPixel(x, y, c);
+                }
+            t.Apply();
+            return t;
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true; pointerCapture = false; typing = false;
+            if (toolbar != null) try { toolbar.Dispose(); } catch { }
+            toolbar = null;
+            Destroy(gameObject);
         }
     }
 }

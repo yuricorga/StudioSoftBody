@@ -7,7 +7,10 @@ skin. The tissue keeps its volume, and her own bra and top dent along with it. W
 nothing touches the breasts the simulation sleeps, and the game's own breast physics, or
 those of a bone-physics plugin, are shown unchanged.
 
-> **Status: prototype test build (0.4.3).** 0.4.3 adds version info to the DLL (fewer antivirus
+> **Status: prototype test build (0.4.4).** 0.4.4 has a new panel (sliders you can also type
+> into, Reset buttons, help on hover, see-through, a Studio toolbar button), her own arms
+> touch her breasts, hidden characters no longer press, and new props are ready sooner.
+> 0.4.3 adds version info to the DLL (fewer antivirus
 > false positives). 0.4.2 fixes her own fingers pushing the breast
 > from about 1 cm away, so they now touch the skin. 0.4.1 made breast skin detail faster (about
 > 60 FPS at detail 1 where 0.4.0 gave about 40). 0.4.0 added finer breast skin so finger
@@ -30,6 +33,15 @@ supported bodies, usage and troubleshooting. In short:
 | A supported female body: all BP and SAC uncensors, Profundis, KK LO, Moderchan | |
 
 In Studio, press **F9**, select the character, and click **Enable selected**.
+
+The panel opens with **F9** or the soft-ball button on Studio's left toolbar; it starts
+closed every time Studio starts. It is a normal floating window: drag its title to move it, drag its edges to resize it, and it
+takes the mouse and keyboard only while the pointer is over it. Every number has a
+slider, a box to type the exact value (Enter or clicking away applies it, Esc cancels),
+its unit, and a **Reset** button. Hover a setting's name for help, or turn on
+**Show descriptions** (off by default, remembered) to read it under each setting.
+**See-through** (20-100%, remembered) lets the scene show through the panel's background. Tabs: Contact (what touches the
+breasts), Response, Weight, Bounce, Separation, Paint and Inspect.
 
 ## How it works
 
@@ -103,7 +115,7 @@ bank in `BepInEx\StudioSoftBody-data\`.
 | Path | Contents |
 |---|---|
 | `src/` | Plugin source (C# 5, .NET 3.5 profile of the game) |
-| `src/SBPlugin.cs`, `SBPanel.cs` | Plugin entry, settings, F9 panel |
+| `src/SBPlugin.cs`, `SBPanel.cs` | Plugin entry, settings, F9 / toolbar panel |
 | `src/C2FastSoftSolver.cs`, `C2FastSoftBackend.cs` | XPBD solver and its background thread |
 | `src/C2SoftMeshContact*.cs` | Mesh leases, capture, publication to the skin |
 | `src/C2HostParallel.cs` | Splits the per-vertex host loops across worker threads |
