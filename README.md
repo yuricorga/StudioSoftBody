@@ -7,7 +7,7 @@ skin. The tissue keeps its volume, and her own bra and top dent along with it. W
 nothing touches the breasts the simulation sleeps, and the game's own breast physics, or
 those of a bone-physics plugin, are shown unchanged.
 
-> **Status: experimental test build (0.3.7).** Bug reports with screenshots and
+> **Status: experimental test build (0.3.8).** Bug reports with screenshots and
 > `BepInEx\LogOutput.log` are very welcome.
 
 ## Download and install
@@ -54,18 +54,27 @@ The development log with measurements and design decisions is in
 
 ## Building
 
-Requirements: Windows, .NET Framework 4 (its `csc.exe` is used), and a Koikatsu install
-with BepInEx and KKAPI. Game and mod assemblies are referenced from your install and are
-not part of this repository.
+Requirements: Windows and a Koikatsu install with BepInEx and KKAPI. Game and mod
+assemblies are referenced from your install and are not part of this repository.
 
-```powershell
-.\build.ps1 -GameRoot "C:\Games\Koikatsu"     # -> build\KoikatsuStudioSoftBody.dll
-.\install.ps1 -GameRoot "C:\Games\Koikatsu"   # CharaStudio closed; backs up the old DLL
-.\package.ps1                                 # -> dist\StudioSoftBody-<version>.zip
+Open `StudioSoftBody.csproj` in Visual Studio, or build it with the MSBuild that ships
+with Windows (.NET Framework 4):
+
+```
+C:\Windows\Microsoft.NET\Framework\v4.0.30319\MSBuild.exe StudioSoftBody.csproj /p:GameRoot="C:\Games\Koikatsu"
 ```
 
-You can also set `KK_GAME_ROOT` once instead of passing `-GameRoot`.
-`install.ps1 -Rollback` restores the previous DLL.
+The output is `bin\KoikatsuStudioSoftBody.dll`, a single file with the bank, the
+default skin tuning and the body reference embedded. You can set the `KK_GAME_ROOT`
+environment variable instead of passing `GameRoot`. Add `/t:Install` to copy the DLL
+into `<GameRoot>\BepInEx\plugins\StudioSoftBody` (close CharaStudio first).
+
+A release zip is just that DLL in `BepInEx\plugins\StudioSoftBody\`, with
+`docs/INSTALL.md` next to it as `README.md`.
+
+The plugin starts no other process (no PowerShell, Python or other programs) and reads
+no files besides its BepInEx config, its own saved skin tuning, and an optional custom
+bank in `BepInEx\StudioSoftBody-data\`.
 
 ## Repository layout
 
@@ -79,26 +88,26 @@ You can also set `KK_GAME_ROOT` once instead of passing `-GameRoot`.
 | `src/C2GarmentFollow.cs` | Clothes following the skin |
 | `src/C2NativeCollisionSnapshot.cs`, `C2BoneCapsules.cs`, `C2FastSdf.cs` | Contact world |
 | `src/breast-source-reference.txt` | Bind positions of the bank's source vertices (embedded in the DLL) |
-| `assets/` | Prepared breast bank, tested skin tuning and tested settings |
+| `assets/isotropic10-native-bank.bin` | Prepared breast volume, a checksummed binary data file (embedded in the DLL) |
+| `assets/default.materials.json` | Tested skin tuning (embedded in the DLL) |
+| `StudioSoftBody.csproj` | Build project |
 | `tests/` | Offline harnesses that run the solver on the real bank without Unity |
 | `docs/` | Player instructions and the development log |
 
-The `C2Native*`/`C2Queued*` files belong to the legacy external Python/CUDA worker. It
-is off by default and not shipped; the in-process solver replaces it.
+The bank is data, not code: node rest positions, tetrahedra, chest pins, material
+values, and how nodes and skin vertices bind to the body mesh, read by
+`src/C2PreparedNativeBank.cs`. "native" in some names is historical.
 
 ## Tests
 
 The `tests/` harnesses are small console programs. Compile one together with
 `tests/HarnessStubs.cs` and the `src/` files it uses, then run it on
-`assets/isotropic10-native-bank.bin`. For example, the body remap check:
+`assets/isotropic10-native-bank.bin`. For example, the body remap check (from a
+Command Prompt in the repository folder):
 
-```powershell
-$csc = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"
-& $csc /nologo /langversion:5 /nowarn:675 /out:tests\RemapHarness.exe `
-  /reference:"C:\Games\Koikatsu\CharaStudio_Data\Managed\UnityEngine.dll" `
-  "/resource:src\breast-source-reference.txt,StudioSoftBody.breast-source-reference.txt" `
-  tests\RemapHarness.cs tests\HarnessStubs.cs src\C2PreparedNativeBank.cs src\C2BodyRemap.cs
-.\tests\RemapHarness.exe assets\isotropic10-native-bank.bin <innie.mesh> <other.mesh>...
+```
+C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe /nologo /langversion:5 /nowarn:675 /out:tests\RemapHarness.exe /reference:"C:\Games\Koikatsu\CharaStudio_Data\Managed\UnityEngine.dll" /resource:src\breast-source-reference.txt,StudioSoftBody.breast-source-reference.txt tests\RemapHarness.cs tests\HarnessStubs.cs src\C2PreparedNativeBank.cs src\C2BodyRemap.cs
+tests\RemapHarness.exe assets\isotropic10-native-bank.bin <innie.mesh> <other.mesh>...
 ```
 
 ## Compatibility notes

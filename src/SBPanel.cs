@@ -168,9 +168,8 @@ namespace StudioSoftBody
             paintTargetBinding=AddSkinSlider(p,"Damping value",108,0f,1f,delegate{return owner.PaintTarget;},delegate(float v){owner.PaintTarget=v;},"","F2","");
             MakeButton(p,"Fill",0,156,164,26,delegate{owner.FillPaint();},new Color(.13f,.23f,.27f));
             MakeButton(p,"Save",170,156,164,26,delegate{owner.SavePaint();},new Color(.13f,.23f,.27f));
-            Button edit=MakeButton(p,"Edit mesh / bake (Blender)",0,188,218,30,delegate{owner.OpenMeshWorkshop();},new Color(.13f,.23f,.27f));
-            Button load=MakeButton(p,"Load baked mesh",224,188,110,30,delegate{owner.ReloadBakedMesh();},new Color(.13f,.23f,.27f));
-            edit.GetComponentInChildren<Text>().fontSize=11;load.GetComponentInChildren<Text>().fontSize=11;
+            Button load=MakeButton(p,"Load custom bank",0,188,334,30,delegate{owner.ReloadBakedMesh();},new Color(.13f,.23f,.27f));
+            load.GetComponentInChildren<Text>().fontSize=11;
             paintState=Label(p,"",0,224,334,24,10,muted);paintState.supportRichText=false;
         }
         void BuildSkinSpring(Transform p)

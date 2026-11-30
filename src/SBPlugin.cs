@@ -17,7 +17,7 @@ namespace StudioSoftBody
     [DefaultExecutionOrder(21000)]
     public sealed class SBPlugin : BaseUnityPlugin
     {
-        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.3.7";
+        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.3.8";
         internal static SBPlugin Instance;
         ConfigEntry<KeyboardShortcut> shortcut;
         ConfigEntry<bool> panelVisible,diagnosticMode,diagnosticFreeze,diagnosticMesh,diagnosticPins,diagnosticColliders;
@@ -45,7 +45,6 @@ namespace StudioSoftBody
         }
         readonly List<ActiveBody> bodies=new List<ActiveBody>(2);
         readonly List<C2SkinContact> frameContacts=new List<C2SkinContact>(2);
-        C2JointNativeGroup jointGroup;
         long nextCohort,lastPublishedCohort;
         long sceneHostFrames,sceneHostTicks,sceneHostPeakTicks;
         string cohortStatus="No active simulation";
@@ -132,20 +131,6 @@ namespace StudioSoftBody
             if(IsActive)RebuildCurrent("Reloading the shared bank for every active character.");
             authoringStatus="Reloading the baked bank; native animation remains available.";
         }
-        internal void OpenMeshWorkshop()
-        {
-            try
-            {
-                string folder=Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-                string assets=Path.Combine(Path.Combine(folder,"native-soft"),C2NativeRuntime.NativeResourceVersion);
-                string script=Path.Combine(Path.Combine(assets,"authoring"),"Launch-Editor.ps1");
-                if(!File.Exists(script)){authoringStatus="Mesh workshop tools are missing: "+script;return;}
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("powershell.exe","-NoProfile -ExecutionPolicy Bypass -File \""+script+"\"")
-                    {UseShellExecute=false,CreateNoWindow=true,WindowStyle=System.Diagnostics.ProcessWindowStyle.Hidden});
-                authoringStatus="Opening the mesh workshop in Blender.";
-            }
-            catch(Exception error){authoringStatus="Editor could not open: "+error.GetBaseException().Message;}
-        }
         void Awake()
         {
             Instance=this;
@@ -157,9 +142,6 @@ namespace StudioSoftBody
                 sessionLog.AutoFlush=true;Note("Studio Soft Body "+Version+" starting; independent mesh ownership.");
             }
             catch(Exception error){Logger.LogWarning("Session log unavailable: "+error.Message);}
-            C2NativeRuntime.PythonPath=Config.Bind("Runtime","Python executable",@"","Python executable containing the installed Newton/Warp runtime.").Value;
-            C2NativeRuntime.TraceRequests=Config.Bind("Runtime","Detailed worker trace",false,"Write verbose first-128-request timing traces. Enable only for diagnosis; errors and recovery messages are always retained.").Value;
-            C2NativeRuntime.UseFastSolver=Config.Bind("Solver","Fast in-process solver",true,"Simulate inside the game every frame (about one frame of latency). Disable to use the legacy external Python/CUDA worker.").Value;
             C2FastSoftBackend.SubstepHz=Mathf.Clamp(Config.Bind("Solver","Substep rate",480,"Physics substeps per second. Higher is stiffer and more precise, and costs more CPU.").Value,120,960);
             C2FastSoftBackend.Friction=Mathf.Clamp01(Config.Bind("Solver","Contact friction",.35f,"How much skin sticks to hands and bodies that touch it (0 to 1).").Value);
             C2FastSoftBackend.SkinMargin=Mathf.Clamp(Config.Bind("Solver","Contact margin",.0025f,"Gap kept between the skin and touching surfaces, in metres.").Value,0f,.01f);
@@ -178,17 +160,16 @@ namespace StudioSoftBody
             contactOnly=Config.Bind("Solver","Simulate only on contact",true,"Rest mode: the soft body runs only while something touches the breasts (her hands, another character, an item or a surface). Otherwise nothing is captured or simulated and the native breast (and any bone physics plugin) is shown. While touching it only deforms: no extra sag, sway or jiggle from her own movement. Applies immediately.");
             C2FastSoftBackend.ContactOnly=contactOnly.Value;
             contactOnly.SettingChanged+=delegate{C2FastSoftBackend.ContactOnly=contactOnly.Value;};
-            propGrip=Config.Bind("Solver","Prop grip under pressure",.25f,new ConfigDescription("How strongly firmly pressed skin sticks to a Studio item (0 to 1). Higher: a hard push carries the breast along instead of slipping into it, but rubbing drags the skin more. Light touches always slide. Applies immediately.",new AcceptableValueRange<float>(0f,1f)));
+            propGrip=Config.Bind("Solver","Prop grip under pressure",.1f,new ConfigDescription("How strongly firmly pressed skin sticks to a Studio item (0 to 1). Higher: a hard push carries the breast along instead of slipping into it, but rubbing drags the skin more. Light touches always slide. Applies immediately.",new AcceptableValueRange<float>(0f,1f)));
             C2FastSoftSolver.PropGrip=Mathf.Clamp01(propGrip.Value);
             propGrip.SettingChanged+=delegate{C2FastSoftSolver.PropGrip=Mathf.Clamp01(propGrip.Value);};
-            Note(C2NativeRuntime.UseFastSolver?"Fast in-process solver selected.":"Legacy external solver selected.");
             shortcut=Config.Bind("Interface","Panel shortcut",new KeyboardShortcut(KeyCode.F9),"Show or hide the independent Studio Soft Body panel.");
             panelVisible=Config.Bind("Interface","Show panel",false,"Show the Studio Soft Body panel. Enabling a character is always explicit.");
             diagnosticMode=Config.Bind("Inspection","Enabled",true,"Inspect the native solver with pause, step and geometry overlays.");
             diagnosticFreeze=Config.Bind("Inspection","Freeze character pose",false,"Ask an optional Companion to hold its owned pose; native Animator, FK and IK are never disabled.");
-            diagnosticMesh=Config.Bind("Inspection","Show simulation mesh",true,"Show solved physics and the native reference mesh.");
-            diagnosticPins=Config.Bind("Inspection","Show attachments",true,"Draw attachment vertices.");
-            diagnosticColliders=Config.Bind("Inspection","Show contact shapes",true,"Draw admitted collision shapes.");
+            diagnosticMesh=Config.Bind("Inspection","Show simulation mesh",false,"Show solved physics and the native reference mesh.");
+            diagnosticPins=Config.Bind("Inspection","Show attachments",false,"Draw attachment vertices.");
+            diagnosticColliders=Config.Bind("Inspection","Show contact shapes",false,"Draw admitted collision shapes.");
             liveDamping=Config.Bind("Skin response","Damping rate",4f,"Velocity damping per second.");
             liveElasticity=Config.Bind("Skin response","Elasticity",.35f,"Elastic stiffness multiplier.");
             liveGravity=Config.Bind("Skin response","Gravity scale",1f,"Gravity relative to Earth gravity.");
@@ -198,12 +179,12 @@ namespace StudioSoftBody
             liveWiggleDamping=Config.Bind("Wiggle","Settling ratio",.55f,"Inertial support spring damping ratio.");
             liveWiggleTravel=Config.Bind("Wiggle","Bone travel",.008f,"Maximum support travel in metres.");
             liveWiggleAngle=Config.Bind("Wiggle","Bone angle",12f,"Maximum support bend in degrees.");
-            liveDeformationLimit=Config.Bind("Wiggle","Surface deformation",.03f,"Maximum deformation relative to the native reference in metres.");
+            liveDeformationLimit=Config.Bind("Wiggle","Surface deformation",.08f,"Maximum deformation relative to the native reference in metres.");
             gentleSeparation=Config.Bind("Skin response","Gentle breast separation",true,"Left and right breast do not overlap: where their animated shapes overlap they flatten against each other, and where something presses them together they meet.");
-            separationGap=Config.Bind("Skin response","Separation gap",.002f,"Near-contact spacing in metres.");
-            separationStrength=Config.Bind("Skin response","Separation strength",.5f,"How much of the left and right breasts' own overlap (in their animated shape) is taken out: 0 = none, 0.5 and above = all of it.");
+            separationGap=Config.Bind("Skin response","Separation gap",.005f,"Near-contact spacing in metres.");
+            separationStrength=Config.Bind("Skin response","Separation strength",1f,"How much of the left and right breasts' own overlap (in their animated shape) is taken out: 0 = none, 0.5 and above = all of it.");
             skinSoftness=Config.Bind("Skin","Recovery softness",.8f,"Native recovery softness.");
-            chestMaxCompression=Config.Bind("Environment","Chest maximum dent",.75f,"Maximum bounded local dent fraction.");
+            chestMaxCompression=Config.Bind("Environment","Chest maximum dent",.9f,"Maximum bounded local dent fraction.");
             softTissueStrength=Config.Bind("Skin","Soft tissue strength",.8f,"Soft tissue deformation scale.");
             firmTissueStrength=Config.Bind("Skin","Firm tissue strength",.35f,"Firm tissue deformation scale.");
             softVolume=Config.Bind("Skin","Soft volume",true,"Enable the prepared native soft-volume response.");
@@ -212,7 +193,7 @@ namespace StudioSoftBody
             wobbleDamping=Config.Bind("Skin","Wobble damping",.6f,"Prepared secondary motion damping.");
             skinAreas=new ConfigEntry<float>[AreaNames.Length];
             for(int i=0;i<skinAreas.Length;i++)skinAreas[i]=Config.Bind("Skin areas",AreaNames[i],1f,"Legacy regional scale; only prepared-bank regions are supported.");
-            liveBulkFreedom=Config.Bind("Skin response","Whole-breast freedom",.92f,"How freely each breast moves as a whole on its attachment: 0 holds every point in place, 0.95 is loose.");
+            liveBulkFreedom=Config.Bind("Skin response","Whole-breast freedom",.95f,"How freely each breast moves as a whole on its attachment: 0 holds every point in place, 0.95 is loose.");
             C2FastSoftBackend.BulkFreedom=Mathf.Clamp(liveBulkFreedom.Value,0f,.95f);
             ConfigEntry<int> responseModel=Config.Bind("Solver","Response model",0,"Soft response the skin settings were tuned for. Older settings move to the current defaults once.");
             if(responseModel.Value<C2MaterialProfile.ResponseModel)
@@ -287,20 +268,16 @@ namespace StudioSoftBody
                 bool restoredDisplay;long accepted=C2GlobalHostPublication.Publish(frameContacts,out restoredDisplay);
                 C2AllocProfile.Add(C2AllocProfile.Publish,ref am);
                 if(accepted>0)lastPublishedCohort=accepted;
-                bool submit=captured&&domainsReady&&(jointGroup==null||jointGroup.CanSubmit);
+                bool submit=captured&&domainsReady;
                 if(submit)
                 {
-                    if(jointGroup!=null)jointGroup.BeginCohort(cohort,time);
                     foreach(ActiveBody body in bodies)body.Contact.SubmitGlobalFrame();
-                    if(jointGroup!=null)jointGroup.EndCohort();
                 }
                 C2AllocProfile.Add(C2AllocProfile.Submit,ref am);
                 bool invalid=false;foreach(ActiveBody body in bodies)if(body.Contact.GlobalDisplayInvalid)invalid=true;
                 if(invalid)foreach(ActiveBody body in bodies)body.Contact.HoldGlobalDisplay("Incoming cohort rejected; last valid skin retained");
                 cohortStatus=!captured?"Waiting for a complete character pose; skin retained":invalid||restoredDisplay?"Waiting for both results; skin retained":!domainsReady?"Preparing the shared breast model":
-                    jointGroup!=null&&jointGroup.HasInFlight?"Solving both characters together; complete frame "+lastPublishedCohort:
                     "Displayed complete frame "+lastPublishedCohort;
-                if(jointGroup!=null&&!String.IsNullOrEmpty(jointGroup.LastError))cohortStatus=jointGroup.LastError;
                 foreach(ActiveBody body in bodies)body.Contact.FinishGlobalFrame();
                 C2AllocProfile.Add(C2AllocProfile.Finish,ref am);
                 if(materialBrush!=null)materialBrush.Tick(contact.InspectionFrame,paintMode,paintElasticity,paintRadius,paintTarget,paintStrength,panel!=null&&panel.PointerBlocked);
@@ -418,7 +395,6 @@ namespace StudioSoftBody
             if(requested.Count>2)throw new InvalidOperationException("Two active characters maximum");
             string[] keys=new string[requested.Count];
             for(int i=0;i<requested.Count;i++)keys[i]=CharacterId(requested[i])+":"+requested[i].charInfo.GetInstanceID();
-            if(requested.Count>1&&!C2NativeRuntime.UseFastSolver)jointGroup=new C2JointNativeGroup(keys);
             for(int i=0;i<requested.Count;i++)
             {
                 OCIChar value=requested[i];Transform root=value.charInfo.transform;
@@ -427,7 +403,7 @@ namespace StudioSoftBody
                 body.World=new C2Environment(value);
                 Transform guide=value.guideObject==null?root:value.guideObject.transformTarget;
                 body.Contact=new C2SkinContact(value,root,guide,null,0f);
-                body.Contact.SetBackendFactory(jointGroup==null?C2NativeRuntime.CreateFactory():jointGroup.FactoryFor(i));
+                body.Contact.SetBackendFactory(C2NativeRuntime.CreateFactory());
                 body.Contact.SetEnvironment(body.World);ConfigureContact(body.Contact,ReferenceEquals(value,focus));
             }
             if(bodies.Count>0)FocusCharacter(focus??bodies[0].Actor);
@@ -438,7 +414,6 @@ namespace StudioSoftBody
             foreach(ActiveBody body in bodies)try{if(body.Contact!=null)body.Contact.Dispose();}catch(Exception error){Logger.LogError("Mesh restoration: "+error);}
             foreach(ActiveBody body in bodies)try{if(body.World!=null)body.World.Dispose();}catch(Exception error){Logger.LogError("Contact cleanup: "+error);}
             bodies.Clear();frameContacts.Clear();
-            if(jointGroup!=null){jointGroup.Dispose();jointGroup=null;}
             C2SharedSceneCapture.Disable();
         }
         static int CharacterId(OCIChar value)

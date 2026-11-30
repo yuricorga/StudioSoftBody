@@ -129,7 +129,14 @@ namespace StudioSoftBody
             if (String.IsNullOrEmpty(path) || !Path.IsPathRooted(path)) throw new ArgumentException("Absolute bank path required", "path");
             FileInfo info = new FileInfo(path);
             if (!info.Exists || info.Length < 104 || info.Length > MaxBankBytes) throw new IOException("Bank size outside limits");
-            byte[] data = File.ReadAllBytes(path);
+            return Load(File.ReadAllBytes(path));
+        }
+
+        // Loads a bank from memory (the copy embedded in the DLL, or a file's bytes).
+        internal static C2PreparedNativeBank Load(byte[] data)
+        {
+            if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException("Prepared banks require little endian IEEE floats");
+            if (data == null || data.Length < 104 || data.Length > MaxBankBytes) throw new IOException("Bank size outside limits");
             int payload = data.Length - 32;
             byte[] digest;
             using (SHA256 sha = new SHA256Managed()) digest = sha.ComputeHash(data, 0, payload);

@@ -8,7 +8,7 @@ Replaces the external Python/CUDA worker with an in-process solver.
   the host collision snapshot to spheres/capsules/triangles; reads live material.
 - `tests/FastSolverHarness.cs`: offline check on the real bank.
 
-Build: `build.ps1`. Install (Studio closed): `install.ps1`; undo: `install.ps1 -Rollback`.
+Build: see the README (since 0.3.8, `StudioSoftBody.csproj`).
 Config section `[Solver]`: engine toggle, substep rate, friction, contact margin,
 volume preservation, parallel solve.
 
@@ -198,7 +198,7 @@ only numbered differently. `C2BodyRemap.cs` moves every bank source index (node
 attachments and render rows) to the vertex at the same bind position (0.1 mm). All seam
 duplicates get the render row. The skin profile stays keyed to the bank's own source.
 - Reference positions: `breast-source-reference.txt` (exported from BP Innie Studio),
-  embedded in the DLL by `build.ps1`.
+  embedded in the DLL by the build.
 - Host: the old `vertexCount==9048` filter is replaced by a check, once per body mesh,
   that all reference vertices are present. Other bodies stay native ("unsupported body").
 - Not covered: Default (censored), Outlined Slit 1–3, EV Gardevoir/Muscle. Their meshes
@@ -206,3 +206,24 @@ duplicates get the render row. The skin profile stays keyed to the bank's own so
 - Test: `tests/RemapHarness.cs` on exported meshes. Nodes and skin displacement are
   identical to the Innie source (0 m error) on Roastie, Profundis, Moderchan, Amputee,
   LO and Innie2.
+
+## 0.3.8: one self-contained DLL, no external processes
+
+Review feedback: the plugin must not start PowerShell or Python, and data files should
+ship inside the DLL.
+
+- Removed the legacy external worker (`C2NativeSoftClient.cs`, `C2QueuedNativeBackend.cs`,
+  `C2JointNativeGroup.cs`) and its settings ("Python executable", "Detailed worker
+  trace", "Fast in-process solver"). The in-process solver is the only solver.
+- Removed the "Edit mesh / bake (Blender)" button, which started an author-only
+  PowerShell script. The plugin no longer starts any process.
+- The prepared bank (`assets/isotropic10-native-bank.bin`) and the tested skin tuning
+  (`assets/default.materials.json`) are embedded resources. The bank is read from memory
+  and checked with the same SHA-256 checksum. A custom bank saved as
+  `BepInEx/StudioSoftBody-data/skin-authoring/active.c2bank` still replaces it, and a
+  saved `active.materials.json` still replaces the default tuning.
+- The tested settings are now the code defaults (chest dent 0.9, separation gap 5 mm and
+  strength 1, whole-breast freedom 0.95, prop grip 0.1, surface deformation 8 cm,
+  inspection overlays off), so the release no longer ships a `.cfg`.
+- The PowerShell build, install and package scripts were replaced by
+  `StudioSoftBody.csproj`.

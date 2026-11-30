@@ -17,7 +17,7 @@ namespace StudioSoftBody
         }
     }
 
-    // In-process replacement for the external Python/CUDA worker. The solve for a
+    // In-process soft-body solver. The solve for a
     // submitted frame starts immediately on a background thread and is normally
     // complete before the next Unity frame consumes it: one frame of latency
     // instead of hundreds of milliseconds.
@@ -25,7 +25,7 @@ namespace StudioSoftBody
     {
         internal static int SubstepHz = 480;
         internal static float Friction = .35f, SkinMargin = .0025f, VolumeStiffness = 1f;
-        internal static float BulkFreedom = .92f;
+        internal static float BulkFreedom = .95f;
         // Simulate only on contact: deformation-only dynamics, and the host sleeps while resting.
         internal static bool ContactOnly = true;
         internal static bool BreastCollision = true; // left and right breast meet instead of overlapping where something presses them
@@ -130,11 +130,11 @@ namespace StudioSoftBody
         {
             try
             {
-                using (FileStream lease = new FileStream(bankPath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    bank = C2PreparedNativeBank.Load(bankPath);
+                    byte[] bankBytes = C2NativeRuntime.ReadBank(bankPath);
+                    bank = C2PreparedNativeBank.Load(bankBytes);
                     string hash;
-                    using (SHA256 sha = SHA256.Create()) hash = BitConverter.ToString(sha.ComputeHash(lease)).Replace("-", "").ToLowerInvariant();
+                    using (SHA256 sha = SHA256.Create()) hash = BitConverter.ToString(sha.ComputeHash(bankBytes)).Replace("-", "").ToLowerInvariant();
                     // The skin profile stays keyed to the bank's own source, whatever body it is mapped to.
                     string bankSource = bank.SourceGeometryHash;
                     if (definition.BindVertices.Length != bank.SourceVertexCount * 3 || C2PreparedNativeBank.SourceIdentity(definition) != bank.SourceGeometryHash)

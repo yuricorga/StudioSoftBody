@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Builds bin\KoikatsuStudioSoftBody.dll against your own Koikatsu install.
+  Visual Studio: set GameRoot below (or the KK_GAME_ROOT environment variable) and build.
+  Command line, with the MSBuild that ships with Windows:
+    C:\Windows\Microsoft.NET\Framework\v4.0.30319\MSBuild.exe StudioSoftBody.csproj /p:GameRoot="C:\Games\Koikatsu"
+  Add /t:Install to also copy the DLL into <GameRoot>\BepInEx\plugins\StudioSoftBody (close CharaStudio first).
+  The game, BepInEx and KKAPI assemblies are referenced from the game folder and are not part of this repository.
+-->
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <GameRoot Condition="'$(GameRoot)' == ''">$(KK_GAME_ROOT)</GameRoot>
+    <Configuration Condition="'$(Configuration)' == ''">Release</Configuration>
+    <Platform Condition="'$(Platform)' == ''">AnyCPU</Platform>
+    <ProjectGuid>{6B7C3C2A-9E3D-4C55-9D49-2F0B7A1E5D11}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <RootNamespace>StudioSoftBody</RootNamespace>
+    <AssemblyName>KoikatsuStudioSoftBody</AssemblyName>
+    <TargetFrameworkVersion>v3.5</TargetFrameworkVersion>
+    <LangVersion>5</LangVersion>
+    <NoStdLib>true</NoStdLib>
+    <NoConfig>true</NoConfig>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <Optimize>true</Optimize>
+    <DebugType>none</DebugType>
+    <WarningLevel>4</WarningLevel>
+    <NoWarn>675;169;414;649</NoWarn>
+    <OutputPath>bin\</OutputPath>
+    <IntermediateOutputPath>obj\</IntermediateOutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <Managed>$(GameRoot)\CharaStudio_Data\Managed</Managed>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="mscorlib"><HintPath>$(Managed)\mscorlib.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="System"><HintPath>$(Managed)\System.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="System.Core"><HintPath>$(Managed)\System.Core.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine"><HintPath>$(Managed)\UnityEngine.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.UI"><HintPath>$(Managed)\UnityEngine.UI.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Assembly-CSharp"><HintPath>$(Managed)\Assembly-CSharp.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Assembly-CSharp-firstpass"><HintPath>$(Managed)\Assembly-CSharp-firstpass.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="BepInEx"><HintPath>$(GameRoot)\BepInEx\core\BepInEx.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(GameRoot)\BepInEx\core\0Harmony.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="KKAPI"><HintPath>$(GameRoot)\BepInEx\plugins\KKAPI.dll</HintPath><Private>False</Private></Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="src\*.cs" />
+  </ItemGroup>
+
+  <!-- Data the plugin needs is compiled into the DLL; nothing else is installed. -->
+  <ItemGroup>
+    <EmbeddedResource Include="assets\isotropic10-native-bank.bin">
+      <LogicalName>StudioSoftBody.isotropic10-native-bank.bin</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="assets\default.materials.json">
+      <LogicalName>StudioSoftBody.default.materials.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="src\breast-source-reference.txt">
+      <LogicalName>StudioSoftBody.breast-source-reference.txt</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+
+  <Target Name="CheckGameRoot" BeforeTargets="ResolveAssemblyReferences;BeforeBuild">
+    <Error Condition="'$(GameRoot)' == ''" Text="Set GameRoot: /p:GameRoot=&quot;C:\Games\Koikatsu&quot; or the KK_GAME_ROOT environment variable." />
+    <Error Condition="!Exists('$(Managed)\UnityEngine.dll')" Text="Koikatsu not found under GameRoot '$(GameRoot)' (expected CharaStudio_Data\Managed)." />
+  </Target>
+
+  <!-- Optional: copy the built DLL into the game. Close CharaStudio first. -->
+  <Target Name="Install" DependsOnTargets="Build">
+    <Copy SourceFiles="$(OutputPath)$(AssemblyName).dll" DestinationFolder="$(GameRoot)\BepInEx\plugins\StudioSoftBody" />
+    <Message Importance="high" Text="Installed to $(GameRoot)\BepInEx\plugins\StudioSoftBody" />
+  </Target>
+</Project>

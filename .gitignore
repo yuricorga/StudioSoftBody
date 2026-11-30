@@ -1,5 +1,6 @@
 # Build output
-build/
+bin/
+obj/
 dist/
 *.exe
 *.pdb

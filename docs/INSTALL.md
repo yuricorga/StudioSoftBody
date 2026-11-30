@@ -1,4 +1,4 @@
-# Studio Soft Body 0.3.7 (test build)
+# Studio Soft Body 0.3.8 (test build)
 
 Soft, physically simulated breasts for **Koikatsu CharaStudio**. Hands, other
 characters, Studio items and the other breast press, squeeze and dent the skin, and the
@@ -24,19 +24,24 @@ That's all. There is nothing to run or configure.
 
 | File | What it is |
 |---|---|
-| `BepInEx\plugins\StudioSoftBody\KoikatsuStudioSoftBody.dll` | The plugin |
-| `BepInEx\plugins\StudioSoftBody\native-soft\0.2.12\isotropic10-native-bank.bin` | The prepared breast volume (tetrahedral mesh). **Required.** |
-| `BepInEx\StudioSoftBody-data\skin-authoring\active.materials.json` | The tested skin tuning (softness per area) |
-| `BepInEx\config\org.codex.koikatsu.studiosoftbody.cfg` | The tested settings |
+| `BepInEx\plugins\StudioSoftBody\KoikatsuStudioSoftBody.dll` | The plugin. The prepared breast volume and the tested skin tuning are built into it. |
+| `BepInEx\plugins\StudioSoftBody\README.md` | This file |
 
-Unzipping a newer build over this one replaces the settings and the skin tuning with
-the tested ones. Back up those two files first if you changed them.
+The plugin is a single DLL. It doesn't start any other program and doesn't need any
+other files. Its settings are created with the tested values the first time Studio
+starts.
+
+### Updating from 0.3.7 or older
+
+Unzip over the old version. You can then delete the folder
+`BepInEx\plugins\StudioSoftBody\native-soft\`: its file is now inside the DLL. Your
+settings and your saved skin tuning are kept.
 
 ### Uninstall
 
 Delete:
 - `BepInEx\plugins\StudioSoftBody\`
-- `BepInEx\StudioSoftBody-data\`
+- `BepInEx\StudioSoftBody-data\` (created when the skin tuning is saved)
 - `BepInEx\config\org.codex.koikatsu.studiosoftbody.cfg`
 
 ---
@@ -79,9 +84,7 @@ Delete:
   In rest mode, when nothing touches the breasts, the soft body sleeps and the game's
   own breast physics, or your plugin's, are shown unchanged.
 
-Not needed: Python, CUDA, Blender, VNGE. The panel's "Edit mesh / bake (Blender)"
-button is an author-only tool. It isn't included and just reports that the tools are
-missing.
+Not needed: Python, CUDA, Blender, VNGE.
 
 ---
 

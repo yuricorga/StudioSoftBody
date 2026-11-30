@@ -141,7 +141,7 @@ namespace StudioSoftBody
         // Registration itself performs no file I/O; it schedules the saved profile.
         internal static void RegisterBank(string path,string hash,string source,int count)
         {
-            if(String.IsNullOrEmpty(path)||!Path.IsPathRooted(path)||String.IsNullOrEmpty(hash)||
+            if(String.IsNullOrEmpty(path)||String.IsNullOrEmpty(hash)||
                 String.IsNullOrEmpty(source)||count<4||count>MaxNodes)throw new ArgumentException("Invalid material bank identity");
             lock(bankCommitGate)lock(gate)
             {
@@ -272,6 +272,7 @@ namespace StudioSoftBody
             try
             {
                 if(File.Exists(ProfilePath))saved=Read(ProfilePath,snapshot.Count);
+                else saved=ReadDefault(snapshot);
                 if(saved!=null&&(saved.Bank!=snapshot.Bank||saved.Source!=snapshot.Source))
                     failure="Identidade do perfil difere do banco ativo";
             }
@@ -348,6 +349,20 @@ namespace StudioSoftBody
                 while(offset<bytes.Length){int n=stream.Read(bytes,offset,bytes.Length-offset);if(n==0)throw new IOException("Truncated material profile");offset+=n;}
                 if(stream.ReadByte()!=-1)throw new IOException("Material profile grew while reading");
             }
+            return Parse(bytes,count);
+        }
+
+        internal const string DefaultProfileResource="StudioSoftBody.default.materials.json";
+        // Tested skin tuning shipped inside the DLL. Used until the player saves a
+        // profile, and only when it was made for the active bank and its source mesh.
+        static Snapshot ReadDefault(Snapshot snapshot)
+        {
+            Snapshot value=Parse(C2NativeRuntime.ReadResource(DefaultProfileResource,MaxBytes),snapshot.Count);
+            return value!=null&&value.Bank==snapshot.Bank&&value.Source==snapshot.Source?value:null;
+        }
+
+        static Snapshot Parse(byte[] bytes,int count)
+        {
             int start=bytes.Length>=3&&bytes[0]==239&&bytes[1]==187&&bytes[2]==191?3:0;
             return new Parser(new UTF8Encoding(false,true).GetString(bytes,start,bytes.Length-start),count).Parse();
         }

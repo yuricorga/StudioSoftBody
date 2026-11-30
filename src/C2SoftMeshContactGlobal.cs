@@ -95,8 +95,8 @@ namespace StudioSoftBody
                 // its checked bank domain arrives; it never permits BakeMesh.
                 if(requireDomain&&(simulatedSourceVertexIds==null||simulatedSourceVertexIds.Length==0))
                 {
-                    C2QueuedNativeBackend queued=mesh.Backend as C2QueuedNativeBackend;
-                    mesh.Status=queued!=null&&!String.IsNullOrEmpty(queued.FailureReason)?"unsupported bank: "+SafeStatus(queued.FailureReason):"preparing exact simulated source domain";
+
+                    mesh.Status="preparing exact simulated source domain";
                     ready=false;continue;
                 }
                 if(mesh.OwnedCapture==null)mesh.OwnedCapture=new OwnedCaptureSource(mesh);
