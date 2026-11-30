@@ -1301,10 +1301,13 @@ namespace StudioSoftBody
         // vertex indices, nodes: their solver node. Returns the number of vertices moved.
         internal static float SkinCoverDepth = .006f;
         internal int ProjectSkinOnCapsules(float[] output, int[] ids, int[] nodes, C2FastColliders c, float margin)
+        { return ids == null ? 0 : ProjectSkinOnCapsules(output, ids, nodes, c, margin, ids.Length); }
+        // The first `count` entries of ids/nodes only.
+        internal int ProjectSkinOnCapsules(float[] output, int[] ids, int[] nodes, C2FastColliders c, float margin, int count)
         {
-            int nc = c.CapsuleCount; if (nc == 0 || ids == null || nodes == null || nodes.Length != ids.Length) return 0;
+            int nc = c.CapsuleCount; if (nc == 0 || ids == null || nodes == null || count > ids.Length || count > nodes.Length) return 0;
             float[] q = c.Capsules; int moved = 0; float reach = SkinCoverDepth;
-            for (int v = 0; v < ids.Length; ++v)
+            for (int v = 0; v < count; ++v)
             {
                 int a = ids[v] * 3; if (a < 0 || a + 2 >= output.Length) continue;
                 int node = nodes[v]; Region g = null;

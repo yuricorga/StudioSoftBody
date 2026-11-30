@@ -17,14 +17,18 @@ namespace StudioSoftBody
     [DefaultExecutionOrder(21000)]
     public sealed class SBPlugin : BaseUnityPlugin
     {
-        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.3.12";
+        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.4.0";
         internal static SBPlugin Instance;
+        // Main thread only.
+        internal static void LogInfo(string message){SBPlugin p=Instance;if(p!=null){p.Logger.LogInfo(message);p.Note(message);}}
+        internal static void LogWarning(string message){SBPlugin p=Instance;if(p!=null){p.Logger.LogWarning(message);p.Note(message);}}
         ConfigEntry<KeyboardShortcut> shortcut;
         ConfigEntry<bool> panelVisible,diagnosticMode,diagnosticMesh,diagnosticPins,diagnosticColliders;
         ConfigEntry<float> liveDamping,liveElasticity,liveGravity,liveSupport,liveCoreSupport,liveBulkFreedom;
         ConfigEntry<float> liveWiggleFrequency,liveWiggleDamping,liveWiggleTravel,liveWiggleAngle,liveDeformationLimit;
         ConfigEntry<bool> gentleSeparation,softVolume;
-        ConfigEntry<float> propGrip; ConfigEntry<bool> contactOnly, characterCapsules, breastCollision, garmentsFollow, handsReachBreasts;
+        ConfigEntry<float> propGrip; ConfigEntry<bool> contactOnly, characterCapsules, breastCollision, garmentsFollow, handsReachBreasts, smoothDents;
+        ConfigEntry<int> skinDetail;
         ConfigEntry<float> separationGap,separationStrength,skinSoftness,chestMaxCompression,softTissueStrength,firmTissueStrength;
         ConfigEntry<float> squashSoftness,volumeRetention,wobbleDamping;
         ConfigEntry<float>[] skinAreas;
@@ -164,6 +168,12 @@ namespace StudioSoftBody
             handsReachBreasts=Config.Bind("Solver","Hands reach the breasts",true,"Takes hand and arm colliders (for example from KK_Colliders) off the breast bones of enabled characters, so hands are not pushed away before they touch the skin. The soft body handles hands like any other contact. Restored when the character is disabled. Applies immediately.");
             C2BustColliderFilter.Enabled=handsReachBreasts.Value;
             handsReachBreasts.SettingChanged+=delegate{C2BustColliderFilter.Enabled=handsReachBreasts.Value;};
+            skinDetail=Config.Bind("Solver","Breast skin detail",1,new ConfigDescription("Subdivides the breast skin of enabled characters, once, so fingers leave their own shape instead of a few flat facets. 0: the body's own mesh. 1: each breast triangle split in four (recommended). 2: split in sixteen (sharpest, costs about 15 ms more per frame). The look at rest and clothes are unchanged. Applies to characters enabled after the change.",new AcceptableValueRange<int>(0,2)));
+            C2FastSoftFactory.SkinDetail=Mathf.Clamp(skinDetail.Value,0,2);
+            skinDetail.SettingChanged+=delegate{C2FastSoftFactory.SkinDetail=Mathf.Clamp(skinDetail.Value,0,2);};
+            smoothDents=Config.Bind("Solver","Smooth dents",true,"Evens out the skin around a pressing hand, so it wraps each finger in a rounded dent instead of spikes and sharp facets. Applies immediately.");
+            C2FastSoftBackend.SmoothDents=smoothDents.Value;
+            smoothDents.SettingChanged+=delegate{C2FastSoftBackend.SmoothDents=smoothDents.Value;};
             shortcut=Config.Bind("Interface","Panel shortcut",new KeyboardShortcut(KeyCode.F9),"Show or hide the independent Studio Soft Body panel.");
             panelVisible=Config.Bind("Interface","Show panel",false,"Show the Studio Soft Body panel. Enabling a character is always explicit.");
             diagnosticMode=Config.Bind("Inspection","Enabled",true,"Inspect the native solver with pause, step and geometry overlays.");

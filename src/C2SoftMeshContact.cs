@@ -32,6 +32,7 @@ namespace StudioSoftBody
             internal bool BaselineDirty, PendingHasDelta;
             internal int BaselineRevision=-1;
             internal float[] RefSourceWorld, RefBoneMaps, RefAuthored, RefBlend, RefCorrected;
+            internal Vector3[] RefBaseA, RefBaseB;
             internal int[] RefBoneIds;
             internal float[] RefBoneWeights;
             internal bool Body, Uploaded, Dirty, ActiveNow, BoundsLease, BoundsAbandoned, CapturedNow;
@@ -42,7 +43,7 @@ namespace StudioSoftBody
             internal Vector3[] VertexStageA, VertexStageB;
             internal Vector3[] World, AxisX, AxisY, AxisZ, BlendOffset, BlendNormalOffset;
             internal Vector3[] BlendWork, BlendNormalWork, ShapeLow, ShapeHigh, NormalLow, NormalHigh;
-            internal Vector3[] NormalBaseWork, NormalDeformedWork, WeldBaseWork, WeldDeformedWork;
+            internal Vector3[] NormalBaseWork, NormalDeformedWork, WeldBaseWork, WeldDeformedWork, TriangleBaseCross;
             internal Vector3[] NormalBaseline, NormalDisplayed, NormalStageA, NormalStageB, NormalBaselineSource;
             internal int NormalBaselineBlendRevision=-1, NormalBaselineGeometryRevision=-1;
             internal bool NormalBaselineValid;
@@ -303,6 +304,8 @@ namespace StudioSoftBody
             json.Append(",\"boundsDuplicateSkips\":").Append(boundsDuplicateSkips.ToString(CultureInfo.InvariantCulture));
             json.Append(",\"validatedMapSubmissions\":").Append(validatedMapSubmissions.ToString(CultureInfo.InvariantCulture));
             json.Append(",\"zeroWorldDeltaFastPaths\":").Append(zeroWorldDeltaFastPaths.ToString(CultureInfo.InvariantCulture));
+            json.Append(",\"refinedBaselineKept\":").Append(refinedBaselineKept.ToString(CultureInfo.InvariantCulture));
+            json.Append(",\"refinedBaselineBuilds\":").Append(refinedBaselineBuilds.ToString(CultureInfo.InvariantCulture));
             json.Append(",\"unchangedOutputsSkipped\":").Append(unchangedOutputsSkipped.ToString(CultureInfo.InvariantCulture));
             json.Append(",\"collisionExport\":").Append(collisionExporter==null?"null":collisionExporter.PerformanceJson());
             json.Append('}');return json.ToString();
@@ -794,7 +797,9 @@ namespace StudioSoftBody
                     {
                         Vector3 submittedWorld=ReadPackedVector(submitted.NativeWorld,v);
                         worldDelta=value-submittedWorld;
-                        if(provenMaps&&Finite(value)&&Finite(submittedWorld)&&Exact(worldDelta,Vector3.zero))
+                        // Refined capture checks every row's map at this pose, and
+                        // zero world motion is zero bind motion for any such map.
+                        if((provenMaps||mesh.Refinement!=null)&&Finite(value)&&Finite(submittedWorld)&&Exact(worldDelta,Vector3.zero))
                         {deltas[v]=Vector3.zero;zeroWorldDeltaFastPaths++;continue;}
                         Matrix4x4 map=Weighted(submitted.Matrices,mesh.Weights[v]);
                         if(!Finite(value)||!InverseDisplacement(map,worldDelta,out delta))
@@ -998,11 +1003,14 @@ namespace StudioSoftBody
                     if(!Finite(baseline[v]))return false;
                 }
                 Array.Clear(mesh.NormalBaseWork,0,count);
+                if(mesh.TriangleBaseCross==null||mesh.TriangleBaseCross.Length!=mesh.Triangles.Length/3)
+                    mesh.TriangleBaseCross=new Vector3[mesh.Triangles.Length/3];
                 for(int t=0;t<mesh.Triangles.Length;t+=3)
                 {
                     int a=mesh.Triangles[t],b=mesh.Triangles[t+1],c=mesh.Triangles[t+2];
                     Vector3 old=Vector3.Cross(baseline[b]-baseline[a],baseline[c]-baseline[a]);
                     if(!Finite(old))return false;
+                    mesh.TriangleBaseCross[t/3]=old;
                     mesh.NormalBaseWork[a]+=old;mesh.NormalBaseWork[b]+=old;mesh.NormalBaseWork[c]+=old;
                 }
                 Array.Clear(mesh.WeldBaseWork,0,mesh.WeldBaseWork.Length);
@@ -1017,12 +1025,18 @@ namespace StudioSoftBody
             {
                 displayed[v]=baseline[v]+delta[v];if(!Finite(displayed[v]))return false;
             }
-            Array.Clear(mesh.NormalDeformedWork,0,count);
+            // A triangle with three exactly unmoved corners has displayed ==
+            // baseline bit for bit, so its face term equals the cached one. Start
+            // from the baseline sums and add only moved faces' differences: every
+            // vertex away from the contact keeps its exact native normal.
+            Array.Copy(mesh.NormalBaseWork,mesh.NormalDeformedWork,count);
             for(int t=0;t<mesh.Triangles.Length;t+=3)
             {
                 int a=mesh.Triangles[t], b=mesh.Triangles[t+1], c=mesh.Triangles[t+2];
+                if(Exact(delta[a],Vector3.zero)&&Exact(delta[b],Vector3.zero)&&Exact(delta[c],Vector3.zero))continue;
                 Vector3 current=Vector3.Cross(displayed[b]-displayed[a],displayed[c]-displayed[a]);
                 if(!Finite(current))return false;
+                current-=mesh.TriangleBaseCross[t/3];
                 mesh.NormalDeformedWork[a]+=current; mesh.NormalDeformedWork[b]+=current; mesh.NormalDeformedWork[c]+=current;
             }
             Array.Clear(mesh.WeldDeformedWork,0,mesh.WeldDeformedWork.Length);
@@ -1172,6 +1186,8 @@ namespace StudioSoftBody
             {boundsDuplicateSkips++;return;}
             for(int v=0;v<delta.Length;v++)
             {
+                // A linear map of zero is zero: it cannot widen the extent.
+                if(Exact(delta[v],Vector3.zero))continue;
                 Vector3 local=inverse.MultiplyVector(Forward(mesh,v,delta[v]));
                 if(!Finite(local))return;
                 extent.x=Mathf.Max(extent.x,Mathf.Abs(local.x)); extent.y=Mathf.Max(extent.y,Mathf.Abs(local.y)); extent.z=Mathf.Max(extent.z,Mathf.Abs(local.z));

@@ -343,3 +343,74 @@ Deeper presses (35 and 40 mm in the harness) put the outermost fingers past the 
 chest wall, where the breast is thin at the side. That pose has no physical answer, and
 some skin stays over those finger points with either rule. Squeeze and shaft-lift results
 are identical to the old solver.
+
+## 0.4.0 (prototype): breast skin detail
+
+Testers pointed out that a pressing hand leaves a few flat facets: the body mesh's breast
+triangles are about 1 cm across and a finger is 8–17 mm thick, so a dent spans one or two
+triangles. The solver (nodes about 6 mm apart) was not the limit; the visible mesh was.
+
+**Subdivision once, when a character is enabled** (`src/C2BreastSubdivision.cs`). Every
+face of the simulated breast skin is split in four (setting *Breast skin detail* 1, the
+default) or sixteen (2). New vertices are edge midpoints, so UVs, vertex colours, bone
+weights and shape deltas are interpolated exactly as the GPU already interpolated them
+across the face: at rest the body looks the same, and clothes made for its topology fit
+as before. Faces next to the refined area are split in two, so there are no T-junctions.
+The plugin already carried a dormant path for refined render clones
+(`C2RefinedRenderLayout`, `C2RefinedRenderMesh`, the native-pose compensation of the new
+rows and the crack checks in `C2RefinementValidation`); 0.4.0 is the first factory that
+produces a layout for it. Any failure leaves the body's own mesh, and the soft body runs.
+
+Per frame, the new rows take the barycentric blend of their corners' deformation, then the
+fingers push every new row on its own, so the skin can follow a finger's round shape.
+
+**Smooth dents** (`src/C2SkinSmooth.cs`). Each skin row is pushed by its own amount (the
+tissue under it, out of a finger, or under a finger it lies over), so neighbours disagree
+and the dent shows spikes. Rows in contact and two rings around them have their
+displacement relaxed toward their neighbours' mean three times, with the fingers and props
+pushing them out again after each pass. Seam copies are welded, so seams never open. It
+works with or without subdivision.
+
+`tests/SubdivHarness.cs`, BP Innie body, the FingerHarness hand pressed 20 mm:
+
+| Skin | Vertices | Skin vertices resting on a finger | Mean crease near the hand | Extra time per frame |
+|---|---|---|---|---|
+| body mesh | 9,048 | 445 | 21.7° | 0 |
+| body mesh, smoothed | 9,048 | 435 | 11.5° | 0.9 ms |
+| detail 1, smoothed | 13,802 | 1,676 | 11.3° | 4.4 ms |
+| detail 2, smoothed | 32,400 | 6,597 | 8.3° | 18 ms |
+
+Building the detail-1 layout takes about 50 ms plus 120 ms of crack validation, once per
+body mesh. Finger, squeeze and shaft-lift results are unchanged.
+
+Xukmi's tessellation shaders (KKShadersPlus, MIT): `SkinPlusTess` tessellates by edge
+length and camera distance, scaled by a `_TessTex` mask, and places the new points with
+Phong smoothing from the vertex normals; there is no displacement map. It works on top of
+the subdivided mesh and smooths it further. The skin shaders read vertex colours (nipple
+mask, overlay UVs), which midpoint subdivision preserves exactly.
+
+**In Studio** (Kashima, `xukmi/SkinPlusReflect`, one hand pressing): the
+body clone becomes 13,802 vertices in 197 ms, with no cracks, seams or shading change, and
+0 rejected solver frames. Switching her body to `xukmi/SkinPlusTessReflect` (Material
+Editor's copy) while simulated keeps everything running; disabling restores the
+9,048-vertex mesh with her chosen shader. Main-thread cost per frame for her body:
+
+| | Host total | Capture | Consume | Publish (incl. normals) | Normals |
+|---|---|---|---|---|---|
+| detail 0, no smoothing | 9.6 ms | 3.3 | 1.3 | 2.2 | 2.1 |
+| detail 1, first build | 23.4 ms | 6.2 | 5.5 | 8.0 | 6.4 |
+| detail 1, optimized | 19.6 ms | 6.7 | 3.5 | 5.5 | 4.0 |
+
+The optimizations are all exact or bounded:
+- Consume: a row whose world position came back unchanged has zero bind motion, whatever
+  its skin map, so refined rows use the zero fast path too (their maps are checked at
+  capture).
+- The appended rows' native-pose compensation is second order. It is re-uploaded only
+  when a row moves more than 0.02 mm from the displayed one (about 1 frame in 4), and its
+  two buffers alternate instead of being allocated each pose.
+- Normals: a face with three unmoved corners has bit-identical positions, so its cached
+  baseline term is reused; only faces near the contact are recomputed.
+- Bounds skip rows with zero displacement.
+
+The solver thread costs 12 ms per frame at detail 0 and about 20 ms at detail 1 with
+smoothing; it runs beside the game, not on its main thread.

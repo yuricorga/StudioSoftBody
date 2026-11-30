@@ -66,6 +66,9 @@ namespace StudioSoftBody
             mesh.RefAuthored=Pack(mesh.AuthoredBase);mesh.RefBlend=new float[count*3];mesh.RefCorrected=new float[count*3];
             BuildNormalSeams(mesh);
         }
+        // 0.02 mm in bind space: far below one texel or shading change.
+        internal static float RefinedBaselineTolerance=2e-5f;
+        static long refinedBaselineKept,refinedBaselineBuilds;
         static bool CaptureRefinedBaseline(Lease mesh,out string reason)
         {
             reason="";
@@ -79,13 +82,38 @@ namespace StudioSoftBody
                 {Vector3 p=mesh.BlendOffset[i];mesh.RefBlend[i*3]=p.x;mesh.RefBlend[i*3+1]=p.y;mesh.RefBlend[i*3+2]=p.z;}
                 if(!mesh.Refinement.TryNativeBaseline(mesh.RefSourceWorld,mesh.RefBoneMaps,mesh.RefBoneIds,mesh.RefBoneWeights,
                     mesh.RefAuthored,mesh.RefBlend,mesh.RefCorrected,out reason))return false;
+                // The compensation is second order and drifts slowly with pose.
+                // Keep the displayed baseline (no re-upload, no normal rebuild)
+                // while every appended row stays within the display tolerance
+                // of it; error is bounded by that tolerance, never accumulated.
+                int first=mesh.SourceVertices.Length;
+                if(mesh.BaselineRevision>=0&&!ReferenceEquals(mesh.OriginalVertices,mesh.AuthoredBase))
+                {
+                    float drift=0;Vector3[] current=mesh.OriginalVertices;
+                    for(int i=first;i<current.Length&&drift<=RefinedBaselineTolerance;i++)
+                    {
+                        Vector3 c=current[i];
+                        drift=Mathf.Max(drift,Mathf.Max(Mathf.Abs(mesh.RefCorrected[i*3]-c.x),
+                            Mathf.Max(Mathf.Abs(mesh.RefCorrected[i*3+1]-c.y),Mathf.Abs(mesh.RefCorrected[i*3+2]-c.z))));
+                    }
+                    if(drift<=RefinedBaselineTolerance)
+                    {
+                        if(mesh.NormalBaselineValid&&mesh.NormalBaselineGeometryRevision==mesh.BaselineRevision)
+                            mesh.NormalBaselineGeometryRevision=mesh.PoseRevision;
+                        mesh.BaselineRevision=mesh.PoseRevision;refinedBaselineKept++;
+                        goto skin;
+                    }
+                }
                 // Complete staged baseline; previously displayed Vertices retains
                 // its old array until the corresponding full upload succeeds.
-                Vector3[] baseline=(Vector3[])mesh.AuthoredBase.Clone();
-                for(int i=mesh.SourceVertices.Length;i<baseline.Length;i++)
+                // Two lease-owned buffers alternate; neither is ever Vertices.
+                if(mesh.RefBaseA==null){mesh.RefBaseA=(Vector3[])mesh.AuthoredBase.Clone();mesh.RefBaseB=(Vector3[])mesh.AuthoredBase.Clone();}
+                Vector3[] baseline=ReferenceEquals(mesh.OriginalVertices,mesh.RefBaseA)?mesh.RefBaseB:mesh.RefBaseA;
+                for(int i=first;i<baseline.Length;i++)
                 {baseline[i]=new Vector3(mesh.RefCorrected[i*3],mesh.RefCorrected[i*3+1],mesh.RefCorrected[i*3+2]);mesh.SkinFrame[i]=mesh.SkinCheckedRevision[i]=-1;}
-                mesh.OriginalVertices=baseline;mesh.BaselineRevision=mesh.PoseRevision;mesh.BaselineDirty=true;
+                mesh.OriginalVertices=baseline;mesh.BaselineRevision=mesh.PoseRevision;mesh.BaselineDirty=true;refinedBaselineBuilds++;
             }
+            skin:
             for(int i=mesh.SourceVertices.Length;i<mesh.OriginalVertices.Length;i++)
             {
                 SkinVertex(mesh,i);

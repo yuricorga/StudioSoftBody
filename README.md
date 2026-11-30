@@ -7,8 +7,9 @@ skin. The tissue keeps its volume, and her own bra and top dent along with it. W
 nothing touches the breasts the simulation sleeps, and the game's own breast physics, or
 those of a bone-physics plugin, are shown unchanged.
 
-> **Status: experimental test build (0.3.12).** Bug reports with screenshots and
-> `BepInEx\LogOutput.log` are very welcome.
+> **Status: prototype test build (0.4.0).** This build adds finer breast skin so finger
+> dents look rounder. Bug reports with screenshots and `BepInEx\LogOutput.log` are very
+> welcome, especially with other body, shader and clothing mods.
 
 ## Download and install
 
@@ -51,6 +52,15 @@ In Studio, press **F9**, select the character, and click **Enable selected**.
   carried to the skin vertices through fixed barycentric frame bindings. Clothes within
   3.5 cm of the skin are bound to the nearest skin vertices and follow them. They keep at
   least their original clearance, so a press dents the bra instead of poking through it.
+- **Breast skin detail (0.4.0).** The body mesh is too coarse on the breasts for a
+  finger dent, which shows as flat facets. The cloned mesh now splits each breast
+  triangle into four (*Breast skin detail* 1; 2 splits twice), about 4,750 more vertices.
+  New vertices are exact midpoints, so UVs, vertex colours, skin weights and blend shapes
+  stay unchanged and every shader, overlay and Material Editor setting still applies.
+  The ring at the edge is bisected, so there are no cracks
+  (`src/C2BreastSubdivision.cs`). *Smooth dents* then relaxes the skin around a contact
+  for three passes and pushes it back out of the fingers, which rounds the crease
+  (`src/C2SkinSmooth.cs`).
 - **Bodies.** The volume ("bank") was prepared on the BP Innie body. Other uncensor
   bodies carry the same breast vertices in the same bind positions, numbered
   differently. The plugin remaps them by position when a character is enabled

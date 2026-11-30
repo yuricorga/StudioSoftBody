@@ -9,11 +9,62 @@ namespace StudioSoftBody
     {
         readonly string bankPath;
         internal C2FastSoftFactory(string preparedBankPath) { bankPath = preparedBankPath; }
+        internal static int SkinDetail = 1; // breast skin subdivision levels for newly enabled characters
         public IC2DeformationBackend Create(C2DeformationDefinition definition)
         {
             if (!definition.Body) throw new ArgumentException("The breast bank supports the body mesh only; garments stay native");
-            if (definition.RenderLayout != null) throw new ArgumentException("The fast solver does not use refined render layouts");
             return new C2FastSoftBackend(definition, bankPath);
+        }
+    }
+
+    // Breast skin subdivision (C2BreastSubdivision). Prepared once per body mesh when a
+    // character is enabled. Any failure keeps the body's own mesh: subdivision is never a
+    // reason for the soft body not to run.
+    internal sealed class C2FastSoftRefinedFactory : IC2RefinedDeformationFactory
+    {
+        readonly C2FastSoftFactory inner; readonly string bankPath;
+        internal C2FastSoftRefinedFactory(string preparedBankPath) { bankPath = preparedBankPath; inner = new C2FastSoftFactory(preparedBankPath); }
+        public IC2DeformationBackend Create(C2DeformationDefinition definition) { return inner.Create(definition); }
+
+        static readonly object cacheGate = new object();
+        static readonly System.Collections.Generic.Dictionary<string, C2RefinedRenderLayout> layouts = new System.Collections.Generic.Dictionary<string, C2RefinedRenderLayout>();
+        static C2PreparedNativeBank bankCache; static string bankCachePath;
+
+        public C2RefinedRenderLayout PrepareRenderLayout(C2DeformationDefinition source)
+        {
+            int levels = C2FastSoftFactory.SkinDetail;
+            if (source == null || !source.Body || levels <= 0) return null;
+            try
+            {
+                string identity = C2RefinementValidation.SourceIdentity(source), key = identity + "/" + levels;
+                lock (cacheGate)
+                {
+                    C2RefinedRenderLayout cached;
+                    if (layouts.TryGetValue(key, out cached)) return cached;
+                    long started = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (bankCache == null || bankCachePath != bankPath) { bankCache = C2PreparedNativeBank.Load(C2NativeRuntime.ReadBank(bankPath)); bankCachePath = bankPath; }
+                    C2PreparedNativeBank bank = bankCache;
+                    if (source.BindVertices.Length != bank.SourceVertexCount * 3 || C2PreparedNativeBank.SourceIdentity(source) != bank.SourceGeometryHash)
+                    {
+                        string why; bank = bank.RemapToSource(source, out why);
+                        if (bank == null) { SBPlugin.LogWarning("Breast skin detail off for " + source.SourceName + ": " + why); return null; }
+                    }
+                    int count = source.BindVertices.Length / 3; bool[] selected = new bool[count];
+                    foreach (int id in bank.SimulatedSourceVertexIds()) if (id >= 0 && id < count) selected[id] = true;
+                    C2RefinedRenderLayout layout = C2BreastSubdivision.Build(count, source.Triangles, selected, levels, identity);
+                    C2RefinementValidation.Validate(layout, source);
+                    if (layouts.Count > 8) layouts.Clear();
+                    layouts[key] = layout;
+                    SBPlugin.LogInfo(string.Format("Breast skin detail {0}: {1} -> {2} vertices for {3} ({4:F0} ms)", levels, count, layout.RenderCount, source.SourceName,
+                        (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency));
+                    return layout;
+                }
+            }
+            catch (Exception error)
+            {
+                SBPlugin.LogWarning("Breast skin detail off for " + source.SourceName + ": " + error.GetType().Name + ": " + error.Message);
+                return null;
+            }
         }
     }
 
@@ -150,6 +201,7 @@ namespace StudioSoftBody
                 refs = new float[bank.NodeCount * 3];
                 int[] domain = bank.SimulatedSourceVertexIds();
                 skinNodes = bank.SimulatedSourceVertexNodes(domain);
+                PrepareRenderRows(domain, skinNodes);
                 lock (gate) if (!disposed) simulatedSourceVertexIds = domain;
             }
             catch (Exception error)
@@ -207,15 +259,33 @@ namespace StudioSoftBody
                     float dev, speed; solver.Settledness(out dev, out speed);
                     resting = solver.LastContacts == 0 && dev < RestDistance && speed < RestSpeed;
                 }
+                // With breast skin detail the host sends the full render pose too; the bank and
+                // solver only ever see the body's own rows.
+                float[] renderNative = layout != null ? input.RenderNativeWorldPositions : input.NativeWorldPositions;
+                if (renderNative == null || renderNative.Length != renderRows * 3)
+                    return Fail(input, "render layout and submitted pose differ");
                 float[] output = outputs[outputIndex];
-                if (output == null || output.Length != input.NativeWorldPositions.Length) outputs[outputIndex] = output = new float[input.NativeWorldPositions.Length];
+                if (output == null || output.Length != renderNative.Length) outputs[outputIndex] = output = new float[renderNative.Length];
                 outputIndex = (outputIndex + 1) % outputs.Length;
-                if (!bank.TryTransferInto(input.NativeWorldPositions, refs, solver.Positions, output))
+                float[] sourceOut = output;
+                if (layout != null)
+                {
+                    if (sourceScratch == null || sourceScratch.Length != input.NativeWorldPositions.Length) sourceScratch = new float[input.NativeWorldPositions.Length];
+                    sourceOut = sourceScratch;
+                }
+                if (!bank.TryTransferInto(input.NativeWorldPositions, refs, solver.Positions, sourceOut))
                 { solver.Reset(); return Fail(input, "solver produced an invalid shape; reset to the animated pose"); }
-                if (colliders.SdfCount > 0 && !paused) ProjectSkin(output);
+                if (colliders.SdfCount > 0 && !paused) ProjectSkin(sourceOut);
                 // Hands and bodies: no skin vertex inside or just over a capsule.
                 if (colliders.CapsuleCount > 0 && !paused && C2FastSoftSolver.CapsuleOneSided)
-                    solver.ProjectSkinOnCapsules(output, simulatedSourceVertexIds, skinNodes, colliders, Math.Max(0f, SkinMargin) * .5f);
+                    solver.ProjectSkinOnCapsules(sourceOut, simulatedSourceVertexIds, skinNodes, colliders, Math.Max(0f, SkinMargin) * .5f);
+                if (layout != null)
+                {
+                    Array.Copy(sourceOut, output, sourceOut.Length);
+                    Array.Copy(renderNative, sourceOut.Length, output, sourceOut.Length, renderNative.Length - sourceOut.Length);
+                }
+                if (!paused) FinishSkin(output, renderNative);
+                else if (layout != null) C2BreastSubdivision.Expand(layout, renderNative, output);
                 double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 if (diag)
                 {
@@ -407,14 +477,70 @@ namespace StudioSoftBody
         // prop the surface can still dip into it. Push those rendered vertices back out.
         int[] skinNodes;
 
-        void ProjectSkin(float[] output)
+        // Render rows: with breast skin detail (definition.RenderLayout) the output has the
+        // subdivided rows after the body's own. addedIds/addedNodes: the new skin rows and the
+        // solver node standing in for each; rowNodes: node of every render row (-1: not skin).
+        internal static bool SmoothDents = true;
+        C2RefinedRenderLayout layout; int renderRows;
+        int[] addedIds, addedNodes, rowNodes;
+        C2SkinSmooth smoother;
+        float[] sourceScratch;
+
+        void PrepareRenderRows(int[] ids, int[] nodes)
         {
-            int[] ids = simulatedSourceVertexIds, nodes = skinNodes; if (ids == null) return;
-            bool oneSided = C2FastSoftSolver.OneSided && nodes != null && nodes.Length == ids.Length;
+            layout = definition.RenderLayout as C2RefinedRenderLayout;
+            int sourceRows = definition.BindVertices.Length / 3;
+            renderRows = layout != null ? layout.RenderCount : sourceRows;
+            rowNodes = new int[renderRows]; for (int i = 0; i < renderRows; ++i) rowNodes[i] = -1;
+            for (int q = 0; q < ids.Length; ++q) if (ids[q] >= 0 && ids[q] < sourceRows) rowNodes[ids[q]] = nodes[q];
+            var ai = new System.Collections.Generic.List<int>(); var an = new System.Collections.Generic.List<int>();
+            if (layout != null)
+            {
+                int[] dominant = C2BreastSubdivision.DominantCorners(layout);
+                for (int r = 0; r < dominant.Length; ++r)
+                {
+                    int node = rowNodes[dominant[r]]; if (node < 0) continue;
+                    ai.Add(sourceRows + r); an.Add(node); rowNodes[sourceRows + r] = node;
+                }
+            }
+            addedIds = ai.ToArray(); addedNodes = an.ToArray();
+            bool[] skin = new bool[renderRows]; for (int i = 0; i < renderRows; ++i) skin[i] = rowNodes[i] >= 0;
+            float[] bind = definition.BindVertices;
+            if (layout != null) { bind = new float[renderRows * 3]; layout.Interpolate(definition.BindVertices, 3, bind); }
+            smoother = new C2SkinSmooth(renderRows, layout != null ? layout.RefinedTriangles : definition.Triangles, skin, bind);
+        }
+
+        // After the solve: the new rows follow their corners, everything is pushed out of
+        // fingers and props, and the dent is evened out.
+        void FinishSkin(float[] output, float[] renderNative)
+        {
+            if (layout != null)
+            {
+                C2BreastSubdivision.Expand(layout, renderNative, output);
+                if (colliders.SdfCount > 0) ProjectSkin(output, addedIds, addedNodes, addedIds.Length);
+                if (colliders.CapsuleCount > 0 && C2FastSoftSolver.CapsuleOneSided)
+                    solver.ProjectSkinOnCapsules(output, addedIds, addedNodes, colliders, Math.Max(0f, SkinMargin) * .5f, addedIds.Length);
+            }
+            if (SmoothDents && smoother != null && (colliders.CapsuleCount > 0 || colliders.SdfCount > 0))
+                smoother.Apply(output, renderNative, rowNodes, delegate(float[] o, int[] pi, int[] pn, int pc)
+                {
+                    if (colliders.SdfCount > 0) ProjectSkin(o, pi, pn, pc);
+                    if (colliders.CapsuleCount > 0 && C2FastSoftSolver.CapsuleOneSided) solver.ProjectSkinOnCapsules(o, pi, pn, colliders, Math.Max(0f, SkinMargin) * .5f, pc);
+                });
+        }
+
+        void ProjectSkin(float[] output)
+        { if (simulatedSourceVertexIds != null) ProjectSkin(output, simulatedSourceVertexIds, skinNodes, simulatedSourceVertexIds.Length); }
+
+        // The first `count` rows of ids (nodes: their solver node).
+        void ProjectSkin(float[] output, int[] ids, int[] nodes, int count)
+        {
+            if (ids == null) return;
+            bool oneSided = C2FastSoftSolver.OneSided && nodes != null && nodes.Length >= count;
             float limit = C2FastSoftSolver.OutwardLimit;
             C2FastColliders c = colliders; float margin = Math.Max(0f, SkinMargin) * .5f;
             float[] B = c.SdfBounds, R = c.SdfPose;
-            for (int q = 0; q < ids.Length; ++q)
+            for (int q = 0; q < count; ++q)
             {
                 int a = ids[q] * 3; if (a < 0 || a + 2 >= output.Length) continue;
                 float px = output[a], py = output[a + 1], pz = output[a + 2];

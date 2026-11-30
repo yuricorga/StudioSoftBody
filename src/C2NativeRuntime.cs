@@ -45,7 +45,7 @@ namespace StudioSoftBody
 
         internal static IC2DeformationFactory CreateFactory()
         {
-            return new C2FastSoftFactory(BankPath());
+            return new C2FastSoftRefinedFactory(BankPath());
         }
     }
 }
