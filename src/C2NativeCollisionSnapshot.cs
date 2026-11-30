@@ -454,7 +454,7 @@ namespace StudioSoftBody
             Matrix4x4 matrix = source.transform.localToWorldMatrix;
             if (cached != null && cached.Frame != null && ReferenceEquals(cached.Source, source) && !(source is MeshCollider) &&
                 cached.FrameSerial == serial - 1 && cached.FrameAge < FrameReuseLimit && SameMatrix(matrix, cached.FrameMatrix) &&
-                source.contactOffset.Equals(cached.Frame.ContactOffset) && world.IsOwnHandContact(source) == cached.FrameOwnHand &&
+                ContactOffsetOf(world, source).Equals(cached.Frame.ContactOffset) && world.IsOwnHandContact(source) == cached.FrameOwnHand &&
                 SamePrimitive(source, cached.Frame.RawPrimitiveParameters))
             {
                 cached.FrameAge++; cached.FrameSerial = serial; cached.Seen = serial; rigidCacheHits++; frameReuses++;
@@ -615,13 +615,18 @@ namespace StudioSoftBody
             }
             cached.Seen = serial;
             if (!ReferenceEquals(cached.Path, sourcePath)) { cached.Path = sourcePath; cached.Name = objectName; cached.PathParent = parent; cached.PathAge = 0; }
-            float offset = source.contactOffset;
+            float offset = ContactOffsetOf(world, source);
             if (!Finite(offset)) throw new InvalidOperationException("invalid contact offset");
             C2NativeCollisionFrame result = new C2NativeCollisionFrame(geometry, full, pose, offset, affine, error, primitive);
             cached.Frame = meshCollider == null ? result : null; cached.FrameMatrix = matrix; cached.FrameSerial = serial; cached.FrameAge = 0;
             cached.FrameOwnHand = world.IsOwnHandContact(source);
             return result;
         }
+        // Contacts add a collider's contact offset to its radius (Studio items). The own-hand
+        // proxies are measured skin radii: Unity's default 1 cm offset would hold the breast a
+        // centimetre off every finger and lift fingertips past the one-sided finger limit.
+        private static float ContactOffsetOf(C2Environment world, Collider source)
+        { return world.IsOwnHandContact(source) ? 0f : source.contactOffset; }
         private static bool SameMatrix(Matrix4x4 a, Matrix4x4 b)
         {
             return a.m00.Equals(b.m00) && a.m01.Equals(b.m01) && a.m02.Equals(b.m02) && a.m03.Equals(b.m03) &&

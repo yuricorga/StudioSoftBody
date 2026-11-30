@@ -438,3 +438,23 @@ Testers saw 60 FPS drop to about 40 at Breast skin detail 1. Measured on the sam
   row reads shared inputs and writes only its own slots, so results match the serial
   loop exactly; the lowest failing row still gives the same rejection message.
   CPUs with fewer than 5 threads keep the serial loop.
+
+## 0.4.2: own fingers touch the skin
+
+Testers saw a girl's own fingers move her breast without touching it, from about a
+centimetre away (Kashima scene, right hand over a very large breast).
+
+- Her own hand is sent to the solver as invisible capsule colliders with measured skin
+  radii. The collider snapshot adds every collider's contact offset to its radius, which
+  is right for Studio items, but Unity's default offset is 1 cm. Fingertips of 3.4 mm
+  reached the solver as 13.4 mm, the palm 9.3 mm as 19.3 mm, so the skin was held about
+  1 cm off every finger. It also lifted fingertips over the 12 mm one-sided finger
+  limit, so they pressed as plain round capsules. The "Show contact shapes" view drew the
+  measured radius and looked right. Own-hand proxies now add no contact offset.
+  Measured after the fix: solver radii 3.1-9.3 mm, skin next to the hand moved 6 mm on
+  average instead of 42 mm.
+- Other characters' thumbs: the thumb base was one capsule from the thick ball of the
+  thumb to the slim knuckle (14.5 mm on a male hand). It is now two halves, each
+  measured from its own skin.
+- The F9 panel waits for Studio to finish loading, so a panel left open no longer shows
+  over the loading screen.

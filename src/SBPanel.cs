@@ -45,7 +45,7 @@ namespace StudioSoftBody
                 bool held=Input.GetMouseButton(0)||Input.GetMouseButton(1)||Input.GetMouseButton(2);
                 if(!held)pointerCapture=false;
                 if(closeFrame==Time.frameCount)return true;
-                if(!owner.Visible)return pointerCapture;
+                if(!owner.Visible||!window.gameObject.activeSelf)return pointerCapture;
                 bool over=RectTransformUtility.RectangleContainsScreenPoint(window,Input.mousePosition,null);
                 if(over&&(Input.GetMouseButtonDown(0)||Input.GetMouseButtonDown(1)||Input.GetMouseButtonDown(2)))pointerCapture=true;
                 return over||pointerCapture;
@@ -267,8 +267,10 @@ namespace StudioSoftBody
         internal void Tick()
         {
             if(disposed||owner==null)return;
-            window.gameObject.SetActive(owner.Visible);
-            if(!owner.Visible)return;
+            // The shown state is saved; wait for Studio itself before drawing over its loading screen.
+            bool show=owner.Visible&&KKAPI.Studio.StudioAPI.StudioLoaded;
+            window.gameObject.SetActive(show);
+            if(!show)return;
             if(Time.unscaledTime<refresh)return;refresh=Time.unscaledTime+.2f;
             selection.text="Selected: "+CompactName(owner.SelectedName,42)+"\nActive "+owner.ActiveCount+"/2: "+CompactName(owner.ActiveNames,40)+"\nFocus: "+CompactName(owner.ActiveName,42);
             enable.interactable=SBInputGuard.Ready;

@@ -23,6 +23,7 @@ namespace StudioSoftBody
             internal Transform A, B;        // joints; B null for a sphere
             internal Vector3 LocalA;         // offset in A's local space (slab side, sphere centre)
             internal float Radius;
+            internal float U0, U1 = 1f;      // the part of the A-B segment it covers (a tapering bone gets several)
             internal Renderer Gate;         // shown only while this renderer is visible (penis)
             internal int Group;             // measurement source: 0 body, 1 face, 2 penis, 3 testicles
             internal bool Slab, Sphere;
@@ -62,7 +63,7 @@ namespace StudioSoftBody
                     Vector3 a, b;
                     if (cap.Sphere) { a = b = cap.A.TransformPoint(cap.LocalA); }
                     else if (cap.Slab) { Vector3 off = cap.A.TransformVector(cap.LocalA); a = cap.A.position + off; b = cap.B.position + off; }
-                    else { a = cap.A.position; b = cap.B.position; }
+                    else { Vector3 pa = cap.A.position, pb = cap.B.position; a = Vector3.LerpUnclamped(pa, pb, cap.U0); b = Vector3.LerpUnclamped(pa, pb, cap.U1); }
                     float r = cap.Radius;
                     Vector3 lo = Vector3.Min(a, b) - new Vector3(r, r, r), hi = Vector3.Max(a, b) + new Vector3(r, r, r);
                     if (hi.x < query.min.x || lo.x > query.max.x || hi.y < query.min.y || lo.y > query.max.y || hi.z < query.min.z || lo.z > query.max.z) continue;
@@ -117,7 +118,18 @@ namespace StudioSoftBody
                 seg("cf_j_forearm01_" + s, "cf_j_hand_" + s, 0);
                 seg("cf_j_hand_" + s, "cf_j_middle01_" + s, 0);
                 foreach (string f in new[] { "thumb", "index", "middle", "ring", "little" })
-                    for (int k = 1; k <= 3; ++k) seg("cf_j_" + f + "0" + k + "_" + s, "cf_j_" + f + "0" + (k + 1) + "_" + s, 0);
+                    for (int k = 1; k <= 3; ++k)
+                    {
+                        string ja = "cf_j_" + f + "0" + k + "_" + s, jb = "cf_j_" + f + "0" + (k + 1) + "_" + s;
+                        if (f != "thumb" || k != 1) { seg(ja, jb, 0); continue; }
+                        // The thumb base runs from the thick ball of the thumb to a slim knuckle; one
+                        // radius for the whole bone holds skin far off the knuckle in a pinch. Two
+                        // halves, each measured from its own skin.
+                        Transform ta = J(ja), tb = J(jb);
+                        if (ta == null || tb == null || (ta.position - tb.position).magnitude <= .01f) continue;
+                        c.Caps.Add(new Cap { A = ta, B = tb, Group = 0, U0 = 0f, U1 = .5f });
+                        c.Caps.Add(new Cap { A = ta, B = tb, Group = 0, U0 = .5f, U1 = 1f });
+                    }
                 seg("cf_j_thigh00_" + s, "cf_j_leg01_" + s, 0);
                 seg("cf_j_leg01_" + s, "cf_j_leg03_" + s, 0);
                 seg("cf_j_foot_" + s, "cf_j_toes_" + s, 0);
@@ -199,7 +211,9 @@ namespace StudioSoftBody
                     if (cap.Sphere) off = p - a;
                     else
                     {
-                        Vector3 ab = cap.B.position - a; float u = Mathf.Clamp01(Vector3.Dot(p - a, ab) / ab.sqrMagnitude);
+                        Vector3 b = cap.B.position;
+                        if (!cap.Slab) { Vector3 full = b - a; b = a + full * cap.U1; a = a + full * cap.U0; }
+                        Vector3 ab = b - a; float u = Mathf.Clamp01(Vector3.Dot(p - a, ab) / ab.sqrMagnitude);
                         off = p - (a + ab * u);
                     }
                     float d = off.magnitude; if (d < bd) { bd = d; best = i; bo = off; }

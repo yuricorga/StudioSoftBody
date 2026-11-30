@@ -1,10 +1,12 @@
-# Studio Soft Body 0.4.1 (prototype test build)
+# Studio Soft Body 0.4.2 (prototype test build)
 
 Soft, physically simulated breasts for **Koikatsu CharaStudio**. Hands, other
 characters, Studio items and the other breast press, squeeze and dent the skin, and the
 tissue keeps its volume. Her own bra and top dent along with the skin.
 
-This is a **prototype test build**. New in 0.4.1: it runs much faster, about 60 FPS at
+This is a **prototype test build**. New in 0.4.2: her own fingers touch the skin instead
+of pushing the breast from about 1 cm away; another character's thumb fits its skin better;
+the F9 panel no longer shows over Studio's loading screen. New in 0.4.1: it runs much faster, about 60 FPS at
 Breast skin detail 1 where 0.4.0 gave about 40 (the per-vertex work now uses spare CPU
 threads). New in 0.4.0: finer breast skin, so fingers leave rounded dents instead of
 flat facets. Please report what looks wrong (see the end of this
