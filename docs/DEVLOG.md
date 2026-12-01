@@ -526,3 +526,44 @@ window in KKAPI's skin (`IMGUIUtils.SolidBackgroundGuiSkin`, `DragResizeEatWindo
   Paint, Inspect. Brush radius is in centimetres.
 - See-through: `[Interface] Panel opacity` (0.2 to 1, slider at the bottom of the panel)
   fades the backgrounds of the window and its controls; text stays solid.
+
+## 0.4.5: penis accessories and loose Studio cocks
+
+Tester reports (CanisWolfred): the "Magic Johnson" Studio item and the [ante] SoS Cock
+(Soft) crotch accessory. Reproduced in Studio with Kashima and Boyfriend-Kun Large; probes
+in `softbody-video/johnson.py`, output in `johnson-report.txt`.
+
+- SoS Cock flattened while the soft body was on. `C2.MeasuredCharacter` volumes
+  (`C2CharacterGeometry.CreateVolume`) and `C2.CharacterContact` capsules
+  (`C2Environment.AddCharacterPart`) were parented under the other character's bones,
+  including the accessory's DynamicBone chain (`base`, `shaft_1..4`, `balls*`). DynamicBone
+  takes every child under its root as a chain particle, so the extra children collapsed the
+  chain. Both are now unparented scene objects (same names, `HideAndDontSave`, layer 2)
+  that copy their bone's position, rotation and lossy scale when enabled.
+- The attached SoS cock did not push her breasts. With "Other characters as simple
+  capsules" on (default), other characters are `C2BoneCapsules`, built from known bone
+  names: body, face and the `cm_J_dan` penis. Penis accessories have their own rig. Any
+  skinned mesh in an accessory slot under `a_n_kokan`, `a_n_dan` or `a_n_ana` now gets a
+  capsule per skinned bone and its nearest skinned parent, plus a sphere on each end bone,
+  measured from its mesh like the body and placed from the live bones every frame, so
+  they follow its DynamicBone sway. SoS Cock Soft: 12 capsules (shaft to glans, balls).
+  Pressed 3 cm into the shaft: 6 skin vertices more than 2 mm inside its capsules
+  (deepest 2.7 mm) with the soft body on; 90 (deepest 9.7 mm, balls) off.
+- With capsules off, `C2CharacterContactMeshes` skipped every accessory (`ca_slot`) and
+  every mesh not weighted to `cf_j_`/`cm_j_` bones. Crotch accessories are now captured
+  too. Its baked skinned meshes were also placed with `localToWorldMatrix`, scaling them
+  twice (Unity 5.6 `BakeMesh` already includes the renderer scale); they now use
+  position and rotation only. Body renderers have unit scale, so they are unchanged.
+- A clothes change rebuilds accessories with new bones, and the capsules were only
+  re-measured when the body mesh changed, so the cock stopped pressing until the soft
+  body was re-enabled. The capsule rescan (every 2 s) now also compares the crotch
+  accessory renderers and meshes. The attach points are found once per character.
+- Loose Studio cocks (Magic Johnson, the SoS Studio item) did not press. A skinned item is
+  rebaked every frame while it moves, and its prop distance grid is keyed to that exact
+  vertex array, so the grid was always still building. Skinned Studio items within 6 m now
+  get the same rig capsules as a penis accessory (up to 4 meshes, 24 capsules each);
+  an item without a rig is measured once and costs nothing after.
+- Magic Johnson's own collision proxy was 80x too large (the renderer scale was applied
+  on top of `BakeMesh`), and re-assigning the same `Mesh` to a `MeshCollider` that had
+  been queried left it empty every other rebake. The skin proxy is scaled by the inverse
+  renderer scale and rebakes alternate between two meshes.

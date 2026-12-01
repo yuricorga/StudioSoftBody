@@ -235,7 +235,7 @@ namespace StudioSoftBody
                                 triangles+indices.Length/3>MaxCaptureTriangles)throw new InvalidOperationException("invalid/oversized character topology");
                             float[] packed=PackPosedVertices(points,"nonfinite posed character vertex");
                             output.Add(new C2CharacterContactMesh(renderer.GetInstanceID(),mesh.GetInstanceID(),Path(renderer.transform),
-                                source.Skin!=null,packed,indices,renderer.transform.localToWorldMatrix,actor.Id,-1,false,null));
+                                source.Skin!=null,packed,indices,PoseMatrix(source,renderer),actor.Id,-1,false,null));
                             captured++;if(source.Skin!=null)skinned++;vertices+=points.Count;triangles+=indices.Length/3;
                         }
                         catch(Exception error){complete=false;failed++;exclusions.Add("character "+actor.Id+"/"+renderer.name+": "+error.GetType().Name+": "+error.Message);}
@@ -308,7 +308,7 @@ namespace StudioSoftBody
                 throw new InvalidOperationException("invalid/oversized shared character topology");
             float[] packed=PackPosedVertices(points,"nonfinite shared posed character vertex");
             return new C2CharacterContactMesh(renderer.GetInstanceID(),mesh.GetInstanceID(),Path(renderer.transform),source.Skin!=null,
-                packed,indices,renderer.transform.localToWorldMatrix,actor.Id,C2SharedSceneCapture.GetOwnerSlot(actor.Id,actor.Root),false,null);
+                packed,indices,PoseMatrix(source,renderer),actor.Id,C2SharedSceneCapture.GetOwnerSlot(actor.Id,actor.Root),false,null);
         }
         private static float[] PackPosedVertices(List<Vector3> points,string nonfiniteReason)
         {
@@ -379,25 +379,51 @@ namespace StudioSoftBody
         }
         private static bool NearActor(Actor actor,Vector3 centre)
         {return actor.Root!=null&&Finite(actor.Root.position)&&(actor.Root.position-centre).sqrMagnitude<=Radius*Radius;}
+        // Unity 5.6 BakeMesh output already carries the renderer's own scale
+        // (world size in the renderer's position/rotation frame), so a baked
+        // skinned mesh must not be multiplied by lossyScale a second time.
+        // Unit-scale body renderers are unchanged; scaled accessories were not.
+        private static Matrix4x4 PoseMatrix(Source source,Renderer renderer)
+        {
+            Transform t=renderer.transform;
+            return source.Skin!=null?Matrix4x4.TRS(t.position,t.rotation,Vector3.one):t.localToWorldMatrix;
+        }
         private static bool Excluded(Transform transform)
         {
             if(transform.GetComponent<GuideBase>()!=null||transform.GetComponent<ParticleSystem>()!=null)return true;
             string name=(transform.name??"").ToLowerInvariant();
-            return name.StartsWith("c2.")||name.IndexOf("hair")>=0||
-                name.IndexOf("accessor")>=0||name.IndexOf("ca_slot")>=0||name.StartsWith("acs_")||name.StartsWith("ca_");
+            if(name.StartsWith("c2.")||name.IndexOf("hair")>=0)return true;
+            bool accessory=name.IndexOf("accessor")>=0||name.IndexOf("ca_slot")>=0||name.StartsWith("acs_")||name.StartsWith("ca_");
+            return accessory&&!CrotchAccessory(transform);
+        }
+        // Accessories stay out of character contact, except ones attached at the
+        // crotch: penis accessories (SoS Cock and similar) replace the body part
+        // and must push like it. Bounded parent walk; read-only.
+        private static bool CrotchAccessory(Transform transform)
+        {
+            int depth=0;
+            for(Transform t=transform.parent;t!=null&&depth++<6;t=t.parent)
+            {
+                string name=t.name??"";
+                if(name=="a_n_kokan"||name=="a_n_ana"||name=="a_n_dan")return true;
+            }
+            return false;
         }
         private static bool BodySource(Actor actor,Renderer renderer)
         {
             if(actor.Root==null||renderer==null||
                 renderer.transform!=actor.Root&&!renderer.transform.IsChildOf(actor.Root))return false;
-            int depth=0;
+            int depth=0;bool crotch=false;
             for(Transform t=renderer.transform;t!=null;t=t.parent)
             {
                 if(++depth>128||Excluded(t))return false;
+                string part=(t.name??"").ToLowerInvariant();
+                if((part.IndexOf("ca_slot")>=0||part.IndexOf("accessor")>=0)&&CrotchAccessory(t))crotch=true;
                 ChaControl character=t.GetComponent<ChaControl>();
                 if(character!=null&&!ReferenceEquals(character,actor.Character.charInfo))return false;
                 if(t==actor.Root)break;
             }
+            if(crotch)return true;
             if(actor.Character.charInfo.objClothes!=null)
                 foreach(GameObject clothes in actor.Character.charInfo.objClothes)
                     if(clothes!=null&&renderer.transform.IsChildOf(clothes.transform))return true;

@@ -7,7 +7,9 @@ skin. The tissue keeps its volume, and her own bra and top dent along with it. W
 nothing touches the breasts the simulation sleeps, and the game's own breast physics, or
 those of a bone-physics plugin, are shown unchanged.
 
-> **Status: prototype test build (0.4.4).** 0.4.4 has a new panel (sliders you can also type
+> **Status: prototype test build (0.4.5).** 0.4.5 fixes penis accessories (SoS Cock and
+> similar): they no longer go flat and they press her breasts, and loose Studio cocks press
+> too. 0.4.4 has a new panel (sliders you can also type
 > into, Reset buttons, help on hover, see-through, a Studio toolbar button), her own arms
 > touch her breasts, hidden characters no longer press, and new props are ready sooner.
 > 0.4.3 adds version info to the DLL (fewer antivirus

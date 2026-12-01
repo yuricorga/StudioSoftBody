@@ -48,7 +48,8 @@ namespace StudioSoftBody
             internal MeshFilter Filter;
             internal Renderer Renderer;
             internal SkinnedMeshRenderer Skin;
-            internal Mesh Mesh, Baked;
+            // Baked is the mesh the proxy holds; Spare receives the next bake.
+            internal Mesh Mesh, Baked, Spare;
             internal MeshCollider Proxy;
             internal int Id, Seen, ItemId;
             internal float NextBake;
@@ -58,6 +59,8 @@ namespace StudioSoftBody
             internal float[] BlendWeights;
             internal Transform PoseRoot, SourceParent;
             internal ItemRecord Owner;
+            // Renderer lossy scale the skin proxy was fitted to (see FitSkinProxy).
+            internal Vector3 BakeScale;
             internal bool HasPoseSnapshot, ValidationValid;
             internal int ValidationFrame = -1, IdentityGeneration = -1;
         }
@@ -543,9 +546,12 @@ namespace StudioSoftBody
         private void AddCharacterPart(CharacterRecord owner, Transform start, Transform end, float radius)
         {
             if (start == null || end == null || start == end || !Finite(start.position) || !Finite(end.position)) return;
+            // Not parented under the other character (DynamicBone chains adopt
+            // children; see C2CharacterGeometry.CreateVolume). Placed in world
+            // space by EnableCharacterQueries.
             GameObject obj = new GameObject("C2.CharacterContact");
             obj.hideFlags = HideFlags.HideAndDontSave; obj.layer = 2;
-            obj.transform.SetParent(start, false);
+            obj.transform.position = start.position;
             CapsuleCollider proxy = obj.AddComponent<CapsuleCollider>(); proxy.enabled = false; proxy.direction = 1;
             CharacterPart part = new CharacterPart { Start = start, End = end, Proxy = proxy, Radius = Mathf.Clamp(radius, .015f, .26f) };
             owner.Parts.Add(part);
@@ -587,7 +593,7 @@ namespace StudioSoftBody
                         (scale - part.LastScale).sqrMagnitude > .00000001f || Mathf.Abs(size - part.LastSize) > .0001f ||
                         Vector3.Dot(t.up, span.normalized) < .99999f)
                     {
-                        t.localScale = new Vector3(1f / Mathf.Max(.001f, Mathf.Abs(scale.x)), 1f / Mathf.Max(.001f, Mathf.Abs(scale.y)), 1f / Mathf.Max(.001f, Mathf.Abs(scale.z)));
+                        t.localScale = Vector3.one;
                         t.position = (a + b) * .5f; t.rotation = Quaternion.FromToRotation(Vector3.up, span.normalized);
                         float radius = part.Radius * size, height = span.magnitude + radius * 2f;
                         if (Mathf.Abs(part.Proxy.radius - radius) > .00005f) part.Proxy.radius = radius;
@@ -1462,7 +1468,7 @@ namespace StudioSoftBody
                     Mesh = mesh, Skin = skin, Baked = baked, Proxy = collider, Seen = generation, Id = id,
                     ItemId = owner == null ? -1 : owner.Id, Owner = owner, NextBake = Time.unscaledTime + SkinRefreshDelay(),
                     SourceParent = renderer.transform.parent };
-                if (skin != null) { RefreshSkinLayout(surface); CaptureSkinPose(surface); }
+                if (skin != null) { FitSkinProxy(surface); RefreshSkinLayout(surface); CaptureSkinPose(surface); }
                 surfaces.Add(surface);
                 byFilter[id] = surface;
                 proxyIds.Add(collider.GetInstanceID());
@@ -1544,18 +1550,40 @@ namespace StudioSoftBody
             surface.HasPoseSnapshot = true;
         }
 
+        // SkinnedMeshRenderer.BakeMesh already applies the renderer's own scale
+        // (vertices come out in its position/rotation frame at world size). The
+        // proxy is a child of that renderer, so without this it is scaled twice:
+        // an item whose mesh node is scaled 80x got a collision copy 80x too big.
+        private static void FitSkinProxy(Surface surface)
+        {
+            Vector3 scale = surface.Renderer.transform.lossyScale;
+            surface.Proxy.transform.localScale = new Vector3(1f / Mathf.Max(.0001f, Mathf.Abs(scale.x)),
+                1f / Mathf.Max(.0001f, Mathf.Abs(scale.y)), 1f / Mathf.Max(.0001f, Mathf.Abs(scale.z)));
+            surface.BakeScale = scale;
+        }
+
         private bool Rebake(Surface surface)
         {
             try
             {
                 RefreshSkinLayout(surface);
                 long bakeStarted = Stopwatch.GetTimestamp(); totalBakes++;
-                try { surface.Skin.BakeMesh(surface.Baked); }
+                // Bake into the spare mesh and hand the collider a different
+                // instance. Clearing and re-assigning the same instance left
+                // the collider empty on every other re-bake once it had been
+                // enabled for a query (Unity 5.6), so a moving skinned item
+                // lost its contact half the time.
+                if (surface.Spare == null)
+                { surface.Spare = new Mesh(); surface.Spare.name = "C2.PropContactSnapshot"; surface.Spare.hideFlags = HideFlags.HideAndDontSave; }
+                Mesh next = surface.Spare;
+                try { surface.Skin.BakeMesh(next); }
                 finally { bakeLastMs = ElapsedMilliseconds(bakeStarted); bakeMaxMs = Math.Max(bakeMaxMs, bakeLastMs); }
-                if (surface.Baked.vertexCount == 0) return false;
+                if (next.vertexCount == 0) return false;
                 long cookStarted = Stopwatch.GetTimestamp(); totalCooks++;
-                try { surface.Proxy.sharedMesh = null; surface.Proxy.sharedMesh = surface.Baked; }
+                try { surface.Proxy.sharedMesh = next; }
                 finally { cookLastMs = ElapsedMilliseconds(cookStarted); cookMaxMs = Math.Max(cookMaxMs, cookLastMs); }
+                if (surface.Proxy.sharedMesh != next) return false;
+                surface.Spare = surface.Baked; surface.Baked = next;
                 CaptureSkinPose(surface);
                 surface.NextBake = Time.unscaledTime + SkinRefreshDelay();
                 geometryRevision++;
@@ -1591,6 +1619,12 @@ namespace StudioSoftBody
             if (surface.ItemId >= 0 && (owner == null || owner.Id != surface.ItemId)) return false;
             Mesh current = surface.Skin != null ? surface.Skin.sharedMesh : surface.Filter != null ? surface.Filter.sharedMesh : null;
             if (current == null || current != surface.Mesh) return false;
+            if (surface.Skin != null && (source.lossyScale - surface.BakeScale).sqrMagnitude > 1e-8f * Mathf.Max(1f, surface.BakeScale.sqrMagnitude))
+            {
+                // Rescaled item: bones scale with the renderer, so the
+                // bone-relative pose looks unchanged, but the bake grows.
+                FitSkinProxy(surface); surface.HasPoseSnapshot = false; surface.NextBake = 0f;
+            }
             surface.ValidationValid = true;
             // Proxy is a zero-offset child; transformed/moving furniture is current.
             return true;
@@ -1609,6 +1643,7 @@ namespace StudioSoftBody
                 UnityEngine.Object.Destroy(surface.Proxy.gameObject);
             }
             if (surface.Baked != null) UnityEngine.Object.Destroy(surface.Baked);
+            if (surface.Spare != null) UnityEngine.Object.Destroy(surface.Spare);
         }
 
         private bool IgnoredBranch(Transform t)

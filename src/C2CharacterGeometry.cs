@@ -270,8 +270,12 @@ namespace StudioSoftBody
             Bounds bounds = group.Bounds;
             Vector3 size = bounds.size, extents = bounds.extents;
             if (!Finite(size) || size.sqrMagnitude < .00001f || size.magnitude > 4f) return false;
+            // Never parent under the other character: an accessory's DynamicBone
+            // treats every child below its root as part of the chain, and an
+            // extra child collapsed soft-penis accessories (SoS Cock Soft) flat.
+            // The volume follows its bone in Enable instead.
             GameObject item = new GameObject("C2.MeasuredCharacter"); item.hideFlags = HideFlags.HideAndDontSave; item.layer = 2;
-            item.transform.SetParent(group.Bone, false);
+            FollowBone(item.transform, group.Bone);
             int axis = size.y >= size.x && size.y >= size.z ? 1 : size.x >= size.z ? 0 : 2;
             float along = size[axis], cross = Mathf.Max(size[(axis + 1) % 3], size[(axis + 2) % 3]);
             Collider collider;
@@ -312,11 +316,21 @@ namespace StudioSoftBody
                         float radius = volume.Extent * Mathf.Max(Mathf.Abs(scale.x), Mathf.Max(Mathf.Abs(scale.y), Mathf.Abs(scale.z)));
                         float range = 2.25f + radius;
                         if ((volume.Anchor.TransformPoint(volume.LocalCentre) - position).sqrMagnitude > range * range) continue;
+                        FollowBone(volume.Collider.transform, volume.Anchor);
                         volume.Collider.enabled = true; scope.Add(volume.Collider); enabled++;
                     }
                 }
             }
             return enabled;
+        }
+
+        // Copies the bone's pose onto an unparented volume (same frame the old
+        // child had, apart from shear under non-uniformly scaled parents).
+        private static void FollowBone(Transform volume, Transform bone)
+        {
+            volume.position = bone.position; volume.rotation = bone.rotation;
+            Vector3 scale = bone.lossyScale;
+            if (Finite(scale)) volume.localScale = scale;
         }
 
         internal bool HasBodyCoverage(int id, Vector3 position)

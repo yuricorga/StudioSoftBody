@@ -1,10 +1,12 @@
-# Studio Soft Body 0.4.4 (prototype test build)
+# Studio Soft Body 0.4.5 (prototype test build)
 
 Soft, physically simulated breasts for **Koikatsu CharaStudio**. Hands, other
 characters, Studio items and the other breast press, squeeze and dent the skin, and the
 tissue keeps its volume. Her own bra and top dent along with the skin.
 
-This is a **prototype test build**. New in 0.4.4: a new panel, in the same style as other
+This is a **prototype test build**. New in 0.4.5: penis accessories such as the SoS Cock
+no longer go flat while the soft body is on, and they press her breasts, also after a
+clothes change; loose Studio cocks such as Magic Johnson press her breasts too. New in 0.4.4: a new panel, in the same style as other
 Studio plugins, with a slider and a box to type the exact value for every setting, Reset
 buttons, help on hover, a see-through option and a button on Studio's left toolbar; her
 forearms and upper arms press her breasts like her hands do; a character hidden with

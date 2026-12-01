@@ -31,8 +31,12 @@ namespace StudioSoftBody
         sealed class Character
         {
             internal OCIChar Actor; internal Transform Root;
+            internal OCIItem Item;          // a loose Studio item (SoS cock, Magic Johnson): rig capsules only
             internal readonly List<Cap> Caps = new List<Cap>();
             internal int BodyVertices = -1; internal bool Measured;
+            internal string CrotchKey = "";   // crotch accessory skins the caps were measured from
+            internal readonly List<Transform> Mounts = new List<Transform>();   // a_n_kokan etc. (body attach points)
+            internal bool MountsFound;
             internal bool Own;              // the soft body's own character: only her arms (hands are C2Environment's)
         }
         // Her own upper arm starts this far down from the shoulder joint: the shoulder and armpit
@@ -58,7 +62,7 @@ namespace StudioSoftBody
             {
                 if (c.Root == null || !c.Root.gameObject.activeInHierarchy) continue;
                 // Studio's workspace eye hides a character without deactivating it.
-                if (c.Actor == null || c.Actor.charInfo == null || !c.Actor.charInfo.visibleAll) continue;
+                if (c.Item == null && (c.Actor == null || c.Actor.charInfo == null || !c.Actor.charInfo.visibleAll)) continue;
                 if (c.Own && !OwnArms) continue;
                 if ((c.Root.position - query.center).sqrMagnitude > Range * Range) continue;
                 if (!c.Measured) Measure(c);
@@ -90,6 +94,21 @@ namespace StudioSoftBody
             gone.Clear(); foreach (int id in characters.Keys) gone.Add(id);
             foreach (ObjectCtrlInfo info in Studio.Studio.Instance.dicObjectCtrl.Values)
             {
+                OCIItem item = info as OCIItem;
+                if (item != null && item.objectItem != null)
+                {
+                    // Skinned items rebake every frame while they jiggle, which keeps
+                    // their rigid-prop distance grid from ever finishing; they get
+                    // capsules on their own bones like a penis accessory.
+                    int itemId = item.objectItem.GetInstanceID();
+                    if ((item.objectItem.transform.position - centre).sqrMagnitude > Range * Range * 4f) continue;
+                    gone.Remove(itemId);
+                    Character entry;
+                    if (!characters.TryGetValue(itemId, out entry))
+                        characters[itemId] = new Character { Item = item, Root = item.objectItem.transform };
+                    else if (entry.Measured && !Alive(entry)) entry.Measured = false;
+                    continue;
+                }
                 OCIChar actor = info as OCIChar;
                 if (actor == null || actor.charInfo == null) continue;
                 bool isOwn = ReferenceEquals(actor, own);
@@ -104,6 +123,10 @@ namespace StudioSoftBody
                     SkinnedMeshRenderer body = FindSkin(c.Root, "o_body_a");
                     int n = body != null && body.sharedMesh != null ? body.sharedMesh.vertexCount : -1;
                     if (n != c.BodyVertices) c.Measured = false;
+                    // An outfit change rebuilds accessories: a new penis accessory
+                    // (new renderer and bones) must be measured, and caps on the
+                    // destroyed one dropped.
+                    else if (!c.Own && CrotchKey(CrotchSkins(c)) != c.CrotchKey) c.Measured = false;
                 }
             }
             foreach (int id in gone) characters.Remove(id);
@@ -115,9 +138,31 @@ namespace StudioSoftBody
             return null;
         }
 
+        // Caps whose joints or mesh were destroyed (item rebuilt) need a re-measure.
+        static bool Alive(Character c)
+        {
+            foreach (Cap cap in c.Caps)
+                if (cap.A == null || (!cap.Sphere && cap.B == null) || (cap.Gate == null && c.Item != null)) return false;
+            return true;
+        }
+
+        // A loose item: one capsule chain per skinned mesh with a rig. An item
+        // with none is still marked measured (no caps) so it is not searched again.
+        static void MeasureItem(Character c)
+        {
+            List<SkinnedMeshRenderer> skins = new List<SkinnedMeshRenderer>();
+            foreach (SkinnedMeshRenderer r in c.Root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                if (r.sharedMesh != null && r.bones != null && r.bones.Length > 1 && skins.Count < MaxCrotchSkins) skins.Add(r);
+            for (int i = 0; i < skins.Count; ++i) AddRigChain(c, skins[i], CrotchGroup + i);
+            for (int i = 0; i < skins.Count; ++i) MeasureGroup(c, Skin(skins[i], false), CrotchGroup + i, c.Root.right);
+            c.Caps.RemoveAll(cap => !(cap.Radius > .002f));
+            c.Measured = true;
+        }
+
         void Measure(Character c)
         {
             c.Caps.Clear(); c.Measured = false;
+            if (c.Item != null) { MeasureItem(c); return; }
             Dictionary<string, Transform> bone = new Dictionary<string, Transform>();
             foreach (Transform t in c.Root.GetComponentsInChildren<Transform>(true)) if (!bone.ContainsKey(t.name)) bone[t.name] = t;
             Func<string, Transform> J = n => { Transform t; return bone.TryGetValue(n, out t) ? t : null; };
@@ -178,6 +223,9 @@ namespace StudioSoftBody
                 if ((dan[i].Value.position - dan[i + 1].Value.position).magnitude > .005f)
                     c.Caps.Add(new Cap { A = dan[i].Value, B = dan[i + 1].Value, Group = 2, Gate = penis });
             foreach (string s in new[] { "L", "R" }) { Transform t = J("cm_J_dan_f_" + s); if (t != null) c.Caps.Add(new Cap { A = t, Sphere = true, Group = 3, Gate = balls }); }
+            List<SkinnedMeshRenderer> crotch = c.Own ? new List<SkinnedMeshRenderer>() : CrotchSkins(c);
+            c.CrotchKey = CrotchKey(crotch);
+            for (int i = 0; i < crotch.Count; ++i) AddRigChain(c, crotch[i], CrotchGroup + i);
 
             // Measure radii from the skin.
             SkinnedMeshRenderer body = FindSkin(c.Root, "o_body_a");
@@ -198,9 +246,69 @@ namespace StudioSoftBody
                 if (face != null) MeasureGroup(c, Skin(face, false), 1, lateral);
                 if (penis != null) MeasureGroup(c, Skin(penis, false), 2, lateral);
                 if (balls != null) MeasureGroup(c, Skin(balls, false), 3, lateral);
+                for (int i = 0; i < crotch.Count; ++i) MeasureGroup(c, Skin(crotch[i], false), CrotchGroup + i, lateral);
             }
             c.Caps.RemoveAll(cap => !(cap.Radius > .002f));
             c.Measured = c.Caps.Count > 0;
+        }
+
+        // Penis accessories (SoS Cock and similar) attached at the crotch carry
+        // their own rig instead of the cm_J_dan bones. Each gets capsules along
+        // its own skin bones, measured from its mesh like the body and placed
+        // from the live bones every frame, so they follow its DynamicBone sway.
+        const int CrotchGroup = 10, MaxCrotchSkins = 4, MaxRigCaps = 24;
+        static List<SkinnedMeshRenderer> CrotchSkins(Character c)
+        {
+            List<SkinnedMeshRenderer> found = new List<SkinnedMeshRenderer>();
+            // The attach points belong to the body skeleton and survive outfit
+            // changes; find them once (full walk) and again only if one is gone.
+            bool stale = !c.MountsFound;
+            foreach (Transform m in c.Mounts) if (m == null) stale = true;
+            if (stale)
+            {
+                c.Mounts.Clear(); c.MountsFound = true;
+                foreach (Transform t in c.Root.GetComponentsInChildren<Transform>(true))
+                    if (t.name == "a_n_kokan" || t.name == "a_n_dan" || t.name == "a_n_ana") c.Mounts.Add(t);
+            }
+            foreach (Transform t in c.Mounts)
+            {
+                for (int i = 0; i < t.childCount && found.Count < MaxCrotchSkins; ++i)
+                {
+                    Transform slot = t.GetChild(i);
+                    if (!slot.name.StartsWith("ca_slot", StringComparison.Ordinal)) continue;
+                    foreach (SkinnedMeshRenderer r in slot.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                        if (r.sharedMesh != null && r.bones != null && r.bones.Length > 1 && found.Count < MaxCrotchSkins) found.Add(r);
+                }
+            }
+            return found;
+        }
+
+        static string CrotchKey(List<SkinnedMeshRenderer> skins)
+        {
+            string key = "";
+            foreach (SkinnedMeshRenderer r in skins)
+                key += r.GetInstanceID() + ":" + (r.sharedMesh != null ? r.sharedMesh.GetInstanceID() : 0) + ";";
+            return key;
+        }
+
+        static void AddRigChain(Character c, SkinnedMeshRenderer skin, int group)
+        {
+            HashSet<Transform> rig = new HashSet<Transform>();
+            foreach (Transform b in skin.bones) if (b != null) rig.Add(b);
+            HashSet<Transform> parents = new HashSet<Transform>();
+            int added = 0;
+            foreach (Transform b in rig)
+            {
+                // Nearest skinned ancestor (rigs may hold unskinned helpers between).
+                Transform p = b.parent; int up = 0;
+                while (p != null && up++ < 3 && !rig.Contains(p)) p = p.parent;
+                if (p == null || !rig.Contains(p) || (p.position - b.position).magnitude <= .005f) continue;
+                parents.Add(p);
+                if (added++ < MaxRigCaps) c.Caps.Add(new Cap { A = p, B = b, Group = group, Gate = skin });
+            }
+            // End bones (tip, each ball) hold skin past the last segment.
+            foreach (Transform b in rig)
+                if (!parents.Contains(b) && added++ < MaxRigCaps) c.Caps.Add(new Cap { A = b, Sphere = true, Group = group, Gate = skin });
         }
 
         // Her own arm pieces: upper arm (past the shoulder) and forearm.
