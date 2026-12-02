@@ -567,3 +567,29 @@ in `softbody-video/johnson.py`, output in `johnson-report.txt`.
   on top of `BakeMesh`), and re-assigning the same `Mesh` to a `MeshCollider` that had
   been queried left it empty every other rebake. The skin proxy is scaled by the inverse
   renderer scale and rebakes alternate between two meshes.
+
+## 0.4.6: breast to breast, mouths, less work per frame
+
+- Two soft-body characters pressed breast to breast either sank into each other or
+  flattened with a gap. Other characters' busts were 3.2 cm bone capsules (a real breast
+  is about 8 cm), and two soft bodies never saw each other's skin. Each soft body now
+  exports its displayed breast skin (simulated rows, nipples flattened to the middle of
+  their base ring) after `SealFrame` (`SBPlugin.ExchangeBreastSurfaces`); the others get
+  it as `PeerVertices`/`PeerTriangles`, and their bust capsules are dropped
+  (`C2BoneCapsules.SoftPeers`).
+- `C2FastSoftSolver.PreparePeerSeparation`: per surface node, the nearest peer vertex
+  (grid, 1.5 cm cells, ring early exit) and its incident triangles give an overlap. A
+  per-node `PeerCorr` grows by 25% of the overlap while inside, gives back 5% only past a
+  3 mm band, and fades when unseen; the normal is smoothed (30%). Earlier tries that moved
+  targets (exchange of animated shapes, then displayed shapes) phased or looked flat.
+- Pass 3c holds pressed surface nodes (|PeerCorr| >= 0.5 mm) on the plane at their target
+  plus `PeerCorr` along the peer normal; targets and rest shape stay their own, so the
+  tissue keeps its volume and bulges. About 300 held nodes per breast, 2 to 3 ms per frame.
+- The nipples fenced (each pushed past the other) and the contact pumped: flattened peer
+  nipples, the slow give-back and dead band, and the normal smoothing fixed both.
+- Mouths: lips, teeth, tongue and the open mouth are captured as exact face triangles
+  (`MouthPart`), skin behind the face plane is not pushed out of the mouth, and optional
+  suction draws skin in front of the lips toward the cavity (pass 3b).
+- Performance: sparse normals and publication (`C2SoftMeshSparse`), a settle skip once
+  the tissue is back on its animated shape, and characters without breasts (male or flat)
+  leave the global frame.
