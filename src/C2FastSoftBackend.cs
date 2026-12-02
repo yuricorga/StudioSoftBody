@@ -253,6 +253,8 @@ namespace StudioSoftBody
                 if (!(dt >= 0) || float.IsInfinity(dt)) { solver.Reset(); dt = input.Dt; }
                 ReadParameters();
                 BuildColliders(input.CollisionSnapshot, input.Capsules, input.CapsuleCount);
+                colliders.SetMouths(input.Mouths, input.MouthCount, input.MouthSuction);
+                colliders.SetPeers(input.PeerVertices, input.PeerTriangles);
                 solver.Step(refs, dt, parameters, colliders, paused);
                 if (!paused)
                 {
@@ -315,8 +317,10 @@ namespace StudioSoftBody
                 string status = "fast solver " + ms.ToString("F1") + " ms (" + solver.LastMilliseconds.ToString("F1") + " physics), " +
                     solver.LastSubsteps + " substeps, " + solver.LastContacts + " contacts, " +
                     colliders.SphereCount + "/" + colliders.CapsuleCount + "/" + colliders.SdfCount + "/" + colliders.TriangleCount + " sphere/capsule/prop/triangle" + (sdfPending > 0 ? ", " + sdfPending + " prop shapes preparing" : "");
-                return new C2DeformationOutput(input.Instance, input.Generation, input.Sequence, C2DeformationCoordinates.SubmittedWorldPositions,
+                C2DeformationOutput result = new C2DeformationOutput(input.Instance, input.Generation, input.Sequence, C2DeformationCoordinates.SubmittedWorldPositions,
                     output, true, status, ms);
+                result.MovableRows = movableRows;
+                return result;
             }
             catch (Exception error)
             {
@@ -352,6 +356,11 @@ namespace StudioSoftBody
                 p.ElasticityWeights = C2MaterialProfile.CopyWeightsInto(true, p.ElasticityWeights, bank.NodeCount);
                 p.DampingWeights = C2MaterialProfile.CopyWeightsInto(false, p.DampingWeights, bank.NodeCount);
             }
+        }
+
+        static bool MouthPath(string path)
+        {
+            return path != null && path.EndsWith("/cf_O_face", StringComparison.Ordinal);
         }
 
         // Converts the host's collision snapshot into world-space primitives near the breasts.
@@ -411,7 +420,9 @@ namespace StudioSoftBody
                     colliders.AddCapsule(cx - wx, cy - wy, cz - wz, cx + wx, cy + wy, cz + wz, radius);
                     continue;
                 }
-                if (g.DeformingMesh && characterCapsules) continue; // characters come as capsules
+                // Characters come as capsules, except a face (lips, open mouth, teeth, tongue).
+                bool mouthMesh = g.DeformingMesh && characterCapsules && MouthPath(g.SourcePath);
+                if (g.DeformingMesh && characterCapsules && !mouthMesh) continue;
                 float[] local = g.DeformingMesh && frame.DeformingVertices != null ? frame.DeformingVertices : g.RigidVertices;
                 int[] tris = g.RigidTriangles;
                 if (local == null || tris == null || local.Length < 9 || tris.Length < 3) continue;
@@ -448,7 +459,7 @@ namespace StudioSoftBody
                     if (remap[a] < 0) remap[a] = colliders.AddVertex(ax, ay, az);
                     if (remap[b] < 0) remap[b] = colliders.AddVertex(bx, by, bz);
                     if (remap[c] < 0) remap[c] = colliders.AddVertex(cx, cy, cz);
-                    colliders.AddTriangle(remap[a], remap[b], remap[c]);
+                    colliders.AddTriangle(remap[a], remap[b], remap[c], mouthMesh);
                 }
             }
             colliders.BuildGrid(minX, minY, minZ, maxX, maxY, maxZ);
@@ -483,6 +494,7 @@ namespace StudioSoftBody
         internal static bool SmoothDents = true;
         C2RefinedRenderLayout layout; int renderRows;
         int[] addedIds, addedNodes, rowNodes;
+        int[] movableRows;      // render rows the solve can change: breast skin and the added detail rows
         C2SkinSmooth smoother;
         float[] sourceScratch;
 
@@ -504,6 +516,14 @@ namespace StudioSoftBody
                 }
             }
             addedIds = ai.ToArray(); addedNodes = an.ToArray();
+            {
+                bool[] movable = new bool[renderRows];
+                for (int q = 0; q < ids.Length; ++q) if (ids[q] >= 0 && ids[q] < renderRows) movable[ids[q]] = true;
+                for (int r = sourceRows; r < renderRows; ++r) movable[r] = true;
+                var list = new System.Collections.Generic.List<int>();
+                for (int r = 0; r < renderRows; ++r) if (movable[r]) list.Add(r);
+                movableRows = list.ToArray();
+            }
             bool[] skin = new bool[renderRows]; for (int i = 0; i < renderRows; ++i) skin[i] = rowNodes[i] >= 0;
             float[] bind = definition.BindVertices;
             if (layout != null) { bind = new float[renderRows * 3]; layout.Interpolate(definition.BindVertices, 3, bind); }

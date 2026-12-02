@@ -180,7 +180,20 @@ namespace StudioSoftBody
             if(mesh==null||mesh.vertexCount==0)return;
             actor.Sources.Add(id,new Source{Renderer=renderer,Skin=skin,Mesh=mesh,Seen=actor.ScanGeneration});sourceCount++;
         }
+        // Face, teeth and tongue: with the other characters as bone capsules these
+        // are still captured as exact meshes, so lips, the open mouth and the
+        // inside of the mouth follow every expression (the head capsule then
+        // leaves the mouth free).
+        internal static bool MouthPart(Renderer renderer)
+        {
+            string name=renderer!=null?renderer.name:null;
+            // Only the face: teeth and tongue are thin open shells inside the mouth that
+            // drawn-in skin flipped across, back and forth (twitching).
+            return name=="cf_O_face";
+        }
         internal bool Capture(Bounds[] regions,int regionCount,List<C2CharacterContactMesh> output,List<string> exclusions)
+        { return Capture(regions,regionCount,output,exclusions,false); }
+        internal bool Capture(Bounds[] regions,int regionCount,List<C2CharacterContactMesh> output,List<string> exclusions,bool mouthOnly)
         {
             captured=skinned=vertices=triangles=failed=0;captureIssue="complete admitted renderer copies";
             if(disposed||regions==null||regionCount<1||regionCount>regions.Length||output==null||exclusions==null)
@@ -202,6 +215,7 @@ namespace StudioSoftBody
                     {
                         Renderer renderer=source.Renderer;
                         if(renderer==null||!renderer.enabled||!renderer.gameObject.activeInHierarchy||!BodySource(actor,renderer))continue;
+                        if(mouthOnly&&!MouthPart(renderer))continue;
                         if(C2SharedSceneCapture.Active)
                         {
                             try{CaptureShared(actor,source,renderer,regions,regionCount,output);}

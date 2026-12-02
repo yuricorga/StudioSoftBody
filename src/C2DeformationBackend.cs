@@ -133,6 +133,11 @@ namespace StudioSoftBody
         internal readonly C2NativeCollisionSnapshot CollisionSnapshot;
         // Other characters as bone capsules (ax ay az bx by bz r), replacing their meshes.
         internal float[] Capsules; internal int CapsuleCount;
+        // Mouths drawing the skin in (lips xyz, cavity xyz, reach) and the suction strength.
+        internal float[] Mouths; internal int MouthCount; internal float MouthSuction;
+        // Other soft-body characters' breast skin as displayed this frame (their soft result):
+        // world xyz per vertex and outward triangles. Each side holds its skin outside the other.
+        internal float[] PeerVertices; internal int[] PeerTriangles;
         internal C2DeformationInput(long instance, int generation, long sequence, double time,
             float dt, int poseRevision, int blendRevision, float[] nativeWorld, float[] boneMaps,
             C2DeformationMaterialRequest material)
@@ -170,6 +175,9 @@ namespace StudioSoftBody
         internal readonly bool Supported;
         internal readonly string Status;
         internal readonly double SolverMilliseconds;
+        // Optional: the only render rows whose value can differ from the submitted pose
+        // (sorted, immutable, the same array for the backend's lifetime). Null: any row.
+        internal int[] MovableRows;
         internal C2DeformationOutput(long instance, int generation, long sourceSequence,
             C2DeformationCoordinates coordinates, float[] values, bool supported,
             string status, double solverMilliseconds)

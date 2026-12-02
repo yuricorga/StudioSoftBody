@@ -53,6 +53,12 @@ namespace StudioSoftBody
         internal long PendingGlobalCohort {get{return mesh.PendingGlobalCohort;}}
         internal bool GlobalDisplayExpired {get{return mesh.GlobalDisplayExpired;}}
         internal bool GlobalDisplayInvalid {get{return mesh.GlobalDisplayInvalid;}}
+        internal bool GlobalEmpty {get{return mesh.GlobalEmpty;}}
+        internal bool PeerSurface(out float[] vertices,out int[] triangles){return mesh.PeerSurface(out vertices,out triangles);}
+        internal void SetPeerSurfaces(System.Collections.Generic.List<float[]> vertices,System.Collections.Generic.List<int[]> triangles){mesh.SetPeerSurfaces(vertices,triangles);}
+        internal bool NoBreastBody {get{return mesh.NoBreastBody;}}
+        internal bool GlobalSettled {get{return mesh.GlobalSettled;}}
+        internal void AcceptSettled(){mesh.AcceptSettled();}
         internal object PrepareGlobalPublication(long sequence){return mesh.PrepareGlobalPublication(sequence);}
         internal void CommitGlobalPublication(object token){mesh.CommitGlobalPublication(token);}
         internal void AcceptGlobalPublication(object token){mesh.AcceptGlobalPublication(token);}

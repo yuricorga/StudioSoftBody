@@ -69,6 +69,11 @@ namespace StudioSoftBody
             internal Vector3[] Pending, DisplayedDelta;
             internal OwnedCaptureSource OwnedCapture;
             internal int[] SimulatedIds; internal object SimulatedIdsBackend;
+            // Breast skin shown to other soft-body characters: the simulated source rows on some
+            // breast triangle, and those triangles in compact numbering (fixed per domain).
+            internal int[] PeerRows, PeerTriangles; internal int[] PeerIdsKey, PeerTrisKey;
+            // Nipples in that skin (compact rows) and the ring of rows around each nipple's base.
+            internal int[][] PeerNipples, PeerNippleRings;
             // Packed pose buffers returned by consumed submissions (fast backend only).
             internal readonly Stack<float[]> FreePacked=new Stack<float[]>(),FreeBoneMaps=new Stack<float[]>();
             internal readonly Stack<Matrix4x4[]> FreeMatrices=new Stack<Matrix4x4[]>();
@@ -84,6 +89,15 @@ namespace StudioSoftBody
             internal Matrix4x4 BoundsBasis;
             internal CapturedMapValidation CapturedMaps;
             internal MapWeightValidation ProofWeights;
+            // Rows the solver can move (sorted, immutable, from the backend). Every other row's
+            // delta is exactly zero, so per-frame passes visit only these. Null: full passes.
+            internal int[] SparseRows; internal bool SparseDisabled;
+            internal readonly HashSet<Vector3[]> SyncedVertexStages=new HashSet<Vector3[]>(), UncleanDeltaStages=new HashSet<Vector3[]>();
+            internal SparseNormalTopology SparseNormals; internal bool NormalBaselineSparse;
+            internal Vector3[] RefreshZeroDelta;
+            internal int[] SoftRows; internal C2TissueProfiles.VertexProfile[] SoftRowsProfiles;
+            // What the last shared-cohort upload showed: settling compares against it.
+            internal Vector3[] SettleVertices, SettleBase;
         }
         sealed class Submission
         {
@@ -474,7 +488,7 @@ namespace StudioSoftBody
             for(int m=0;m<meshes.Count;m++)
             {
                 Lease mesh=meshes[m];
-                if(mesh.Body&&mesh.CapturedNow)IncludeNativeSoftRegions(mesh.World,mesh.Profiles,collisionRegions,collisionRegionUsed);
+                if(mesh.Body&&mesh.CapturedNow)IncludeNativeSoftRegions(mesh,collisionRegions,collisionRegionUsed);
             }
             int count=0;
             for(int region=0;region<collisionRegions.Length;region++)
@@ -493,6 +507,32 @@ namespace StudioSoftBody
             if(collisionExporter==null)collisionExporter=new C2NativeCollisionSnapshotExporter();
             C2NativeCollisionSnapshot snapshot=collisionExporter.Capture(world,collisionRegions,count,true);
             collisionStatus=snapshot.Status;return snapshot;
+        }
+        // The soft region's rows are fixed per profile array: keep their list and take the
+        // box with plain floats (same box as encapsulating every soft row).
+        static void IncludeNativeSoftRegions(Lease mesh,Bounds[] regions,bool[] used)
+        {
+            Vector3[] native=mesh.World;C2TissueProfiles.VertexProfile[] profiles=mesh.Profiles;
+            if(native==null||profiles==null||native.Length!=profiles.Length){IncludeNativeSoftRegions(native,profiles,regions,used);return;}
+            if(!ReferenceEquals(mesh.SoftRowsProfiles,profiles))
+            {
+                List<int> rows=new List<int>();
+                for(int v=0;v<profiles.Length;v++)if((int)profiles[v].Region-1==0)rows.Add(v);
+                mesh.SoftRows=rows.ToArray();mesh.SoftRowsProfiles=profiles;
+            }
+            int[] soft=mesh.SoftRows;if(soft.Length==0)return;
+            float minX=float.PositiveInfinity,minY=float.PositiveInfinity,minZ=float.PositiveInfinity;
+            float maxX=float.NegativeInfinity,maxY=float.NegativeInfinity,maxZ=float.NegativeInfinity;
+            for(int q=0;q<soft.Length;q++)
+            {
+                Vector3 p=native[soft[q]];
+                if(p.x<minX)minX=p.x;if(p.x>maxX)maxX=p.x;
+                if(p.y<minY)minY=p.y;if(p.y>maxY)maxY=p.y;
+                if(p.z<minZ)minZ=p.z;if(p.z>maxZ)maxZ=p.z;
+            }
+            Bounds box=new Bounds();box.SetMinMax(new Vector3(minX,minY,minZ),new Vector3(maxX,maxY,maxZ));
+            if(!used[0]){regions[0]=box;used[0]=true;}
+            else{Bounds bounds=regions[0];bounds.Encapsulate(box);regions[0]=bounds;}
         }
         static void IncludeNativeSoftRegions(Vector3[] native,C2TissueProfiles.VertexProfile[] profiles,Bounds[] regions,bool[] used)
         {
@@ -760,7 +800,14 @@ namespace StudioSoftBody
                 float[] caps=new float[boneCapsules.Count*7];
                 Array.Copy(boneCapsules.Data,caps,caps.Length);
                 input.Capsules=caps; input.CapsuleCount=boneCapsules.Count;
+                if(boneCapsules.MouthCount>0)
+                {
+                    float[] mouths=new float[boneCapsules.MouthCount*7];
+                    Array.Copy(boneCapsules.Mouths,mouths,mouths.Length);
+                    input.Mouths=mouths; input.MouthCount=boneCapsules.MouthCount; input.MouthSuction=C2BoneCapsules.MouthSuction;
+                }
             }
+            if(globalPrepared&&peerVertices!=null){input.PeerVertices=peerVertices;input.PeerTriangles=peerTriangles;}
             try { mesh.Backend.Submit(input); }
             catch(Exception error)
             { mesh.Submitted.Remove(submission.Sequence); mesh.Status="unsupported Submit: "+error.GetType().Name; if(globalPrepared)globalInvalid=true;else Restore(mesh); InvalidateBackend(mesh); }
@@ -804,15 +851,19 @@ namespace StudioSoftBody
                     double.IsNaN(output.SolverMilliseconds)||double.IsInfinity(output.SolverMilliseconds)||output.SolverMilliseconds<0)
                 { Reject(mesh,"rejected invalid complete-frame layout/diagnostics"); continue; }
                 Vector3[] deltas=TakeDeltaStage(mesh,mesh.Vertices.Length); bool valid=true,anyDelta=false;
+                int[] rows=AcceptSparseRows(mesh,output.MovableRows,deltas.Length);
+                if(rows!=null){if(mesh.UncleanDeltaStages.Remove(deltas))Array.Clear(deltas,0,deltas.Length);}
+                else mesh.UncleanDeltaStages.Add(deltas);
+                int rowCount=rows!=null?rows.Length:deltas.Length;
                 bool provenMaps=submitted.ValidatedMaps!=null&&submitted.ValidatedMaps.Matches(mesh,submitted,deltas.Length);
                 // Rows are independent; chunks keep their own counters and first failure,
                 // and the lowest failing row gives the same rejection as the serial loop.
-                int chunks=C2HostParallel.ChunkCount(deltas.Length);
+                int chunks=C2HostParallel.ChunkCount(rowCount);
                 for(int c=0;c<chunks;c++){consumeFail[c]=int.MaxValue;consumeZero[c]=0;consumeAny[c]=false;}
-                consumeOutput=output;consumeSubmitted=submitted;consumeDeltas=deltas;consumeMesh=mesh;
+                consumeOutput=output;consumeSubmitted=submitted;consumeDeltas=deltas;consumeMesh=mesh;consumeRowList=rows;
                 consumeFast=provenMaps||mesh.Refinement!=null;
-                try { C2HostParallel.For(deltas.Length,chunks,ConsumeRows); }
-                finally { consumeOutput=null;consumeSubmitted=null;consumeDeltas=null;consumeMesh=null; }
+                try { C2HostParallel.For(rowCount,chunks,ConsumeRows); }
+                finally { consumeOutput=null;consumeSubmitted=null;consumeDeltas=null;consumeMesh=null;consumeRowList=null; }
                 int bad=int.MaxValue,badChunk=-1;
                 for(int c=0;c<chunks;c++)
                 {
@@ -833,7 +884,7 @@ namespace StudioSoftBody
             }
         }
         static Lease consumeMesh;static C2DeformationOutput consumeOutput;static Submission consumeSubmitted;
-        static Vector3[] consumeDeltas;static bool consumeFast;
+        static Vector3[] consumeDeltas;static bool consumeFast;static int[] consumeRowList;
         static readonly int[] consumeFail=new int[C2HostParallel.MaxChunks],consumeFailKind=new int[C2HostParallel.MaxChunks];
         static readonly float[] consumeFailDistance=new float[C2HostParallel.MaxChunks];
         static readonly long[] consumeZero=new long[C2HostParallel.MaxChunks];
@@ -841,10 +892,11 @@ namespace StudioSoftBody
         static readonly C2HostParallel.RangeBody ConsumeRows=delegate(int start,int end,int chunk)
         {
             Lease mesh=consumeMesh;C2DeformationOutput output=consumeOutput;Submission submitted=consumeSubmitted;
-            Vector3[] deltas=consumeDeltas;bool fast=consumeFast,any=false;long zero=0;
+            Vector3[] deltas=consumeDeltas;bool fast=consumeFast,any=false;long zero=0;int[] list=consumeRowList;
             bool world=output.Coordinates==C2DeformationCoordinates.SubmittedWorldPositions;
-            for(int v=start;v<end;v++)
+            for(int q=start;q<end;q++)
             {
+                int v=list!=null?list[q]:q;
                 int j=v*3; Vector3 value=new Vector3(output.Values[j],output.Values[j+1],output.Values[j+2]);
                 Vector3 delta, worldDelta;
                 if(world)
@@ -946,11 +998,18 @@ namespace StudioSoftBody
             Vector3[] vertices=StageDisplayVertices(mesh,delta.Length);
             bool any=false;
             {
+                // Sparse: rows outside SparseRows have zero delta, so a stage that already holds
+                // the original rows there needs only the movable rows written.
+                int[] rows=SparseFor(mesh,delta.Length);
+                if(rows!=null&&!mesh.SyncedVertexStages.Contains(vertices))
+                { Array.Copy(mesh.OriginalVertices,vertices,vertices.Length); mesh.SyncedVertexStages.Add(vertices); }
+                int rowCount=rows!=null?rows.Length:vertices.Length;
                 // Rows are independent; the lowest failing row gives the serial loop's rejection.
-                int chunks=C2HostParallel.ChunkCount(vertices.Length);
+                int chunks=C2HostParallel.ChunkCount(rowCount);
                 for(int c=0;c<chunks;c++){publishFail[c]=int.MaxValue;publishAny[c]=false;}
-                publishMesh=mesh;publishDelta=delta;publishOut=vertices;
-                try { C2HostParallel.For(vertices.Length,chunks,PublishRows); } finally { publishMesh=null;publishDelta=publishOut=null; }
+                publishMesh=mesh;publishDelta=delta;publishOut=vertices;publishRowList=rows;
+                try { C2HostParallel.For(rowCount,chunks,PublishRows); } finally { publishMesh=null;publishDelta=publishOut=null;publishRowList=null; }
+                if(rows==null)mesh.SyncedVertexStages.Add(vertices);
                 int bad=int.MaxValue,badChunk=-1;
                 for(int c=0;c<chunks;c++){any|=publishAny[c];if(publishFail[c]<bad){bad=publishFail[c];badChunk=c;}}
                 if(badChunk>=0)
@@ -989,15 +1048,16 @@ namespace StudioSoftBody
                 throw;
             }
         }
-        static Lease publishMesh;static Vector3[] publishDelta,publishOut;
+        static Lease publishMesh;static Vector3[] publishDelta,publishOut;static int[] publishRowList;
         static readonly int[] publishFail=new int[C2HostParallel.MaxChunks],publishFailKind=new int[C2HostParallel.MaxChunks];
         static readonly float[] publishFailDistance=new float[C2HostParallel.MaxChunks];
         static readonly bool[] publishAny=new bool[C2HostParallel.MaxChunks];
         static readonly C2HostParallel.RangeBody PublishRows=delegate(int start,int end,int chunk)
         {
-            Lease mesh=publishMesh;Vector3[] delta=publishDelta,vertices=publishOut;bool any=false;
-            for(int v=start;v<end;v++)
+            Lease mesh=publishMesh;Vector3[] delta=publishDelta,vertices=publishOut;bool any=false;int[] list=publishRowList;
+            for(int q=start;q<end;q++)
             {
+                int v=list!=null?list[q]:q;
                 // Zero bind motion is zero world motion; only the bind sum is left to check.
                 if(Exact(delta[v],Vector3.zero))
                 {
@@ -1069,12 +1129,23 @@ namespace StudioSoftBody
             // Exact zero deformation retains native authored normals, including
             // all original blend-shape normal deltas applied by Unity itself.
             if(!any)return true;
+            SparseNormalTopology sparse=SparseNormalsFor(mesh,delta.Length);
+            if(sparse!=null)
+            {
+                if(!BuildNormalsSparse(mesh,sparse,delta,normals))return false;
+                if(SparseCheck)CheckSparseNormals(mesh,delta,normals);
+                return true;
+            }
+            return BuildNormalsFull(mesh,delta,normals);
+        }
+        bool BuildNormalsFull(Lease mesh,Vector3[] delta,Vector3[] normals)
+        {
             int count=delta.Length;long lap=Stopwatch.GetTimestamp();
             Vector3[] baseline=mesh.NormalBaseline,displayed=mesh.NormalDisplayed;
             // OriginalVertices is lease-owned and replaced, never modified in
             // place, by native refinement. Blend and geometry revisions must both
             // match; a new baseline array also invalidates the geometric cache.
-            if(!mesh.NormalBaselineValid||mesh.NormalBaselineBlendRevision!=mesh.BlendRevision||
+            if(!mesh.NormalBaselineValid||mesh.NormalBaselineSparse||mesh.NormalBaselineBlendRevision!=mesh.BlendRevision||
                 mesh.NormalBaselineGeometryRevision!=mesh.BaselineRevision||!ReferenceEquals(mesh.NormalBaselineSource,mesh.OriginalVertices))
             {
                 mesh.NormalBaselineValid=false;
@@ -1100,7 +1171,7 @@ namespace StudioSoftBody
                     int group=mesh.NormalWeld[v];if(group>=0)mesh.WeldBaseWork[group]+=mesh.NormalBaseWork[v];
                 }
                 mesh.NormalBaselineSource=mesh.OriginalVertices;mesh.NormalBaselineBlendRevision=mesh.BlendRevision;
-                mesh.NormalBaselineGeometryRevision=mesh.BaselineRevision;mesh.NormalBaselineValid=true;normalBaselineBuilds++;
+                mesh.NormalBaselineGeometryRevision=mesh.BaselineRevision;mesh.NormalBaselineValid=true;mesh.NormalBaselineSparse=false;normalBaselineBuilds++;
             }
             Lap(ref lap,5);
             {
@@ -1143,13 +1214,13 @@ namespace StudioSoftBody
             // Each row reads the finished sums and writes only its own normal.
             int chunks=C2HostParallel.ChunkCount(count);
             for(int c=0;c<chunks;c++)normalFail[c]=false;
-            normalMesh=mesh;normalOut=normals;
+            normalMesh=mesh;normalOut=normals;normalRowList=null;
             try { C2HostParallel.For(count,chunks,NormalRows); } finally { normalMesh=null;normalOut=null; }
             Lap(ref lap,9);
             for(int c=0;c<chunks;c++)if(normalFail[c])return false;
             return true;
         }
-        static Lease normalMesh;static Vector3[] normalOut,displayBase,displayDelta,displayOut;
+        static Lease normalMesh;static Vector3[] normalOut,displayBase,displayDelta,displayOut;static int[] normalRowList;
         static readonly bool[] normalFail=new bool[C2HostParallel.MaxChunks],displayFail=new bool[C2HostParallel.MaxChunks];
         static readonly C2HostParallel.RangeBody DisplayRows=delegate(int start,int end,int chunk)
         {
@@ -1161,9 +1232,10 @@ namespace StudioSoftBody
         };
         static readonly C2HostParallel.RangeBody NormalRows=delegate(int start,int end,int chunk)
         {
-            Lease mesh=normalMesh;Vector3[] normals=normalOut;
-            for(int v=start;v<end;v++)
+            Lease mesh=normalMesh;Vector3[] normals=normalOut;int[] list=normalRowList;
+            for(int q=start;q<end;q++)
             {
+                int v=list!=null?list[q]:q;
                 int group=mesh.NormalWeld[v]; bool welded=group>=0&&mesh.WeldCompatible[group];
                 Vector3 old=welded?mesh.WeldBaseWork[group]:mesh.NormalBaseWork[v];
                 Vector3 current=welded?mesh.WeldDeformedWork[group]:mesh.NormalDeformedWork[v];
@@ -1345,8 +1417,10 @@ namespace StudioSoftBody
             if(mesh.BoundsLease&&mesh.BoundsFrame==Time.frameCount&&mesh.BoundsPoseRevision==mesh.PoseRevision&&
                 ReferenceEquals(mesh.BoundsDelta,delta)&&SameSkinMatrix(mesh.BoundsBasis,inverse))
             {boundsDuplicateSkips++;return;}
-            for(int v=0;v<delta.Length;v++)
+            int[] rows=SparseFor(mesh,delta.Length);int rowCount=rows!=null?rows.Length:delta.Length;
+            for(int q=0;q<rowCount;q++)
             {
+                int v=rows!=null?rows[q]:q;
                 // A linear map of zero is zero: it cannot widen the extent.
                 if(Exact(delta[v],Vector3.zero))continue;
                 Vector3 local=inverse.MultiplyVector(Forward(mesh,v,delta[v]));

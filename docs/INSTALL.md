@@ -1,10 +1,14 @@
-# Studio Soft Body 0.4.5 (prototype test build)
+# Studio Soft Body 0.4.6 (prototype test build)
 
 Soft, physically simulated breasts for **Koikatsu CharaStudio**. Hands, other
 characters, Studio items and the other breast press, squeeze and dent the skin, and the
 tissue keeps its volume. Her own bra and top dent along with the skin.
 
-This is a **prototype test build**. New in 0.4.5: penis accessories such as the SoS Cock
+This is a **prototype test build**. New in 0.4.6: two soft-body characters press breast to
+breast, both sides give and bulge around the contact, and the nipples no longer poke through
+each other; another character's lips, open mouth, teeth and tongue touch the breasts with
+their exact shape, and a mouth can gently suck the skin in (option); less work per frame
+while nothing moves, and male or flat characters no longer cost anything. New in 0.4.5: penis accessories such as the SoS Cock
 no longer go flat while the soft body is on, and they press her breasts, also after a
 clothes change; loose Studio cocks such as Magic Johnson press her breasts too. New in 0.4.4: a new panel, in the same style as other
 Studio plugins, with a slider and a box to type the exact value for every setting, Reset
@@ -143,6 +147,8 @@ Not needed: Python, CUDA, Blender, VNGE.
 | Breast skin detail | 1 | 0 uses the body mesh as it is. 1 splits each breast triangle in four (about 4,750 more vertices). 2 splits it in sixteen: sharpest, but costs about 15 ms more per frame. Applies to characters enabled after the change |
 | Her own arms touch her breasts | on | Her forearms and upper arms press her breasts like her hands do (arms squeezing them together, a forearm across or under them). Applies immediately |
 | Smooth dents | on | Rounds the skin around a pressing hand instead of sharp facets. Applies immediately |
+| Mouths | on | Another character's lips, open mouth, teeth and tongue touch the breasts with their exact shape; off: the head is one round shape. Applies immediately |
+| Mouth suction on / strength | on / 0.5 | A mouth on the breast gently draws the skin in front of the lips into it. Applies immediately |
 
 ### Known limitations
 
@@ -163,3 +169,29 @@ Please include:
 - A screenshot, and what was touching the breasts (hand, item, other character)
 - Which uncensor or body the character uses, if you know
 - Whether she was clothed, and which clothes
+
+## 0.4.6: breast to breast, mouths, less work per frame
+
+- Two soft-body characters pressed breast to breast either sank into each other or
+  flattened with a gap. Other characters' busts were 3.2 cm bone capsules (a real breast
+  is about 8 cm), and two soft bodies never saw each other's skin. Each soft body now
+  exports its displayed breast skin (simulated rows, nipples flattened to the middle of
+  their base ring) after `SealFrame` (`SBPlugin.ExchangeBreastSurfaces`); the others get
+  it as `PeerVertices`/`PeerTriangles`, and their bust capsules are dropped
+  (`C2BoneCapsules.SoftPeers`).
+- `C2FastSoftSolver.PreparePeerSeparation`: per surface node, the nearest peer vertex
+  (grid, 1.5 cm cells, ring early exit) and its incident triangles give an overlap. A
+  per-node `PeerCorr` grows by 25% of the overlap while inside, gives back 5% only past a
+  3 mm band, and fades when unseen; the normal is smoothed (30%). Earlier tries that moved
+  targets (exchange of animated shapes, then displayed shapes) phased or looked flat.
+- Pass 3c holds pressed surface nodes (|PeerCorr| >= 0.5 mm) on the plane at their target
+  plus `PeerCorr` along the peer normal; targets and rest shape stay their own, so the
+  tissue keeps its volume and bulges. About 300 held nodes per breast, 2 to 3 ms per frame.
+- The nipples fenced (each pushed past the other) and the contact pumped: flattened peer
+  nipples, the slow give-back and dead band, and the normal smoothing fixed both.
+- Mouths: lips, teeth, tongue and the open mouth are captured as exact face triangles
+  (`MouthPart`), skin behind the face plane is not pushed out of the mouth, and optional
+  suction draws skin in front of the lips toward the cavity (pass 3b).
+- Performance: sparse normals and publication (`C2SoftMeshSparse`), a settle skip once
+  the tissue is back on its animated shape, and characters without breasts (male or flat)
+  leave the global frame.

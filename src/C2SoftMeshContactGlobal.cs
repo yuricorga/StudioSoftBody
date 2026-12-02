@@ -13,7 +13,10 @@ namespace StudioSoftBody
         C2NativeCollisionSnapshot globalCollisions;
         float globalDt,globalSoftness,globalCompression,globalTime;
         long globalCohort,globalStarted;
-        bool globalPrepared,globalCaptured,globalInvalid;
+        bool globalPrepared,globalCaptured,globalInvalid,preparedEmpty;
+        // Last prepared frame found no supported breast body on this character (checked again
+        // every refresh): its contact environment has nothing to serve and need not tick.
+        internal bool NoBreastBody {get{return preparedEmpty;}}
 
         sealed class PreparedMesh
         {
@@ -36,6 +39,7 @@ namespace StudioSoftBody
         internal bool PrepareGlobalFrame(C2Environment world,float dt,float softness,float compression,long cohort,double time,int slot,int actorId)
         {
             globalPrepared=false;globalCaptured=false;globalInvalid=false;globalCollisions=null;
+            peerVertices=null;peerTriangles=null;
             if(disposed)return false;
             if(world==null||!cageEnabled)
             {Reset();frame=-1;note=world==null?"off; native skin restored":"deformation disabled; native skin restored";return false;}
@@ -50,6 +54,7 @@ namespace StudioSoftBody
             long started=Stopwatch.GetTimestamp();
             try{BeginSurfaceFollowers();}finally{followerTiming.Add(started);}
             if(Time.realtimeSinceStartup>=nextRefresh||Changed())Refresh();
+            preparedEmpty=meshes.Count==0;
             foreach(Lease mesh in meshes)
                 if(mesh.Skin!=null&&mesh.Original!=null)
                     C2SharedSceneCapture.MarkOwnedRenderer(slot,actorId,root,mesh.Skin.GetInstanceID(),mesh.Original.GetInstanceID());
@@ -174,6 +179,183 @@ namespace StudioSoftBody
         }
         internal bool GlobalDisplayInvalid {get{return globalInvalid;}}
 
+        // Settled: every captured mesh has a new result that differs from what it already
+        // shows by less than SettleTolerance (bind space) on every movable row, over the same
+        // baseline and blend. Display = original + bind-space delta and its normals depend only
+        // on those, so uploading it would change nothing visible. Error never accumulates: the
+        // comparison is always against the displayed delta.
+        internal static float SettleTolerance=1e-4f; // 0.1 mm: below a pixel in close-ups; never accumulates
+        internal static bool SettleSkip=true, SettleMeasure;
+        internal static long SettledSkips;
+        // Diagnostics: per checked frame, the largest bind-space row change (metres), and a histogram.
+        internal static float LastSettleChange; internal static readonly long[] SettleHistogram=new long[8]; static readonly float[] SettleEdges={2e-5f,5e-5f,1e-4f,2e-4f,5e-4f,1e-3f,5e-3f}; // <2e-5,<5e-5,<1e-4,<2e-4,<5e-4,<1e-3,<5e-3,more
+        internal bool GlobalSettled
+        {
+            get
+            {
+                if(!SettleSkip||!globalPrepared||!globalCaptured)return false;
+                int count=0;
+                foreach(Lease mesh in meshes)
+                {
+                    if(!mesh.CapturedNow)continue;
+                    Vector3[] pending=mesh.Pending,shown=mesh.DisplayedDelta;
+                    if(pending==null||shown==null||!mesh.Uploaded||mesh.Dirty||mesh.BaselineDirty||
+                        mesh.NormalBlendRevision!=mesh.BlendRevision||!ReferenceEquals(mesh.Vertices,mesh.SettleVertices)||
+                        !ReferenceEquals(mesh.OriginalVertices,mesh.SettleBase)||pending.Length!=shown.Length)return false;
+                    int[] rows=SparseFor(mesh,pending.Length);if(rows==null)return false;
+                    float tol=SettleTolerance,most=0f;
+                    for(int q=0;q<rows.Length;q++)
+                    {
+                        int v=rows[q];Vector3 a=pending[v],b=shown[v];
+                        float dx=Math.Abs(a.x-b.x),dy=Math.Abs(a.y-b.y),dz=Math.Abs(a.z-b.z);
+                        if(dx>most)most=dx;if(dy>most)most=dy;if(dz>most)most=dz;
+                        if(!(most<=tol)&&!SettleMeasure)break;
+                    }
+                    LastSettleChange=most;
+                    {float[] edges=SettleEdges;int bin=edges.Length;for(int k=0;k<edges.Length;k++)if(most<edges[k]){bin=k;break;}SettleHistogram[bin]++;}
+                    if(!(most<=tol))return false;
+                    count++;
+                }
+                return count>0;
+            }
+        }
+        // The cohort is accepted as already displayed: its results are consumed, nothing uploads.
+        internal void AcceptSettled()
+        {
+            foreach(Lease mesh in meshes)
+            {
+                if(!mesh.CapturedNow||mesh.Pending==null)continue;
+                mesh.DisplayedSequence=mesh.PendingSequence;mesh.LastPublishedAt=Time.realtimeSinceStartup;
+                mesh.Pending=null;mesh.PendingHasDelta=false;totalPublished++;
+                mesh.Status="settled; display "+mesh.DisplayedSequence+" kept (no upload)";
+            }
+            SettledSkips++;
+        }
+        // Prepared, but this character has no supported breast body (a male, say): it takes no
+        // part in the shared frame and must not hold the other characters' capture or display.
+        internal bool GlobalEmpty {get{return globalPrepared&&meshes.Count==0;}}
+
+        // Breast skin for the other soft-body characters this frame: the animated (native) world
+        // positions of this character's simulated breast rows and their triangles. The positions
+        // are a fresh array (the other solvers read it on their own threads).
+        float[] peerVertices;int[] peerTriangles;
+        internal bool PeerSurface(out float[] vertices,out int[] triangles)
+        {
+            vertices=null;triangles=null;
+            if(!globalPrepared||!globalCaptured)return false;
+            foreach(Lease mesh in meshes)
+            {
+                if(!mesh.Body||!mesh.CapturedNow||mesh.SimulatedIds==null||mesh.SourceTriangles==null||mesh.World==null)continue;
+                int sourceCount=mesh.SourceVertices!=null?mesh.SourceVertices.Length:0;
+                if(sourceCount<3||mesh.World.Length<sourceCount)continue;
+                if(!ReferenceEquals(mesh.PeerIdsKey,mesh.SimulatedIds)||!ReferenceEquals(mesh.PeerTrisKey,mesh.SourceTriangles))
+                {
+                    bool[] simulated=new bool[sourceCount];
+                    foreach(int id in mesh.SimulatedIds)if(id>=0&&id<sourceCount)simulated[id]=true;
+                    int[] compact=new int[sourceCount];for(int v=0;v<sourceCount;v++)compact[v]=-1;
+                    List<int> rows=new List<int>(),tris=new List<int>();int[] src=mesh.SourceTriangles;
+                    for(int t=0;t+2<src.Length;t+=3)
+                    {
+                        int a=src[t],b=src[t+1],c=src[t+2];
+                        if(a<0||b<0||c<0||a>=sourceCount||b>=sourceCount||c>=sourceCount)continue;
+                        if(!simulated[a]||!simulated[b]||!simulated[c])continue;
+                        foreach(int v in new[]{a,b,c}){if(compact[v]<0){compact[v]=rows.Count;rows.Add(v);}tris.Add(compact[v]);}
+                    }
+                    mesh.PeerRows=rows.ToArray();mesh.PeerTriangles=tris.ToArray();
+                    mesh.PeerIdsKey=mesh.SimulatedIds;mesh.PeerTrisKey=mesh.SourceTriangles;
+                    FindPeerNipples(mesh,compact);
+                }
+                if(mesh.PeerTriangles.Length<3)continue;
+                // As displayed: the native pose plus the shown deformation.
+                int[] use=mesh.PeerRows;float[] packed=new float[use.Length*3];
+                bool shown=mesh.Uploaded&&mesh.DisplayedDelta!=null&&mesh.DisplayedDelta.Length>=sourceCount;
+                for(int q=0;q<use.Length;q++)
+                {
+                    int row=use[q];Vector3 p=mesh.World[row];
+                    if(shown)p+=Forward(mesh,row,mesh.DisplayedDelta[row]);
+                    packed[q*3]=p.x;packed[q*3+1]=p.y;packed[q*3+2]=p.z;
+                }
+                FlattenPeerNipples(mesh,packed);
+                for(int i=0;i<packed.Length;i++)if(float.IsNaN(packed[i])||float.IsInfinity(packed[i]))return false;
+                vertices=packed;triangles=mesh.PeerTriangles;return true;
+            }
+            return false;
+        }
+        // A nipple is a spike in the skin the other character presses on: skin pressing near it
+        // gets pushed every which way and the nipples stab past each other. The other character
+        // sees each nipple flattened to the middle of its base ring (a flat disc); her own
+        // nipple still meets the other breast as skin and is squashed by it.
+        internal static bool PeerFlatNipples=true;
+        static void FindPeerNipples(Lease mesh,int[] compact)
+        {
+            mesh.PeerNipples=null;mesh.PeerNippleRings=null;
+            if(!PeerFlatNipples||mesh.Original==null||mesh.Skin==null)return;
+            BoneWeight[] weights;Transform[] bones;
+            try{weights=mesh.Original.boneWeights;bones=mesh.Skin.bones;}catch(Exception){return;}
+            int count=compact.Length;if(weights==null||weights.Length<count||bones==null)return;
+            // Nipple bones (areola cf_s_bnip01 stays skin): 0 none, 1 left, 2 right.
+            int[] side=new int[bones.Length];
+            for(int b=0;b<bones.Length;b++)
+            {
+                string n=bones[b]!=null?bones[b].name:"";
+                bool nipple=n.StartsWith("cf_j_bnip02")||n.StartsWith("cf_s_bnip02")||n.StartsWith("cf_s_bnip025")||n.StartsWith("cf_s_bnip03")||n.StartsWith("cf_d_bnip02");
+                if(nipple)side[b]=n.EndsWith("_L")?1:n.EndsWith("_R")?2:0;
+            }
+            int[] rowSide=new int[mesh.PeerRows.Length];
+            for(int q=0;q<mesh.PeerRows.Length;q++)
+            {
+                BoneWeight w=weights[mesh.PeerRows[q]];float l=0,r=0;
+                AddNipple(side,w.boneIndex0,w.weight0,ref l,ref r);AddNipple(side,w.boneIndex1,w.weight1,ref l,ref r);
+                AddNipple(side,w.boneIndex2,w.weight2,ref l,ref r);AddNipple(side,w.boneIndex3,w.weight3,ref l,ref r);
+                rowSide[q]=l>=.5f?1:r>=.5f?2:0;
+            }
+            List<int[]> nipples=new List<int[]>(),rings=new List<int[]>();
+            for(int s=1;s<=2;s++)
+            {
+                List<int> nip=new List<int>();HashSet<int> ring=new HashSet<int>();
+                for(int q=0;q<rowSide.Length;q++)if(rowSide[q]==s)nip.Add(q);
+                if(nip.Count==0)continue;
+                int[] t=mesh.PeerTriangles;
+                for(int k=0;k+2<t.Length;k+=3)
+                {
+                    bool has=rowSide[t[k]]==s||rowSide[t[k+1]]==s||rowSide[t[k+2]]==s;if(!has)continue;
+                    for(int c=0;c<3;c++)if(rowSide[t[k+c]]!=s)ring.Add(t[k+c]);
+                }
+                if(ring.Count<3)continue;
+                nipples.Add(nip.ToArray());int[] rr=new int[ring.Count];ring.CopyTo(rr);rings.Add(rr);
+            }
+            if(nipples.Count>0){mesh.PeerNipples=nipples.ToArray();mesh.PeerNippleRings=rings.ToArray();}
+        }
+        static void AddNipple(int[] side,int bone,float weight,ref float l,ref float r)
+        {if(weight<=0||bone<0||bone>=side.Length)return;if(side[bone]==1)l+=weight;else if(side[bone]==2)r+=weight;}
+        static void FlattenPeerNipples(Lease mesh,float[] packed)
+        {
+            if(!PeerFlatNipples||mesh.PeerNipples==null)return;
+            for(int k=0;k<mesh.PeerNipples.Length;k++)
+            {
+                int[] ring=mesh.PeerNippleRings[k];float cx=0,cy=0,cz=0;
+                for(int i=0;i<ring.Length;i++){cx+=packed[ring[i]*3];cy+=packed[ring[i]*3+1];cz+=packed[ring[i]*3+2];}
+                cx/=ring.Length;cy/=ring.Length;cz/=ring.Length;
+                foreach(int q in mesh.PeerNipples[k]){packed[q*3]=cx;packed[q*3+1]=cy;packed[q*3+2]=cz;}
+            }
+        }
+        // The other characters' breast skin for this frame's submission (null: none).
+        internal void SetPeerSurfaces(List<float[]> vertices,List<int[]> triangles)
+        {
+            peerVertices=null;peerTriangles=null;
+            if(vertices==null||vertices.Count==0)return;
+            if(vertices.Count==1){peerVertices=vertices[0];peerTriangles=triangles[0];return;}
+            int nv=0,nt=0;for(int i=0;i<vertices.Count;i++){nv+=vertices[i].Length;nt+=triangles[i].Length;}
+            float[] pv=new float[nv];int[] pt=new int[nt];int ov=0,ot=0;
+            for(int i=0;i<vertices.Count;i++)
+            {
+                Array.Copy(vertices[i],0,pv,ov,vertices[i].Length);
+                int[] t=triangles[i];int baseRow=ov/3;for(int k=0;k<t.Length;k++)pt[ot+k]=t[k]+baseRow;
+                ov+=vertices[i].Length;ot+=t.Length;
+            }
+            peerVertices=pv;peerTriangles=pt;
+        }
+
         // The returned token owns only staged CPU arrays. No Unity setter runs.
         // sequence=0 refreshes native blends/refinement around retained deltas.
         internal object PrepareGlobalPublication(long sequence)
@@ -200,8 +382,14 @@ namespace StudioSoftBody
                         PreviousWrittenBounds=mesh.WrittenBounds,PreviousBoundsLease=mesh.BoundsLease,PreviousBoundsAbandoned=mesh.BoundsAbandoned,
                         PreviousBoundsFrame=mesh.BoundsFrame,PreviousBoundsPose=mesh.BoundsPoseRevision,
                         PreviousBoundsDelta=mesh.BoundsDelta,PreviousBoundsBasis=mesh.BoundsBasis};
-                    for(int v=0;v<delta.Length;v++)
+                    int[] rows=SparseFor(mesh,delta.Length);
+                    if(rows!=null&&!mesh.SyncedVertexStages.Contains(item.Vertices))
+                    {Array.Copy(mesh.OriginalVertices,item.Vertices,item.Vertices.Length);mesh.SyncedVertexStages.Add(item.Vertices);}
+                    if(rows==null)mesh.SyncedVertexStages.Remove(item.Vertices);
+                    int rowCount=rows!=null?rows.Length:delta.Length;
+                    for(int q=0;q<rowCount;q++)
                     {
+                        int v=rows!=null?rows[q]:q;
                         if(Exact(delta[v],Vector3.zero))
                         {
                             // Zero bind motion is zero world motion: no map needed.
@@ -214,6 +402,7 @@ namespace StudioSoftBody
                         {mesh.Pending=null;mesh.PendingHasDelta=false;Reject(mesh,"rejected current-pose cohort displacement at vertex "+v);return null;}
                         if(!Exact(delta[v],Vector3.zero))item.Any=true;
                     }
+                    if(rows==null)mesh.SyncedVertexStages.Add(item.Vertices);
                     if(!BuildNormals(mesh,delta,item.Any,out item.Normals))
                     {mesh.Pending=null;mesh.PendingHasDelta=false;Reject(mesh,"unsupported matching cohort normal reconstruction");return null;}
                     prepared.Meshes.Add(item);vertices+=mesh.Vertices.Length;
@@ -233,6 +422,7 @@ namespace StudioSoftBody
                 item.Touched=true;mesh.Dirty=true;
                 UploadMeshBuffers(mesh,item.Vertices,item.Normals);
                 mesh.Vertices=item.Vertices;mesh.UploadedNormals=item.Normals;mesh.Uploaded=item.Any;
+                mesh.SettleVertices=item.Vertices;mesh.SettleBase=mesh.OriginalVertices;
                 mesh.DisplayedDelta=item.Any?item.Delta:null;mesh.NormalBlendRevision=mesh.BlendRevision;
                 mesh.BaselineDirty=false;mesh.Dirty=false;UpdateBounds(mesh,item.Delta);
                 if(item.NewResult)

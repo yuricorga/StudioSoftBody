@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using Studio;
 using UnityEngine;
@@ -16,6 +16,16 @@ namespace StudioSoftBody
     internal sealed class C2BoneCapsules
     {
         internal static bool Enabled = true;
+        // Soft-body characters whose breast skin the solvers get this frame (their bust capsules are left out).
+        internal static readonly HashSet<OCIChar> SoftPeers = new HashSet<OCIChar>();
+        // Mouths: the face, teeth and tongue meshes come in as exact triangles (see
+        // C2CharacterContactMeshes.MouthPart), and the head sphere shrinks to the
+        // skull behind the mouth so lips and the mouth opening decide contact.
+        internal static bool MouthContact = true;
+        // Suction: breast skin in front of a mouth is drawn toward the inside of the
+        // mouth, as a spring this many times the tissue's own hold (0 = off).
+        internal static float MouthSuction = .5f;
+        const float MouthReach = .035f;     // suction reach from the lips (scaled with the head)
         const float Percentile = .55f, RescanSeconds = 2f, Range = 3f;
 
         sealed class Cap
@@ -27,6 +37,7 @@ namespace StudioSoftBody
             internal Renderer Gate;         // shown only while this renderer is visible (penis)
             internal int Group;             // measurement source: 0 body, 1 face, 2 penis, 3 testicles
             internal bool Slab, Sphere;
+            internal bool Bust;             // a breast: replaced by the breast skin when she is a soft body too
         }
         sealed class Character
         {
@@ -38,7 +49,11 @@ namespace StudioSoftBody
             internal readonly List<Transform> Mounts = new List<Transform>();   // a_n_kokan etc. (body attach points)
             internal bool MountsFound;
             internal bool Own;              // the soft body's own character: only her arms (hands are C2Environment's)
+            internal Transform Lips0, Lips1, Cavity, Head;   // mouth: upper/lower lip joints, mouth cavity
+            internal bool Mouth;            // measured with MouthContact on (skull sphere, suction)
         }
+        internal float[] Mouths = new float[7 * 4];   // lips xyz, cavity xyz, reach
+        internal int MouthCount;
         // Her own upper arm starts this far down from the shoulder joint: the shoulder and armpit
         // always sit against the side of the breast, so a capsule there would press it in any pose.
         internal static float OwnShoulderSkip = .35f;
@@ -54,7 +69,7 @@ namespace StudioSoftBody
         // World capsules (ax ay az bx by bz r) of every other character near the query box.
         internal void Update(OCIChar own, Bounds query)
         {
-            Count = 0;
+            Count = 0; MouthCount = 0;
             if (!Enabled || !Studio.Studio.IsInstance()) return;
             if (Time.realtimeSinceStartup >= nextScan) Rescan(own, query.center);
             int caps = 0, chars = 0;
@@ -67,11 +82,25 @@ namespace StudioSoftBody
                 if ((c.Root.position - query.center).sqrMagnitude > Range * Range) continue;
                 if (!c.Measured) Measure(c);
                 if (!c.Measured) continue;
+                if (c.Mouth != MouthContact && !c.Own && c.Item == null) { c.Measured = false; continue; }
                 chars++;
+                if (c.Mouth && MouthSuction > 0f && c.Lips0 != null && c.Lips1 != null && c.Cavity != null && c.Head != null)
+                {
+                    Vector3 lips = (c.Lips0.position + c.Lips1.position) * .5f, cavity = c.Cavity.position;
+                    float reach = MouthReach * Mathf.Abs(c.Head.lossyScale.y);
+                    if (query.SqrDistance(lips) < reach * reach)
+                    {
+                        if ((MouthCount + 1) * 7 > Mouths.Length) Array.Resize(ref Mouths, Mouths.Length * 2);
+                        int m = MouthCount++ * 7;
+                        Mouths[m] = lips.x; Mouths[m + 1] = lips.y; Mouths[m + 2] = lips.z;
+                        Mouths[m + 3] = cavity.x; Mouths[m + 4] = cavity.y; Mouths[m + 5] = cavity.z; Mouths[m + 6] = reach;
+                    }
+                }
                 foreach (Cap cap in c.Caps)
                 {
                     if (cap.A == null || (cap.B == null && !cap.Sphere)) continue;
                     if (cap.Gate != null && !(cap.Gate.enabled && cap.Gate.gameObject.activeInHierarchy)) continue;
+                    if (cap.Bust && c.Actor != null && SoftPeers.Contains(c.Actor)) continue;
                     Vector3 a, b;
                     if (cap.Sphere) { a = b = cap.A.TransformPoint(cap.LocalA); }
                     else if (cap.Slab) { Vector3 off = cap.A.TransformVector(cap.LocalA); a = cap.A.position + off; b = cap.B.position + off; }
@@ -200,6 +229,7 @@ namespace StudioSoftBody
                 seg("cf_j_leg01_" + s, "cf_j_leg03_" + s, 0);
                 seg("cf_j_foot_" + s, "cf_j_toes_" + s, 0);
                 seg("cf_j_bust01_" + s, "cf_j_bust03_" + s, 0);
+                if (c.Caps.Count > 0 && c.Caps[c.Caps.Count - 1].A != null && c.Caps[c.Caps.Count - 1].A.name == "cf_j_bust01_" + s) c.Caps[c.Caps.Count - 1].Bust = true;
             }
             seg("cf_j_neck", "cf_j_head", 0);
             string[] spine = { "cf_j_waist01", "cf_j_spine01", "cf_j_spine02", "cf_j_spine03", "cf_j_neck" };
@@ -209,7 +239,19 @@ namespace StudioSoftBody
                 if (ta == null || tb == null || (ta.position - tb.position).magnitude < .02f) continue;
                 c.Caps.Add(new Cap { A = ta, B = tb, Slab = true, Group = 0 });
             }
-            Transform head = J("cf_j_head"); if (head != null) c.Caps.Add(new Cap { A = head, Sphere = true, Group = 1 });
+            Transform head = J("cf_j_head");
+            Transform earL = J("cf_J_EarBase_ry_L"), earR = J("cf_J_EarBase_ry_R"), cavity = J("cf_J_MouthCavity");
+            c.Mouth = MouthContact && !c.Own;
+            c.Head = head; c.Lips0 = J("cf_J_Mouthup"); c.Lips1 = J("cf_J_MouthLow"); c.Cavity = cavity;
+            if (head != null && c.Mouth && earL != null && earR != null && cavity != null)
+            {
+                // The skull only: centred between the ears, reaching forward to the back of
+                // the mouth. Face, lips, teeth and tongue are the exact face meshes.
+                Vector3 centre = (earL.position + earR.position) * .5f;
+                float radius = .92f * (cavity.position - centre).magnitude;
+                if (radius > .02f) c.Caps.Add(new Cap { A = head, Sphere = true, Group = -3, LocalA = head.InverseTransformPoint(centre), Radius = radius });
+            }
+            else if (head != null) c.Caps.Add(new Cap { A = head, Sphere = true, Group = 1 });
             // Penis chain: cm_J_dan1xx_00 joints in number order.
             List<KeyValuePair<int, Transform>> dan = new List<KeyValuePair<int, Transform>>();
             foreach (KeyValuePair<string, Transform> p in bone)

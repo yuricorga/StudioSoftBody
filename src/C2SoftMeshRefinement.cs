@@ -161,13 +161,32 @@ namespace StudioSoftBody
         bool RefreshRefinedDisplayCore(Lease mesh)
         {
             if(!Active(mesh))return false;
-            Vector3[] delta=mesh.DisplayedDelta??new Vector3[mesh.OriginalVertices.Length];
-            Vector3[] vertices=new Vector3[delta.Length];
-            for(int i=0;i<vertices.Length;i++)
+            Vector3[] delta=mesh.DisplayedDelta??(mesh.RefreshZeroDelta!=null&&mesh.RefreshZeroDelta.Length==mesh.OriginalVertices.Length?mesh.RefreshZeroDelta:(mesh.RefreshZeroDelta=new Vector3[mesh.OriginalVertices.Length]));
+            Vector3[] vertices=StageDisplayVertices(mesh,delta.Length);
+            // Rows outside the movable set have zero delta and an unchanged original: a stage
+            // already holding them needs only the movable rows (and all refined rows) rewritten.
+            int[] rows=SparseFor(mesh,delta.Length);
+            if(rows==null||!mesh.SyncedVertexStages.Contains(vertices))
             {
-                Vector3 world=Forward(mesh,i,delta[i]);vertices[i]=mesh.OriginalVertices[i]+delta[i];
-                if(!Finite(vertices[i])||!Finite(world)||world.sqrMagnitude>MaximumWorldDelta*MaximumWorldDelta)
-                {Restore(mesh);mesh.Status="Refinement display displacement capacity";return false;}
+                mesh.SyncedVertexStages.Remove(vertices);
+                for(int i=0;i<vertices.Length;i++)
+                {
+                    Vector3 world=Exact(delta[i],Vector3.zero)?Vector3.zero:Forward(mesh,i,delta[i]);vertices[i]=mesh.OriginalVertices[i]+delta[i];
+                    if(!Finite(vertices[i])||!Finite(world)||world.sqrMagnitude>MaximumWorldDelta*MaximumWorldDelta)
+                    {Restore(mesh);mesh.Status="Refinement display displacement capacity";return false;}
+                }
+                mesh.SyncedVertexStages.Add(vertices);
+            }
+            else
+            {
+                int first=mesh.SourceVertices.Length;
+                for(int q=0;q<rows.Length;q++)
+                {
+                    int i=rows[q];
+                    Vector3 world=Exact(delta[i],Vector3.zero)?Vector3.zero:Forward(mesh,i,delta[i]);vertices[i]=mesh.OriginalVertices[i]+delta[i];
+                    if(!Finite(vertices[i])||!Finite(world)||world.sqrMagnitude>MaximumWorldDelta*MaximumWorldDelta)
+                    {mesh.SyncedVertexStages.Remove(vertices);Restore(mesh);mesh.Status="Refinement display displacement capacity";return false;}
+                }
             }
             Vector3[] normals;if(!BuildNormals(mesh,delta,mesh.DisplayedDelta!=null,out normals))
             {Restore(mesh);mesh.Status="Refinement matching normal reconstruction failed";return false;}

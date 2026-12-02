@@ -223,6 +223,7 @@ namespace StudioSoftBody
         private int[] previousMembership = new int[0];
         private readonly List<C2NativeCollisionFrame> frameScratch = new List<C2NativeCollisionFrame>(64);
         private readonly List<string> excludedScratch = new List<string>(16);
+        private readonly List<string> mouthExclusions = new List<string>(4);
         private const int NoteRefresh = 30;
         private string noteCharacters, noteContacts; private int noteSerial;
         private bool disposed;
@@ -302,7 +303,12 @@ namespace StudioSoftBody
                 C2AllocProfile.Add(C2AllocProfile.ContactRead, ref am);
                 characterMeshes.Clear();
                 long characterStarted = Stopwatch.GetTimestamp();
-                try { if (!C2BoneCapsules.Enabled && !world.CaptureCharacterMeshes(regions, regionCount, characterMeshes, excluded)) rawComplete = false; }
+                try
+                {
+                    if (!C2BoneCapsules.Enabled) { if (!world.CaptureCharacterMeshes(regions, regionCount, characterMeshes, excluded)) rawComplete = false; }
+                    // Capsule mode: only a face near the breasts, as its exact mesh (lips, mouth).
+                    else if (C2BoneCapsules.MouthContact) { mouthExclusions.Clear(); world.CaptureMouthMeshes(regions, regionCount, characterMeshes, mouthExclusions); }
+                }
                 finally { characterCaptureTicks += Stopwatch.GetTimestamp() - characterStarted; }
                 foreach (C2CharacterContactMesh mesh in characterMeshes)
                 {

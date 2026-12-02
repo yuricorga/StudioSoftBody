@@ -224,6 +224,11 @@ namespace StudioSoftBody
             Option(owner.handsReachBreasts, "Hands reach the breasts");
             Option(owner.characterCapsules, "Other characters as simple capsules");
             Option(owner.breastCollision, "Breasts collide with each other");
+            Option(owner.mouthContact, "Mouths (lips, open mouth)");
+            Option(owner.mouthSuctionOn, "Mouth suction");
+            if (owner.mouthSuctionOn.Value)
+                Slider("suction", "Suction strength", owner.mouthSuction.Description.Description, 0f, 1f, (float)owner.mouthSuction.DefaultValue, 2, "",
+                    delegate { return owner.mouthSuction.Value; }, delegate (float v) { owner.mouthSuction.Value = v; });
             Option(owner.garmentsFollow, "Clothes follow the skin");
             Option(owner.smoothDents, "Smooth dents");
             Slider("propGrip", "Prop grip", owner.propGrip.Description.Description, 0f, 1f, (float)owner.propGrip.DefaultValue, 2, "",

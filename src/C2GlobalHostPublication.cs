@@ -21,7 +21,14 @@ namespace StudioSoftBody
             }
             bool invalid=false;
             for(int i=0;i<actors.Count;i++)if(actors[i].GlobalDisplayInvalid)invalid=true;
-            if(!invalid&&complete&&sequence>0&&Transaction(actors,sequence))return sequence;
+            if(!invalid&&complete&&sequence>0)
+            {
+                // Every actor's new result already matches its display: accept it without uploading.
+                bool settled=true;
+                for(int i=0;i<actors.Count&&settled;i++)settled=actors[i].GlobalSettled;
+                if(settled){for(int i=0;i<actors.Count;i++)actors[i].AcceptSettled();return sequence;}
+                if(Transaction(actors,sequence))return sequence;
+            }
             // Incomplete, late, unsupported and rejected incoming cohorts do
             // not erase the last accepted finite display or dispose its solver.
             // Native blends and poses may change while physics is in flight.

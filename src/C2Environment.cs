@@ -641,6 +641,9 @@ namespace StudioSoftBody
         internal bool CaptureCharacterMeshes(Bounds[] regions, int regionCount,
             List<C2CharacterContactMesh> output, List<string> exclusions)
         { return nativeCharacters.Capture(regions, regionCount, output, exclusions); }
+        internal bool CaptureMouthMeshes(Bounds[] regions, int regionCount,
+            List<C2CharacterContactMesh> output, List<string> exclusions)
+        { return nativeCharacters.Capture(regions, regionCount, output, exclusions, true); }
 
         // Native skin capture obtains exact numeric character surfaces. Keep
         // legacy bone volumes out of its PhysX broad phase, including when the

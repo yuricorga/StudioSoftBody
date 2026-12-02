@@ -17,7 +17,7 @@ namespace StudioSoftBody
     [DefaultExecutionOrder(21000)]
     public sealed class SBPlugin : BaseUnityPlugin
     {
-        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.4.5";
+        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.4.6";
         internal static SBPlugin Instance;
         // Main thread only.
         internal static void LogInfo(string message){SBPlugin p=Instance;if(p!=null){p.Logger.LogInfo(message);p.Note(message);}}
@@ -28,7 +28,8 @@ namespace StudioSoftBody
         ConfigEntry<float> liveWiggleFrequency,liveWiggleDamping,liveWiggleTravel,liveWiggleAngle,liveDeformationLimit;
         ConfigEntry<bool> gentleSeparation,softVolume;
         // Read by the panel, which shows them as plain options.
-        internal ConfigEntry<float> propGrip; internal ConfigEntry<bool> contactOnly, characterCapsules, breastCollision, garmentsFollow, handsReachBreasts, smoothDents, ownArms;
+        internal ConfigEntry<float> propGrip; internal ConfigEntry<bool> contactOnly, characterCapsules, breastCollision, garmentsFollow, handsReachBreasts, smoothDents, ownArms, mouthContact, mouthSuctionOn;
+        internal ConfigEntry<float> mouthSuction;
         internal ConfigEntry<int> skinDetail;
         internal ConfigEntry<bool> panelDescriptions;
         internal ConfigEntry<float> panelOpacity;
@@ -157,6 +158,15 @@ namespace StudioSoftBody
             characterCapsules=Config.Bind("Solver","Characters as simple capsules",true,"Other characters (body, hands, penis) touch the breasts as simple capsules along their bones, measured once from their skin. Almost no cost. Off: their full skinned meshes are captured and searched every frame (exact shape, but slow and can make the soft body lag). Applies immediately.");
             C2BoneCapsules.Enabled=characterCapsules.Value;
             characterCapsules.SettingChanged+=delegate{C2BoneCapsules.Enabled=characterCapsules.Value;};
+            mouthContact=Config.Bind("Solver","Mouths",true,"Another character's lips, open mouth, teeth and tongue touch the breasts with their exact shape, following every expression: a nipple can go between the lips and into an open mouth. Off: the whole head is one round shape. Applies immediately.");
+            C2BoneCapsules.MouthContact=mouthContact.Value;
+            mouthContact.SettingChanged+=delegate{C2BoneCapsules.MouthContact=mouthContact.Value;};
+            mouthSuctionOn=Config.Bind("Solver","Mouth suction on",true,"A mouth on the breast gently draws the skin in front of the lips into it (sucking). Off: the mouth only touches. Applies immediately.");
+            mouthSuction=Config.Bind("Solver","Mouth suction strength",.5f,new ConfigDescription("How strongly the mouth draws the skin in, when mouth suction is on. Applies immediately.",new AcceptableValueRange<float>(0f,1f)));
+            System.Action applySuction=delegate{C2BoneCapsules.MouthSuction=mouthSuctionOn.Value?mouthSuction.Value:0f;};
+            applySuction();
+            mouthSuctionOn.SettingChanged+=delegate{applySuction();};
+            mouthSuction.SettingChanged+=delegate{applySuction();};
             ownArms=Config.Bind("Solver","Her own arms touch her breasts",true,"Her forearms and upper arms (below the shoulder) press her breasts like her hands do: arms squeezing them together, a forearm resting across or under them. Off: only her hands and fingers touch them. Applies immediately.");
             C2BoneCapsules.OwnArms=ownArms.Value;
             ownArms.SettingChanged+=delegate{C2BoneCapsules.OwnArms=ownArms.Value;};
@@ -243,6 +253,28 @@ namespace StudioSoftBody
             if(pressed&&!(panel!=null&&panel.TextEntryActive))Visible=!Visible;
             {long am=C2AllocProfile.Mark();if(panel!=null)panel.Tick();C2AllocProfile.Add(C2AllocProfile.PanelTick,ref am);}
         }
+        // Soft-body characters meet breast to breast: each gets the others' displayed breast skin
+        // (and their bust capsules are dropped, the skin replaces them).
+        readonly List<float[]> peerSurfaceVertices=new List<float[]>(),peerVertexScratch=new List<float[]>();
+        readonly List<int[]> peerSurfaceTriangles=new List<int[]>(),peerTriangleScratch=new List<int[]>();
+        readonly List<ActiveBody> peerOwners=new List<ActiveBody>();
+        void ExchangeBreastSurfaces()
+        {
+            peerSurfaceVertices.Clear();peerSurfaceTriangles.Clear();peerOwners.Clear();C2BoneCapsules.SoftPeers.Clear();
+            foreach(ActiveBody body in bodies)
+            {
+                float[] v;int[] t;
+                if(body.Contact.GlobalEmpty||!body.Contact.PeerSurface(out v,out t))continue;
+                peerSurfaceVertices.Add(v);peerSurfaceTriangles.Add(t);peerOwners.Add(body);C2BoneCapsules.SoftPeers.Add(body.Actor);
+            }
+            foreach(ActiveBody body in bodies)
+            {
+                peerVertexScratch.Clear();peerTriangleScratch.Clear();
+                for(int i=0;i<peerOwners.Count;i++)
+                    if(!ReferenceEquals(peerOwners[i],body)){peerVertexScratch.Add(peerSurfaceVertices[i]);peerTriangleScratch.Add(peerSurfaceTriangles[i]);}
+                body.Contact.SetPeerSurfaces(peerVertexScratch,peerTriangleScratch);
+            }
+        }
         void LateUpdate()
         {
             if(closed||!IsActive)return;
@@ -260,27 +292,30 @@ namespace StudioSoftBody
                 {
                     C2SharedSceneCapture.MarkOwnedActor(body.Slot,body.ActorId,body.Root);
                     if(body.BustColliders!=null)body.BustColliders.Tick();
-                    body.World.Tick(dt,body.Root.position);C2AllocProfile.Add(C2AllocProfile.WorldTick,ref am);
+                    // A character without a supported breast body (a male, say) has no soft skin
+                    // for its environment to serve: skip its scene measurement entirely.
+                    if(!body.Contact.NoBreastBody)body.World.Tick(dt,body.Root.position);
+                    C2AllocProfile.Add(C2AllocProfile.WorldTick,ref am);
                     ConfigureContact(body.Contact,ReferenceEquals(body.Actor,actor));C2AllocProfile.Add(C2AllocProfile.Configure,ref am);
                 }
                 frameContacts.Clear();bool captured=true;
                 // Every exact follower write is removed before ANY native pose
                 // is captured. No actor can observe a partner's display clone.
                 foreach(ActiveBody body in bodies)
-                {
-                    frameContacts.Add(body.Contact);
                     if(!body.Contact.PrepareGlobalFrame(dt,cohort,time,body.Slot,body.ActorId))captured=false;
-                }
+                // A character with no supported breast body takes no part in the shared frame.
+                foreach(ActiveBody body in bodies)if(!body.Contact.GlobalEmpty)frameContacts.Add(body.Contact);
                 C2AllocProfile.Add(C2AllocProfile.Prepare,ref am);
-                foreach(ActiveBody body in bodies)if(!body.Contact.CaptureGlobalNative())captured=false;
+                foreach(ActiveBody body in bodies)if(!body.Contact.GlobalEmpty&&!body.Contact.CaptureGlobalNative())captured=false;
                 C2AllocProfile.Add(C2AllocProfile.CaptureNative,ref am);
                 if(!captured)
                     foreach(ActiveBody body in bodies)body.Contact.HoldGlobalDisplay("Native capture pending; last valid skin and simulation retained");
                 bool domainsReady=true;
                 foreach(ActiveBody body in bodies)
-                    if(!body.Contact.RegisterGlobalCapture(body.Slot,body.ActorId,true))domainsReady=false;
+                    if(!body.Contact.GlobalEmpty&&!body.Contact.RegisterGlobalCapture(body.Slot,body.ActorId,true))domainsReady=false;
                 C2AllocProfile.Add(C2AllocProfile.Register,ref am);
                 C2SharedSceneCapture.SealFrame();C2AllocProfile.Add(C2AllocProfile.Seal,ref am);
+                ExchangeBreastSurfaces();
                 foreach(ActiveBody body in bodies)body.Contact.CaptureGlobalContacts();
                 C2AllocProfile.Add(C2AllocProfile.CaptureContacts,ref am);
                 bool restoredDisplay;long accepted=C2GlobalHostPublication.Publish(frameContacts,out restoredDisplay);
