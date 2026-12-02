@@ -21,6 +21,11 @@ those of a bone-physics plugin, are shown unchanged.
 > dents look rounder. Bug reports with screenshots and `BepInEx\LogOutput.log` are very
 > welcome, especially with other body, shader and clothing mods.
 
+## Support
+
+Studio Soft Body is free and open source, and every release stays free. If you want to
+help keep it going, you can support it on Patreon: <https://www.patreon.com/cw/u43607795>
+
 ## Download and install
 
 Get `StudioSoftBody-<version>.zip` from the **Releases** page, close CharaStudio, and
