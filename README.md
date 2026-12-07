@@ -2,10 +2,10 @@
 
 Real-time soft-body breast physics for **Koikatsu CharaStudio** (BepInEx plugin).
 
-Hands, other characters, Studio items and the other breast press, squeeze and dent the
-skin. The tissue keeps its volume, and her own bra and top dent along with it. When
-nothing touches the breasts the simulation sleeps, and the game's own breast physics, or
-those of a bone-physics plugin, are shown unchanged.
+Hands, mouths, other characters, Studio items and the other breast press, squeeze and dent
+the skin. The tissue keeps its volume, and her own bra and top dent along with it. By
+default the simulation sleeps when nothing touches the breasts, and the game's own breast
+physics, or those of a bone-physics plugin, are shown unchanged.
 
 > **Status: prototype test build (0.4.7).** New in this version: much less clipping and
 > flickering where two characters' breasts touch, hands and objects that left no longer
@@ -14,6 +14,19 @@ those of a bone-physics plugin, are shown unchanged.
 > `BepInEx\LogOutput.log` are very welcome, especially with other body, shader and
 > clothing mods.
 
+## What it does
+
+- **Hands** press, grab, pinch, lift and twist the breasts: her own hands and arms, or
+  another character's.
+- **Two soft characters** press breast to breast, and both sides dent.
+- **Mouths** touch with their real shape, following the expression, and can suck the skin in.
+- **Firm nipples** move with the areola, flatten when pressed and stretch when sucked.
+- **Studio items, penises and penis accessories** press and lift, also between the breasts.
+- **Clothes** over the breasts follow the skin.
+- **Finer breast skin** for round dents; overlays, shaders and Material Editor still apply.
+- **Always simulated, if you want:** turn off *Simulate only on contact* for weight, sway
+  and bounce as well (costs more CPU).
+
 ## Support
 
 Studio Soft Body is free and open source, and every release stays free. If you want to
@@ -21,8 +34,9 @@ help keep it going, you can support it on Patreon: <https://www.patreon.com/cw/u
 
 ## Download and install
 
-Get `StudioSoftBody-<version>.zip` from the **Releases** page, close CharaStudio, and
-unzip it into the game folder, the one that contains `CharaStudio.exe` and `BepInEx`.
+Get `StudioSoftBody-<version>-prototype.zip` from the
+[latest release](https://github.com/yuricorga/StudioSoftBody/releases/latest), close
+CharaStudio, and unzip it into the game folder, the one that contains `CharaStudio.exe` and `BepInEx`.
 
 Full player instructions are in [docs/INSTALL.md](docs/INSTALL.md): install, requirements,
 supported bodies, usage and troubleshooting. In short:
@@ -37,13 +51,10 @@ supported bodies, usage and troubleshooting. In short:
 In Studio, press **F9**, select the character, and click **Enable selected**.
 
 The panel opens with **F9** or the soft-ball button on Studio's left toolbar; it starts
-closed every time Studio starts. It is a normal floating window: drag its title to move it, drag its edges to resize it, and it
-takes the mouse and keyboard only while the pointer is over it. Every number has a
-slider, a box to type the exact value (Enter or clicking away applies it, Esc cancels),
-its unit, and a **Reset** button. Hover a setting's name for help, or turn on
-**Show descriptions** (off by default, remembered) to read it under each setting.
-**See-through** (20-100%, remembered) lets the scene show through the panel's background. Tabs: Contact (what touches the
-breasts), Response, Weight, Bounce, Separation, Paint and Inspect.
+closed every time Studio starts. Its tabs are Contact (what touches the breasts), Response,
+Weight, Bounce, Separation, Paint and Inspect. Hover a setting's name for help, or turn on
+**Show descriptions** to read it under each setting. The panel and the main settings are
+explained in [docs/INSTALL.md](docs/INSTALL.md#how-to-use).
 
 ## How it works
 
@@ -53,22 +64,27 @@ breasts), Response, Weight, Bounce, Separation, Paint and Inspect.
   a fixed 480 Hz substep. It runs on two CPU threads, one per breast, inside the game,
   with about one frame of latency.
 - **Contacts.** Other characters are simple shapes along their bones (capsules, and a ball
-  fitted to each breast), measured once from their skin. Studio items are distance grids, and they push only from outside:
-  an item inside the breast never drags it from within. Her two breasts collide with
-  each other where something presses them together; with two simulated characters this
-  turns off by itself (it can be turned back on). Tissue dragged too far out of the
-  breast's own shape slips off, so a hand that left can't keep pulling it.
+  fitted to each breast), measured once from their skin. Penis accessories and skinned
+  Studio items get capsules along their own bones. Other Studio items are distance grids,
+  and they push only from outside: an item inside the breast never drags it from within.
+  Her two breasts collide with each other where something presses them together; with two
+  simulated characters this turns off by itself (it can be turned back on). Tissue dragged
+  too far out of the breast's own shape slips off, so a hand that left can't keep pulling it.
+- **Mouths.** Another character's face and lips are captured as triangles near the breasts,
+  so skin can enter an open mouth, but not through the cheeks or chin. Suction seals on a
+  circle at the lips and draws the skin in along the mouth's axis. Teeth and tongue do not
+  touch.
 - **Two soft characters.** Each one gets the other's breast skin as it is displayed and
   holds its own skin outside it. A share of the overlap is taken out per frame, by time, so
   the contact is equally fast at any frame rate from 45 FPS up.
 - **Nipples** are firmer than the breast: they move and turn with the areola as one piece,
   flatten when pressed and stretch when sucked.
-- **Hands and fingers.** Fingers and thumbs (capsules up to 12 mm thick) are one-sided:
+- **Hands and fingers.** Fingers and thumbs (capsules up to 12 mm in radius) are one-sided:
   tissue that a finger gets past goes inward under it, never outward over it, so skin
   can't close over a hand. That tissue is carried round the finger gradually, at most
   0.5 mm per contact pass, so the dent forms smoothly and holds still. After the transfer
-  to the visible mesh, any skin vertex
-  inside a finger, or lying just over one, is moved under it. Hand and arm colliders
+  to the visible mesh, any skin vertex inside a finger, or lying just over one, is moved
+  under it. Hand and arm colliders
   from bone-physics mods (KK_Colliders) are taken off her breast bones while she is
   enabled, so hands touch the skin instead of pushing the whole breast away
   (`src/C2BustColliderFilter.cs`).
@@ -76,8 +92,8 @@ breasts), Response, Weight, Bounce, Separation, Paint and Inspect.
   carried to the skin vertices through fixed barycentric frame bindings. Clothes within
   3.5 cm of the skin are bound to the nearest skin vertices and follow them. They keep at
   least their original clearance, so a press dents the bra instead of poking through it.
-- **Breast skin detail (0.4.0).** The body mesh is too coarse on the breasts for a
-  finger dent, which shows as flat facets. The cloned mesh now splits each breast
+- **Breast skin detail.** The body mesh is too coarse on the breasts for a
+  finger dent, which shows as flat facets. The cloned mesh splits each breast
   triangle into four (*Breast skin detail* 1; 2 splits twice), about 4,750 more vertices.
   New vertices are exact midpoints, so UVs, vertex colours, skin weights and blend shapes
   stay unchanged and every shader, overlay and Material Editor setting still applies.
@@ -89,8 +105,9 @@ breasts), Response, Weight, Bounce, Separation, Paint and Inspect.
   bodies carry the same breast vertices in the same bind positions, numbered
   differently. The plugin remaps them by position when a character is enabled
   (`src/C2BodyRemap.cs`).
-- **Rest mode.** With *Simulate only on contact* on, nothing is captured or simulated
-  until something comes near the breasts.
+- **Rest mode.** With *Simulate only on contact* on (the default), nothing is captured or
+  simulated until something comes near the breasts, and then they only deform. Off, they are
+  always simulated, with weight, sway and bounce.
 
 The development log with measurements and design decisions is in
 [docs/DEVLOG.md](docs/DEVLOG.md).
@@ -130,8 +147,9 @@ files it uses are its BepInEx config, its saved skin tuning and an optional cust
 | `src/C2SoftMeshContact*.cs` | Mesh leases, capture, publication to the skin |
 | `src/C2HostParallel.cs` | Splits the per-vertex host loops across worker threads |
 | `src/C2PreparedNativeBank.cs`, `C2BodyRemap.cs` | Bank loading and remapping to other bodies |
+| `src/C2BreastSubdivision.cs`, `C2SkinSmooth.cs` | Finer breast skin and smooth dents |
 | `src/C2GarmentFollow.cs` | Clothes following the skin |
-| `src/C2NativeCollisionSnapshot.cs`, `C2BoneCapsules.cs`, `C2FastSdf.cs` | Contact world |
+| `src/C2NativeCollisionSnapshot.cs`, `C2BoneCapsules.cs`, `C2CharacterContactMeshes.cs`, `C2FastSdf.cs` | Contact world: items, other characters, mouths |
 | `src/C2BustColliderFilter.cs` | Takes hand and arm bone-physics colliders off her breast bones while enabled |
 | `src/breast-source-reference.txt` | Bind positions of the bank's source vertices (embedded in the DLL) |
 | `assets/isotropic10-native-bank.bin` | Prepared breast volume, a checksummed binary data file (embedded in the DLL) |
@@ -160,9 +178,9 @@ The hand check, `tests/FingerHarness.cs`, presses a four-finger hand into the br
 (slowly, fast, placed deep in one frame, pressed then slid, and at 45 degrees) and fails
 if skin covers any finger or any skin vertex sits inside one. It also reports the physics
 time per frame, and how much the skin still moves while the hand holds still (a settled
-dent should not twitch). Compile it with
-`tests\HarnessStubs.cs`, `src\C2PreparedNativeBank.cs`, `src\C2BodyRemap.cs`,
-`src\C2FastSoftSolver.cs` and `src\C2FastSdf.cs` (same options as above), then run:
+dent should not twitch). Compile it with `tests\HarnessStubs.cs`,
+`src\C2PreparedNativeBank.cs`, `src\C2BodyRemap.cs`, `src\C2FastSoftSolver.cs` and
+`src\C2FastSdf.cs` (same options as above), then run:
 
 ```
 tests\FingerHarness.exe assets\isotropic10-native-bank.bin <innie.mesh> [depth_m=0.03]
@@ -175,10 +193,18 @@ The `.mesh` files are a body's bind vertices and triangles exported from the gam
 
 - Studio only. It doesn't run in the main game or in Maker.
 - Enabling is per character and is not saved in scenes or cards.
-- Bone-physics plugins can stay installed; the soft body replaces them only while
-  touching.
+- Bone-physics plugins can stay installed; with *Simulate only on contact* on, the soft
+  body replaces them only while something touches the breasts.
+- Male characters are not simulated, but they touch and press her.
 - Not supported yet: the Default (censored) body, the Outlined Slit bodies and the EV
   bodies.
+
+## Known limitations
+
+- Fast movement between two characters can still clip briefly.
+- Nipples sliding directly over each other can still jump slightly.
+- Cloth more than 3.5 cm from the skin keeps its own shape.
+- Very hard presses on a tight bra can show small specks of skin between cloth vertices.
 
 ## License
 
