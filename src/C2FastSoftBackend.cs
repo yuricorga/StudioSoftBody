@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
@@ -36,7 +36,7 @@ namespace StudioSoftBody
             if (source == null || !source.Body || levels <= 0) return null;
             try
             {
-                string identity = C2RefinementValidation.SourceIdentity(source), key = identity + "/" + levels;
+                string identity = C2RefinementValidation.SourceIdentity(source), key = identity + "/" + levels + (source.NippleSides != null ? "/n" : "");
                 lock (cacheGate)
                 {
                     C2RefinedRenderLayout cached;
@@ -51,6 +51,9 @@ namespace StudioSoftBody
                     }
                     int count = source.BindVertices.Length / 3; bool[] selected = new bool[count];
                     foreach (int id in bank.SimulatedSourceVertexIds()) if (id >= 0 && id < count) selected[id] = true;
+                    // A nipple is firm and small: its own vertices are enough (see FirmNipples).
+                    if (source.NippleSides != null && source.NippleSides.Length == count)
+                        for (int i = 0; i < count; ++i) if (source.NippleSides[i] != 0) selected[i] = false;
                     C2RefinedRenderLayout layout = C2BreastSubdivision.Build(count, source.Triangles, selected, levels, identity);
                     C2RefinementValidation.Validate(layout, source);
                     if (layouts.Count > 8) layouts.Clear();
@@ -302,6 +305,12 @@ namespace StudioSoftBody
                     C2DeformationDebugFrame frame = new C2DeformationDebugFrame(nodes, bank.DiagnosticTriangles, bank.DiagnosticPins,
                         input.CollisionSnapshot, paused ? "fast solver paused" : "fast solver", !paused, input.Time, 0, input.Sequence);
                     frame.ReferenceNodes = nodeRefs;
+                    frame.SolverCapsuleCount = colliders.CapsuleCount; frame.SolverCapsules = Copy(colliders.Capsules, colliders.CapsuleCount * 7);
+                    frame.SolverSphereCount = colliders.SphereCount; frame.SolverSpheres = Copy(colliders.Spheres, colliders.SphereCount * 4);
+                    frame.SolverMouthCount = colliders.MouthCount; frame.SolverMouths = Copy(colliders.Mouths, colliders.MouthCount * 7);
+                    frame.SolverBoundsCount = colliders.SdfCount; frame.SolverBounds = Copy(colliders.SdfBounds, colliders.SdfCount * 6);
+                    frame.SolverTriangleCount = colliders.TriangleCount;
+                    frame.SolverPeerVertices = colliders.PeerVertices != null ? colliders.PeerVertices.Length / 3 : 0;
                     int ns = colliders.SdfCount;
                     // The overlay and brush need only the node positions. The prop poses
                     // and the full skin copy (~110 KB per frame) are for test probes.
@@ -327,6 +336,12 @@ namespace StudioSoftBody
                 solver.Reset();
                 return Fail(input, "fast solver error " + error.GetType().Name + ": " + error.Message);
             }
+        }
+
+        static float[] Copy(float[] a, int count)
+        {
+            if (a == null || count <= 0) return null;
+            count = Math.Min(count, a.Length); float[] r = new float[count]; Array.Copy(a, r, count); return r;
         }
 
         static C2DeformationOutput Fail(C2DeformationInput input, string reason)
@@ -420,7 +435,7 @@ namespace StudioSoftBody
                     colliders.AddCapsule(cx - wx, cy - wy, cz - wz, cx + wx, cy + wy, cz + wz, radius);
                     continue;
                 }
-                // Characters come as capsules, except a face (lips, open mouth, teeth, tongue).
+                // Characters come as capsules, except a face (lips, open mouth).
                 bool mouthMesh = g.DeformingMesh && characterCapsules && MouthPath(g.SourcePath);
                 if (g.DeformingMesh && characterCapsules && !mouthMesh) continue;
                 float[] local = g.DeformingMesh && frame.DeformingVertices != null ? frame.DeformingVertices : g.RigidVertices;
@@ -528,6 +543,225 @@ namespace StudioSoftBody
             float[] bind = definition.BindVertices;
             if (layout != null) { bind = new float[renderRows * 3]; layout.Interpolate(definition.BindVertices, 3, bind); }
             smoother = new C2SkinSmooth(renderRows, layout != null ? layout.RefinedTriangles : definition.Triangles, skin, bind);
+            PrepareNipples(sourceRows);
+        }
+
+        // Nipples (definition.NippleSides). A real nipple is firmer than the breast: it moves
+        // and turns with the areola around it as one piece. Of the solve's own shape it keeps
+        // part of a push straight in (it flattens) and little of a push sideways, so it neither
+        // bends over nor fences with another nipple. The areola stays soft.
+        internal static float NippleSideways = .15f, NippleInward = .6f;
+        internal static float NippleOutward = .85f;
+        // A crushed areola can face any way: the nipple turns with it at most this far (radians),
+        // and pressed flat it keeps at least this share of its height above the areola.
+        internal static float NippleMaxTurn = .45f, NippleMinHeight = .3f;
+        int[][] nipRows, nipRing, nipPatch; // nipple rows; rows around its base; areola triangles next to it
+        void PrepareNipples(int sourceRows)
+        {
+            nipRows = nipRing = nipPatch = null;
+            int[] sides = definition.NippleSides;
+            if (sides == null || sides.Length != sourceRows) return;
+            int[] side = new int[renderRows];
+            Array.Copy(sides, side, sourceRows);
+            if (layout != null)
+            {
+                // An added row is nipple when every corner it is made from is that nipple.
+                int[] tri = layout.SourceTriangles; float[] bary = layout.SourceBarycentric;
+                for (int r = sourceRows; r < renderRows; ++r)
+                {
+                    int at = (r - sourceRows) * 3, s = -1;
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        if (!(bary[at + k] > 1e-6f)) continue;
+                        int c = sides[tri[at + k]]; s = s < 0 ? c : s == c ? s : 0;
+                    }
+                    side[r] = s > 0 ? s : 0;
+                }
+            }
+            int[] t = layout != null ? layout.RefinedTriangles : definition.Triangles;
+            var rows = new System.Collections.Generic.List<int[]>(); var rings = new System.Collections.Generic.List<int[]>(); var patches = new System.Collections.Generic.List<int[]>();
+            for (int s = 1; s <= 2; ++s)
+            {
+                var nip = new System.Collections.Generic.List<int>(); var ring = new System.Collections.Generic.HashSet<int>();
+                for (int r = 0; r < renderRows; ++r) if (side[r] == s) nip.Add(r);
+                if (nip.Count == 0) continue;
+                for (int k = 0; k + 2 < t.Length; k += 3)
+                {
+                    if (side[t[k]] != s && side[t[k + 1]] != s && side[t[k + 2]] != s) continue;
+                    for (int c = 0; c < 3; ++c) if (side[t[k + c]] != s) ring.Add(t[k + c]);
+                }
+                if (ring.Count < 3) continue;
+                var patch = new System.Collections.Generic.List<int>();
+                for (int k = 0; k + 2 < t.Length; k += 3)
+                {
+                    int a = t[k], b = t[k + 1], c = t[k + 2];
+                    if (side[a] == s || side[b] == s || side[c] == s) continue;
+                    if (!ring.Contains(a) && !ring.Contains(b) && !ring.Contains(c)) continue;
+                    patch.Add(a); patch.Add(b); patch.Add(c);
+                }
+                if (patch.Count < 9) continue;
+                int[] rr = new int[ring.Count]; ring.CopyTo(rr);
+                rows.Add(nip.ToArray()); rings.Add(rr); patches.Add(patch.ToArray());
+            }
+            if (rows.Count > 0) { nipRows = rows.ToArray(); nipRing = rings.ToArray(); nipPatch = patches.ToArray(); }
+            // Check that only the nipple itself is firm: its width against the ring around it.
+            for (int k = 0; k < rows.Count; ++k)
+            {
+                float[] b = definition.BindVertices; int[] rr = rings[k]; double cx = 0, cy = 0, cz = 0;
+                foreach (int r in rr) if (r < sourceRows) { cx += b[r * 3]; cy += b[r * 3 + 1]; cz += b[r * 3 + 2]; }
+                int nr = 0; foreach (int r in rr) if (r < sourceRows) nr++;
+                if (nr == 0) continue; cx /= nr; cy /= nr; cz /= nr;
+                double nipMax = 0, ringMax = 0; int ns = 0;
+                foreach (int r in rows[k]) if (r < sourceRows) { ns++; double dx = b[r * 3] - cx, dy = b[r * 3 + 1] - cy, dz = b[r * 3 + 2] - cz; nipMax = Math.Max(nipMax, Math.Sqrt(dx * dx + dy * dy + dz * dz)); }
+                foreach (int r in rr) if (r < sourceRows) { double dx = b[r * 3] - cx, dy = b[r * 3 + 1] - cy, dz = b[r * 3 + 2] - cz; ringMax = Math.Max(ringMax, Math.Sqrt(dx * dx + dy * dy + dz * dz)); }
+                SBPlugin.LogInfo(string.Format("Nipple {0}: {1} source vertices firm, reach {2:F1} mm; base ring {3} vertices, reach {4:F1} mm", k + 1, ns, nipMax * 1000, nr, ringMax * 1000));
+            }
+        }
+
+        static void PatchNormal(float[] p, int[] tris, out float nx, out float ny, out float nz)
+        {
+            double sx = 0, sy = 0, sz = 0;
+            for (int k = 0; k + 2 < tris.Length; k += 3)
+            {
+                int a = tris[k] * 3, b = tris[k + 1] * 3, c = tris[k + 2] * 3;
+                float ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+                float vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+                sx += uy * vz - uz * vy; sy += uz * vx - ux * vz; sz += ux * vy - uy * vx;
+            }
+            double l = Math.Sqrt(sx * sx + sy * sy + sz * sz);
+            if (!(l > 1e-12)) { nx = ny = nz = 0; return; }
+            nx = (float)(sx / l); ny = (float)(sy / l); nz = (float)(sz / l);
+        }
+
+        // o: solved render rows (world), a: the animated ones.
+        void FirmNipples(float[] o, float[] a)
+        {
+            if (nipRows == null || o == null || a == null || o.Length != a.Length || o.Length != renderRows * 3) return;
+            float side = Math.Max(0f, Math.Min(1f, NippleSideways)), inward = Math.Max(0f, Math.Min(1f, NippleInward));
+            for (int k = 0; k < nipRows.Length; ++k)
+            {
+                int[] ring = nipRing[k], rows = nipRows[k];
+                double ax = 0, ay = 0, az = 0, dx = 0, dy = 0, dz = 0, tx = 0, ty = 0, tz = 0;
+                for (int q = 0; q < ring.Length; ++q) { int i = ring[q] * 3; ax += a[i]; ay += a[i + 1]; az += a[i + 2]; dx += o[i]; dy += o[i + 1]; dz += o[i + 2]; }
+                for (int q = 0; q < rows.Length; ++q) { int i = rows[q] * 3; tx += a[i]; ty += a[i + 1]; tz += a[i + 2]; }
+                float ir = 1f / ring.Length, inn = 1f / rows.Length;
+                float cax = (float)(ax * ir), cay = (float)(ay * ir), caz = (float)(az * ir);
+                float cdx = (float)(dx * ir), cdy = (float)(dy * ir), cdz = (float)(dz * ir);
+                float nax, nay, naz, ndx, ndy, ndz;
+                PatchNormal(a, nipPatch[k], out nax, out nay, out naz);
+                PatchNormal(o, nipPatch[k], out ndx, out ndy, out ndz);
+                if (nax == 0 && nay == 0 && naz == 0 || ndx == 0 && ndy == 0 && ndz == 0) continue;
+                // Outward: toward the nipple's tip.
+                if ((float)(tx * inn - cax) * nax + (float)(ty * inn - cay) * nay + (float)(tz * inn - caz) * naz < 0)
+                { nax = -nax; nay = -nay; naz = -naz; ndx = -ndx; ndy = -ndy; ndz = -ndz; }
+                // Turn taking the animated areola normal toward the solved one, limited.
+                float kx = nay * ndz - naz * ndy, ky = naz * ndx - nax * ndz, kz = nax * ndy - nay * ndx;
+                float sn = (float)Math.Sqrt(kx * kx + ky * ky + kz * kz), cs = nax * ndx + nay * ndy + naz * ndz;
+                float angle = (float)Math.Atan2(sn, cs), turn = Math.Min(angle, Math.Max(0f, NippleMaxTurn));
+                if (sn > 1e-6f) { kx /= sn; ky /= sn; kz /= sn; } else { kx = ky = kz = 0; turn = 0; }
+                float tc = (float)Math.Cos(turn), ts = (float)Math.Sin(turn), tv = 1f - tc;
+                // The nipple's own axis after the turn: the direction it is held and pressed along.
+                {
+                    float d = kx * nax + ky * nay + kz * naz;
+                    ndx = nax * tc + (ky * naz - kz * nay) * ts + kx * d * tv;
+                    ndy = nay * tc + (kz * nax - kx * naz) * ts + ky * d * tv;
+                    ndz = naz * tc + (kx * nay - ky * nax) * ts + kz * d * tv;
+                }
+                for (int q = 0; q < rows.Length; ++q)
+                {
+                    int i = rows[q] * 3;
+                    float rx = a[i] - cax, ry = a[i + 1] - cay, rz = a[i + 2] - caz;
+                    float kr = kx * rx + ky * ry + kz * rz;
+                    float px = cdx + rx * tc + (ky * rz - kz * ry) * ts + kx * kr * tv;
+                    float py = cdy + ry * tc + (kz * rx - kx * rz) * ts + ky * kr * tv;
+                    float pz = cdz + rz * tc + (kx * ry - ky * rx) * ts + kz * kr * tv;
+                    float ex = o[i] - px, ey = o[i + 1] - py, ez = o[i + 2] - pz, en = ex * ndx + ey * ndy + ez * ndz;
+                    // Drawn out (a mouth sucking it) it follows nearly all the way: a sucked nipple stretches.
+                    float keep = en < 0f ? inward : Math.Max(0f, Math.Min(1f, NippleOutward));
+                    o[i] = px + side * (ex - en * ndx) + keep * en * ndx;
+                    o[i + 1] = py + side * (ey - en * ndy) + keep * en * ndy;
+                    o[i + 2] = pz + side * (ez - en * ndz) + keep * en * ndz;
+                }
+                // Never pressed into her own areola: keep part of each row's height above it.
+                // Before the other breast flattens it: that breast sees this nipple only as a
+                // flat disc, so a height kept after that would poke the nipple into it.
+                float floor = Math.Max(0f, Math.Min(1f, NippleMinHeight));
+                for (int q = 0; q < rows.Length; ++q)
+                {
+                    int i = rows[q] * 3;
+                    float rest = (a[i] - cax) * nax + (a[i + 1] - cay) * nay + (a[i + 2] - caz) * naz;
+                    if (!(rest > 0f)) continue;
+                    float now = (o[i] - cdx) * ndx + (o[i + 1] - cdy) * ndy + (o[i + 2] - cdz) * ndz, low = floor * rest;
+                    if (now < low) { float up = low - now; o[i] += ndx * up; o[i + 1] += ndy * up; o[i + 2] += ndz * up; }
+                }
+                FlattenOnPeer(o, rows, cdx, cdy, cdz, ndx, ndy, ndz);
+            }
+        }
+
+        // Another character's breast skin (colliders.PeerVertices) sees this nipple as a flat
+        // disc, so it does not give way to it: the nipple is pressed flat on that skin instead
+        // of passing through it (or through her nipple).
+        internal static float NippleMargin = .0005f;
+        int[] nipFaces = new int[64];
+        void FlattenOnPeer(float[] o, int[] rows, float cx, float cy, float cz, float nx, float ny, float nz)
+        {
+            float[] fv = colliders.PeerVertices; int[] f = colliders.PeerTriangles;
+            if (fv == null || f == null || f.Length < 3) return;
+            // The other skin's faces near this nipple.
+            float reach2 = 0;
+            for (int q = 0; q < rows.Length; ++q)
+            {
+                int i = rows[q] * 3; float dx = o[i] - cx, dy = o[i + 1] - cy, dz = o[i + 2] - cz, d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 > reach2) reach2 = d2;
+            }
+            float reach = (float)Math.Sqrt(reach2) + .01f; reach2 = reach * reach;
+            int count = 0, nv = fv.Length / 3;
+            for (int t = 0; t + 2 < f.Length; t += 3)
+            {
+                bool near = false;
+                for (int k = 0; k < 3 && !near; ++k)
+                {
+                    int w = f[t + k]; if (w < 0 || w >= nv) { near = false; break; }
+                    w *= 3; float dx = fv[w] - cx, dy = fv[w + 1] - cy, dz = fv[w + 2] - cz;
+                    near = dx * dx + dy * dy + dz * dz < reach2;
+                }
+                if (!near) continue;
+                if (count == nipFaces.Length) Array.Resize(ref nipFaces, count * 2);
+                nipFaces[count++] = t / 3;
+            }
+            if (count == 0) return;
+            float margin = Math.Max(0f, NippleMargin);
+            for (int q = 0; q < rows.Length; ++q)
+            {
+                int i = rows[q] * 3; float px = o[i], py = o[i + 1], pz = o[i + 2];
+                float best = float.MaxValue, hx = 0, hy = 0, hz = 0, fx = 0, fy = 0, fz = 0; bool found = false;
+                for (int k = 0; k < count; ++k)
+                {
+                    int t = nipFaces[k]; float qx, qy, qz;
+                    C2FastSoftSolver.ClosestOnFace(fv, f, t, px, py, pz, out qx, out qy, out qz);
+                    float dx = px - qx, dy = py - qy, dz = pz - qz, d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 >= best) continue;
+                    int fa = f[t * 3] * 3, fb = f[t * 3 + 1] * 3, fc = f[t * 3 + 2] * 3;
+                    float ux = fv[fb] - fv[fa], uy = fv[fb + 1] - fv[fa + 1], uz = fv[fb + 2] - fv[fa + 2], wx = fv[fc] - fv[fa], wy = fv[fc + 1] - fv[fa + 1], wz = fv[fc + 2] - fv[fa + 2];
+                    float ax = uy * wz - uz * wy, ay = uz * wx - ux * wz, az = ux * wy - uy * wx, l = (float)Math.Sqrt(ax * ax + ay * ay + az * az);
+                    if (!(l > 1e-12f)) continue;
+                    best = d2; hx = qx; hy = qy; hz = qz; fx = ax / l; fy = ay / l; fz = az / l; found = true;
+                }
+                if (!found) continue;
+                float sd = (px - hx) * fx + (py - hy) * fy + (pz - hz) * fz;
+                if (sd >= margin) continue;
+                // Past the open rim of that skin the nearest point is an edge: not inside.
+                if (sd < 0 && -sd < .7f * (float)Math.Sqrt(best)) continue;
+                // Pressed back into her own breast (the nipple flattens); along the other skin's
+                // normal where it meets it at a slant.
+                float c = -(nx * fx + ny * fy + nz * fz), need = margin - sd;
+                if (need > .015f) need = .015f;
+                // One direction turns into the other gradually: a switch made nipple and areola jump.
+                float w = Math.Max(0f, Math.Min(1f, (c - .3f) / .5f)); w = w * w * (3f - 2f * w);
+                float mx = fx + (-nx - fx) * w, my = fy + (-ny - fy) * w, mz = fz + (-nz - fz) * w;
+                float s = need / Math.Max(.3f, mx * fx + my * fy + mz * fz);
+                o[i] += mx * s; o[i + 1] += my * s; o[i + 2] += mz * s;
+            }
         }
 
         // After the solve: the new rows follow their corners, everything is pushed out of
@@ -547,6 +781,8 @@ namespace StudioSoftBody
                     if (colliders.SdfCount > 0) ProjectSkin(o, pi, pn, pc);
                     if (colliders.CapsuleCount > 0 && C2FastSoftSolver.CapsuleOneSided) solver.ProjectSkinOnCapsules(o, pi, pn, colliders, Math.Max(0f, SkinMargin) * .5f, pc);
                 });
+            solver.ProjectOnPeer(output, movableRows);
+            FirmNipples(output, renderNative);
         }
 
         void ProjectSkin(float[] output)

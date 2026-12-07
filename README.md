@@ -7,19 +7,12 @@ skin. The tissue keeps its volume, and her own bra and top dent along with it. W
 nothing touches the breasts the simulation sleeps, and the game's own breast physics, or
 those of a bone-physics plugin, are shown unchanged.
 
-> **Status: prototype test build (0.4.6).** 0.4.6 lets two soft-body characters press
-> breast to breast (a real press with a bulge, steady contact), adds mouth contact with the
-> exact lips, teeth and tongue plus optional mouth suction, and runs faster. 0.4.5 fixes penis accessories (SoS Cock and
-> similar): they no longer go flat and they press her breasts, and loose Studio cocks press
-> too. 0.4.4 has a new panel (sliders you can also type
-> into, Reset buttons, help on hover, see-through, a Studio toolbar button), her own arms
-> touch her breasts, hidden characters no longer press, and new props are ready sooner.
-> 0.4.3 adds version info to the DLL (fewer antivirus
-> false positives). 0.4.2 fixes her own fingers pushing the breast
-> from about 1 cm away, so they now touch the skin. 0.4.1 made breast skin detail faster (about
-> 60 FPS at detail 1 where 0.4.0 gave about 40). 0.4.0 added finer breast skin so finger
-> dents look rounder. Bug reports with screenshots and `BepInEx\LogOutput.log` are very
-> welcome, especially with other body, shader and clothing mods.
+> **Status: prototype test build (0.4.7).** New in this version: much less clipping and
+> flickering where two characters' breasts touch, hands and objects that left no longer
+> pull the breast, firm nipples, and better mouth suction. The history of every version is
+> in [docs/DEVLOG.md](docs/DEVLOG.md). Bug reports with screenshots and
+> `BepInEx\LogOutput.log` are very welcome, especially with other body, shader and
+> clothing mods.
 
 ## Support
 
@@ -59,10 +52,17 @@ breasts), Response, Weight, Bounce, Separation, Paint and Inspect.
   goal springs to the animated pose, edge and volume constraints, friction contacts, and
   a fixed 480 Hz substep. It runs on two CPU threads, one per breast, inside the game,
   with about one frame of latency.
-- **Contacts.** Other characters are simple capsules along their bones, measured once
-  from their skin. Studio items are distance grids, and they push only from outside:
-  an item inside the breast never drags it from within. The two breasts collide with
-  each other where something presses them together.
+- **Contacts.** Other characters are simple shapes along their bones (capsules, and a ball
+  fitted to each breast), measured once from their skin. Studio items are distance grids, and they push only from outside:
+  an item inside the breast never drags it from within. Her two breasts collide with
+  each other where something presses them together; with two simulated characters this
+  turns off by itself (it can be turned back on). Tissue dragged too far out of the
+  breast's own shape slips off, so a hand that left can't keep pulling it.
+- **Two soft characters.** Each one gets the other's breast skin as it is displayed and
+  holds its own skin outside it. A share of the overlap is taken out per frame, by time, so
+  the contact is equally fast at any frame rate from 45 FPS up.
+- **Nipples** are firmer than the breast: they move and turn with the areola as one piece,
+  flatten when pressed and stretch when sucked.
 - **Hands and fingers.** Fingers and thumbs (capsules up to 12 mm thick) are one-sided:
   tissue that a finger gets past goes inward under it, never outward over it, so skin
   can't close over a hand. That tissue is carried round the finger gradually, at most
@@ -115,9 +115,10 @@ into `<GameRoot>\BepInEx\plugins\StudioSoftBody` (close CharaStudio first).
 A release zip is just that DLL in `BepInEx\plugins\StudioSoftBody\`, with
 `docs/INSTALL.md` next to it as `README.md`.
 
-The plugin starts no other process (no PowerShell, Python or other programs) and reads
-no files besides its BepInEx config, its own saved skin tuning, and an optional custom
-bank in `BepInEx\StudioSoftBody-data\`.
+The plugin starts no other process (no PowerShell, Python or other programs). The only
+files it uses are its BepInEx config, its saved skin tuning and an optional custom bank in
+`BepInEx\StudioSoftBody-data\`, and the log of the last session, which it writes to
+`BepInEx\StudioSoftBody-logs\latest-session.log`.
 
 ## Repository layout
 

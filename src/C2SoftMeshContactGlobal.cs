@@ -11,7 +11,7 @@ namespace StudioSoftBody
     {
         C2Environment globalWorld;
         C2NativeCollisionSnapshot globalCollisions;
-        float globalDt,globalSoftness,globalCompression,globalTime;
+        float globalDt,globalTime;
         long globalCohort,globalStarted;
         bool globalPrepared,globalCaptured,globalInvalid,preparedEmpty;
         // Last prepared frame found no supported breast body on this character (checked again
@@ -36,7 +36,7 @@ namespace StudioSoftBody
             internal bool Committed,Finalized;
         }
 
-        internal bool PrepareGlobalFrame(C2Environment world,float dt,float softness,float compression,long cohort,double time,int slot,int actorId)
+        internal bool PrepareGlobalFrame(C2Environment world,float dt,long cohort,double time,int slot,int actorId)
         {
             globalPrepared=false;globalCaptured=false;globalInvalid=false;globalCollisions=null;
             peerVertices=null;peerTriangles=null;
@@ -46,10 +46,7 @@ namespace StudioSoftBody
             if(frame==Time.frameCount)return false;
             frame=Time.frameCount;globalStarted=Stopwatch.GetTimestamp();published=0;
             globalWorld=world;globalCohort=cohort;globalTime=(float)time;
-            globalDt=Clamp(dt,.001f,.05f,1f/60f);globalSoftness=Clamp(softness,0f,1f,.8f);
-            globalCompression=Clamp(compression,.1f,.9f,.75f);
-            if(globalSoftness!=submittedSoftness||globalCompression!=submittedCompression)materialRevision++;
-            submittedSoftness=globalSoftness;submittedCompression=globalCompression;
+            globalDt=Clamp(dt,.001f,.05f,1f/60f);
             if(factory!=null&&!ReferenceEquals(collisionWorld,world)){Reset();collisionWorld=world;}
             long started=Stopwatch.GetTimestamp();
             try{BeginSurfaceFollowers();}finally{followerTiming.Add(started);}
@@ -235,7 +232,7 @@ namespace StudioSoftBody
         // part in the shared frame and must not hold the other characters' capture or display.
         internal bool GlobalEmpty {get{return globalPrepared&&meshes.Count==0;}}
 
-        // Breast skin for the other soft-body characters this frame: the animated (native) world
+        // Breast skin for the other soft-body characters this frame, as it is displayed: the world
         // positions of this character's simulated breast rows and their triangles. The positions
         // are a fresh array (the other solvers read it on their own threads).
         float[] peerVertices;int[] peerTriangles;
@@ -297,9 +294,7 @@ namespace StudioSoftBody
             int[] side=new int[bones.Length];
             for(int b=0;b<bones.Length;b++)
             {
-                string n=bones[b]!=null?bones[b].name:"";
-                bool nipple=n.StartsWith("cf_j_bnip02")||n.StartsWith("cf_s_bnip02")||n.StartsWith("cf_s_bnip025")||n.StartsWith("cf_s_bnip03")||n.StartsWith("cf_d_bnip02");
-                if(nipple)side[b]=n.EndsWith("_L")?1:n.EndsWith("_R")?2:0;
+                side[b]=bones[b]!=null?NippleBoneSide(bones[b].name):0;
             }
             int[] rowSide=new int[mesh.PeerRows.Length];
             for(int q=0;q<mesh.PeerRows.Length;q++)
@@ -480,7 +475,7 @@ namespace StudioSoftBody
             {
                 if(!mesh.CapturedNow)continue;
                 if(mesh.Uploaded&&mesh.DisplayedDelta!=null)UpdateBounds(mesh,mesh.DisplayedDelta);
-                Submit(mesh,globalDt,globalSoftness,globalCompression,globalCollisions);
+                Submit(mesh,globalDt,globalCollisions);
             }
         }
         internal void FinishGlobalFrame()

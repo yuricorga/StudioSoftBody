@@ -370,7 +370,10 @@ namespace StudioSoftBody
             frameRotation = Quaternion.identity;
             Vector3 edge = b - a, normal = Vector3.Cross(edge, c - a);
             if (edge.sqrMagnitude < .000000000001f || normal.sqrMagnitude < .000000000001f) return false;
-            frameRotation = Quaternion.LookRotation(normal.normalized, edge.normalized);
+            // Divided by hand: Vector3.normalized gives zero below 1e-5, and a nipple's small
+            // triangles are under that, so LookRotation logged a warning every frame (FPS drop).
+            Vector3 n = normal / Mathf.Sqrt(normal.sqrMagnitude), e = edge / Mathf.Sqrt(edge.sqrMagnitude);
+            frameRotation = Quaternion.LookRotation(n, e);
             return SurfaceFinite(frameRotation);
         }
 

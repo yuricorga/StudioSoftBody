@@ -46,6 +46,8 @@ namespace StudioSoftBody
             internal readonly List<Vector3> Points=new List<Vector3>();
             internal readonly List<int> Indices=new List<int>();
             internal int[] Topology;
+            internal int[] MouthTopology, MouthKey;   // face: only the triangles around the mouth (for Topology MouthKey)
+            internal int[] RimUp, RimLow;             // face: the edge of the upper and lower lip at the mouth opening
         }
         private sealed class Actor
         {
@@ -180,9 +182,9 @@ namespace StudioSoftBody
             if(mesh==null||mesh.vertexCount==0)return;
             actor.Sources.Add(id,new Source{Renderer=renderer,Skin=skin,Mesh=mesh,Seen=actor.ScanGeneration});sourceCount++;
         }
-        // Face, teeth and tongue: with the other characters as bone capsules these
-        // are still captured as exact meshes, so lips, the open mouth and the
-        // inside of the mouth follow every expression (the head capsule then
+        // The face: with the other characters as bone capsules it
+        // is still captured as a mesh, so the lips and the open mouth
+        // follow every expression (the head capsule then
         // leaves the mouth free).
         internal static bool MouthPart(Renderer renderer)
         {
@@ -224,7 +226,7 @@ namespace StudioSoftBody
                         }
                         Bounds bounds=renderer.bounds;
                         if(!Finite(bounds.center)||!Finite(bounds.extents)){complete=false;failed++;continue;}
-                        bool intersects=false;bounds.Expand(.012f);
+                        bool intersects=mouthOnly&&InspectAll;bounds.Expand(.012f);
                         for(int r=0;r<regionCount&&r<regions.Length;r++)if(bounds.Intersects(regions[r])){intersects=true;break;}
                         if(!intersects)continue;
                         try
@@ -245,6 +247,7 @@ namespace StudioSoftBody
                             }
                             posed.GetVertices(source.Points);List<Vector3> points=source.Points;
                             int[] indices=CaptureTopology(source,posed,points.Count);
+                            if(C2BoneCapsules.Enabled&&MouthPart(renderer)){indices=AroundMouth(source,indices);PublishRim(actor,source,points,PoseMatrix(source,renderer));}
                             if(points.Count!=mesh.vertexCount||indices.Length<3||indices.Length%3!=0||
                                 triangles+indices.Length/3>MaxCaptureTriangles)throw new InvalidOperationException("invalid/oversized character topology");
                             float[] packed=PackPosedVertices(points,"nonfinite posed character vertex");
@@ -260,9 +263,13 @@ namespace StudioSoftBody
             }
             finally{captureMs=(Stopwatch.GetTimestamp()-started)*1000.0/Stopwatch.Frequency;capturePeakMs=Math.Max(capturePeakMs,captureMs);}
         }
+        // Inspection with contact shapes on: faces are captured however far they are, so
+        // the overlay shows them all the time (not only when one comes near the breasts).
+        internal static bool InspectAll;
         private void CaptureShared(Actor actor,Source source,Renderer renderer,Bounds[] regions,int regionCount,
             List<C2CharacterContactMesh> output)
         {
+            bool always=InspectAll&&MouthPart(renderer);
             int rendererId=renderer.GetInstanceID(),currentFrame=Time.frameCount;
             C2CharacterContactMesh snapshot;Bounds bounds;string reason;
             if(C2SharedSceneCapture.TryGetOwned(rendererId,currentFrame,out snapshot,out bounds,out reason))
@@ -271,11 +278,11 @@ namespace StudioSoftBody
                 // this renderer: its sharedMesh may be the private display clone.
                 if(snapshot==null)
                 {if(reason.Length!=0)throw new InvalidOperationException(reason);return;}
-                if(!Intersects(bounds,regions,regionCount))return;
+                if(!always&&!Intersects(bounds,regions,regionCount))return;
                 AppendShared(snapshot,output);return;
             }
             bounds=renderer.bounds;
-            if(!Intersects(bounds,regions,regionCount))return;
+            if(!always&&!Intersects(bounds,regions,regionCount))return;
             MeshFilter filter=source.Skin==null?renderer.GetComponent<MeshFilter>():null;
             Mesh mesh=source.Skin!=null?source.Skin.sharedMesh:filter!=null?filter.sharedMesh:null;
             if(mesh==null||mesh.vertexCount<1||mesh.vertexCount>MaxVertices)throw new InvalidOperationException("missing/oversized shared mesh");
@@ -318,6 +325,7 @@ namespace StudioSoftBody
             }
             posed.GetVertices(source.Points);List<Vector3> points=source.Points;
             int[] indices=CaptureTopology(source,posed,points.Count);
+            if(C2BoneCapsules.Enabled&&MouthPart(renderer)){indices=AroundMouth(source,indices);PublishRim(actor,source,points,PoseMatrix(source,renderer));}
             if(points.Count!=mesh.vertexCount||indices.Length<3||indices.Length%3!=0||indices.Length/3>MaxCaptureTriangles)
                 throw new InvalidOperationException("invalid/oversized shared character topology");
             float[] packed=PackPosedVertices(points,"nonfinite shared posed character vertex");
@@ -335,6 +343,164 @@ namespace StudioSoftBody
                 packed[v*3]=point.x;packed[v*3+1]=point.y;packed[v*3+2]=point.z;
             }
             return packed;
+        }
+        // Where each character's lips are this frame (world), from the posed face: the middle of
+        // the upper and of the lower lip's edge at the opening. The mouth's bones do not follow
+        // the opening (expressions move the face mesh), so suction uses these.
+        struct Rim { internal Vector3 Up, Low; internal int Frame; }
+        static readonly Dictionary<OCIChar,Rim> rims=new Dictionary<OCIChar,Rim>();
+        static void PublishRim(Actor actor,Source source,List<Vector3> points,Matrix4x4 pose)
+        {
+            if(actor==null||actor.Character==null||source.RimUp==null||source.RimLow==null)return;
+            Vector3 up=Vector3.zero,low=Vector3.zero;int nu=0,nl=0;
+            foreach(int i in source.RimUp)if(i<points.Count){up+=points[i];nu++;}
+            foreach(int i in source.RimLow)if(i<points.Count){low+=points[i];nl++;}
+            if(nu==0||nl==0)return;
+            rims[actor.Character]=new Rim{Up=pose.MultiplyPoint3x4(up/nu),Low=pose.MultiplyPoint3x4(low/nl),Frame=Time.frameCount};
+        }
+        internal static bool TryLips(OCIChar who,out Vector3 up,out Vector3 low)
+        {
+            Rim r;up=low=Vector3.zero;
+            if(who==null||!rims.TryGetValue(who,out r)||Time.frameCount-r.Frame>3)return false;
+            up=r.Up;low=r.Low;return Finite(up)&&Finite(low);
+        }
+        // Lower face only: nose, cheeks, jaw and chin, mouth (by each vertex's main bone).
+        // Forehead, eyes, ears and the sides and back of the head are the head's skull sphere.
+        static bool LowerFaceBone(string n)
+        {
+            return n!=null&&(n.StartsWith("cf_J_Mouth",StringComparison.Ordinal)||n.StartsWith("cf_J_Chin",StringComparison.Ordinal)||
+                n.StartsWith("cf_J_Cheek",StringComparison.Ordinal)||n.StartsWith("cf_J_Nose",StringComparison.Ordinal));
+        }
+        // The face as fewer, larger triangles (vertex clustering in the face mesh's rest
+        // shape, once per topology): each cell of a grid keeps one real vertex (the one
+        // nearest the cell's middle), so the simplified face still follows every pose and
+        // expression. Cells are FaceCell times the mouth's size over the nose, cheeks and
+        // forehead, MouthCell around the mouth (within MouthKeep); around the mouth vertices
+        // of different mouth bones never merge, so the lips stay apart and the mouth open.
+        internal static float MouthKeep=1.8f,MouthCell=.3f,FaceCell=.9f;
+        private static int[] AroundMouth(Source source,int[] topology)
+        {
+            if(topology==null)return topology;
+            if(ReferenceEquals(source.MouthKey,topology)&&source.MouthTopology!=null)return source.MouthTopology;
+            int[] kept=topology;
+            try
+            {
+                SkinnedMeshRenderer skin=source.Skin;Mesh mesh=skin!=null?skin.sharedMesh:null;Transform[] bones=skin!=null?skin.bones:null;
+                Vector3[] v=mesh!=null?mesh.vertices:null;BoneWeight[] w=mesh!=null?mesh.boneWeights:null;
+                if(v!=null&&w!=null&&bones!=null&&w.Length==v.Length)
+                {
+                    bool[] mouthBone=new bool[bones.Length];
+                    for(int i=0;i<bones.Length;i++)mouthBone[i]=bones[i]!=null&&bones[i].name.StartsWith("cf_J_Mouth",StringComparison.Ordinal);
+                    bool[] lowerBone=new bool[bones.Length];
+                    for(int i=0;i<bones.Length;i++)lowerBone[i]=bones[i]!=null&&LowerFaceBone(bones[i].name);
+                    Vector3[] nrm=mesh.normals;if(nrm==null||nrm.Length!=v.Length)nrm=null;
+                    Vector3 sum=Vector3.zero;int n=0;bool[] mouth=new bool[v.Length],lower=new bool[v.Length],inside=new bool[v.Length];int[] lip=new int[v.Length];
+                    for(int i=0;i<v.Length;i++)
+                    {
+                        BoneWeight b=w[i];float m=0f,best=0f,main=0f;int top=-1,mainBone=-1;
+                        int[] bi={b.boneIndex0,b.boneIndex1,b.boneIndex2,b.boneIndex3};float[] bw={b.weight0,b.weight1,b.weight2,b.weight3};
+                        for(int k=0;k<4;k++)
+                        {
+                            if(bw[k]>main&&bi[k]>=0&&bi[k]<bones.Length){main=bw[k];mainBone=bi[k];}
+                            if(bw[k]>0f&&bi[k]>=0&&bi[k]<mouthBone.Length&&mouthBone[bi[k]]){m+=bw[k];if(bw[k]>best){best=bw[k];top=bi[k];}}
+                        }
+                        lip[i]=top;lower[i]=mainBone>=0&&lowerBone[mainBone];
+                        // Inside the mouth: the cavity, and mouth skin that does not face forward
+                        // (the inner lips and the sheet behind them). Never captured.
+                        string mainName=mainBone>=0&&bones[mainBone]!=null?bones[mainBone].name:"";
+                        inside[i]=mainName=="cf_J_MouthCavity"||(mainName.StartsWith("cf_J_Mouth",StringComparison.Ordinal)&&nrm!=null&&nrm[i].z<.3f);
+                        if(m>=.5f){mouth[i]=true;sum+=v[i];n++;}
+                    }
+                    if(n>=12)
+                    {
+                        Vector3 centre=sum/n;List<float> d=new List<float>(n);
+                        for(int i=0;i<v.Length;i++)if(mouth[i])d.Add((v[i]-centre).magnitude);
+                        d.Sort();float size=Math.Max(1e-4f,d[Math.Min(d.Count-1,(int)(.9f*(d.Count-1)))]);
+                        float near2=size*Math.Max(1f,MouthKeep);near2*=near2;
+                        float fine=size*Math.Max(.02f,MouthCell),coarse=size*Math.Max(MouthCell,FaceCell);
+                        // Upper or lower lip: mouth skin above or below the lip line (the
+                        // mouth's middle height; the face mesh is upright, y up).
+                        int[] side=new int[v.Length];
+                        for(int i=0;i<v.Length;i++)if(mouth[i])side[i]=v[i].y>=centre.y?1:2;
+                        // The lips' edges at the opening: outer lip skin next to the inside of the mouth.
+                        bool[] rim=new bool[v.Length];
+                        for(int t=0;t+2<topology.Length;t+=3)
+                            for(int e=0;e<3;e++)
+                            {
+                                int x=topology[t+e],y=topology[t+(e+1)%3];
+                                if(x<0||y<0||x>=v.Length||y>=v.Length||inside[x]==inside[y])continue;
+                                int o=inside[x]?y:x;if(mouth[o])rim[o]=true;
+                            }
+                        List<int> up=new List<int>(),low=new List<int>();
+                        for(int i=0;i<v.Length;i++)if(rim[i]){if(side[i]==1)up.Add(i);else if(side[i]==2)low.Add(i);}
+                        source.RimUp=up.Count>0?up.ToArray():null;source.RimLow=low.Count>0?low.ToArray():null;
+                        // Vertices used by the topology, grouped into cells.
+                        Dictionary<long,int> cellOf=new Dictionary<long,int>();List<Vector3> cellMid=new List<Vector3>();List<int> cellCount=new List<int>();
+                        int[] cell=new int[v.Length];for(int i=0;i<cell.Length;i++)cell[i]=-1;
+                        for(int t=0;t<topology.Length;t++)
+                        {
+                            int i=topology[t];if(i<0||i>=v.Length||cell[i]>=0)continue;
+                            Vector3 q=v[i]-centre;bool nearMouth=q.sqrMagnitude<near2;float cs=nearMouth?fine:coarse;
+                            long kx=(long)Math.Floor(q.x/cs)&0xFFFF,ky=(long)Math.Floor(q.y/cs)&0xFFFF,kz=(long)Math.Floor(q.z/cs)&0xFFFF;
+                            long key=(kx|(ky<<16)|(kz<<32))^((long)side[i]<<48);
+                            int c;if(!cellOf.TryGetValue(key,out c)){c=cellMid.Count;cellOf[key]=c;cellMid.Add(Vector3.zero);cellCount.Add(0);}
+                            cell[i]=c;cellMid[c]+=v[i];cellCount[c]++;
+                        }
+                        // A cell merges only vertices joined by edges inside it (or sharing a point,
+                        // across a texture seam): skin on both sides of an opening, like the
+                        // upper and lower lip, stays apart even in one cell.
+                        int[] root=new int[v.Length];for(int i=0;i<root.Length;i++)root[i]=i;
+                        Func<int,int> find=null;find=x=>{while(root[x]!=x){root[x]=root[root[x]];x=root[x];}return x;};
+                        Action<int,int> join=(x,y)=>{int rx=find(x),ry=find(y);if(rx!=ry)root[rx]=ry;};
+                        for(int t=0;t+2<topology.Length;t+=3)
+                            for(int e=0;e<3;e++)
+                            {
+                                int x=topology[t+e],y=topology[t+(e+1)%3];
+                                if(x<0||y<0||x>=v.Length||y>=v.Length||inside[x]||inside[y])continue;
+                                if(cell[x]>=0&&cell[x]==cell[y]&&side[x]==side[y])join(x,y);
+                            }
+                        Dictionary<long,int> samePoint=new Dictionary<long,int>();
+                        for(int i=0;i<v.Length;i++)
+                        {
+                            // Not around the mouth: closed in the rest shape, the lips share points.
+                            if(cell[i]<0||(v[i]-centre).sqrMagnitude<near2)continue;
+                            long pk=((long)Math.Round(v[i].x*1e5)&0x1FFFFF)|(((long)Math.Round(v[i].y*1e5)&0x1FFFFF)<<21)|(((long)Math.Round(v[i].z*1e5)&0x1FFFFF)<<42);
+                            int o;if(samePoint.TryGetValue(pk,out o))join(i,o);else samePoint[pk]=i;
+                        }
+                        Dictionary<int,int> groupOf=new Dictionary<int,int>();List<Vector3> gMid=new List<Vector3>();List<int> gCount=new List<int>();
+                        for(int i=0;i<v.Length;i++)
+                        {
+                            if(cell[i]<0)continue;int r=find(i),gi;
+                            if(!groupOf.TryGetValue(r,out gi)){gi=gMid.Count;groupOf[r]=gi;gMid.Add(Vector3.zero);gCount.Add(0);}
+                            cell[i]=gi;gMid[gi]+=v[i];gCount[gi]++;
+                        }
+                        // Each group's vertex: the real one nearest its middle.
+                        int[] rep=new int[gMid.Count];float[] repD=new float[gMid.Count];
+                        for(int c=0;c<rep.Length;c++){rep[c]=-1;repD[c]=float.MaxValue;gMid[c]/=Math.Max(1,gCount[c]);}
+                        for(int i=0;i<v.Length;i++){int c=cell[i];if(c<0)continue;float dd=(v[i]-gMid[c]).sqrMagnitude;if(dd<repD[c]){repD[c]=dd;rep[c]=i;}}
+                        // Triangles between three different cells, once each.
+                        HashSet<long> seen=new HashSet<long>();List<int> keep=new List<int>(topology.Length/4);
+                        for(int t=0;t+2<topology.Length;t+=3)
+                        {
+                            int a=topology[t],b=topology[t+1],c=topology[t+2];
+                            if(a<0||b<0||c<0||a>=v.Length||b>=v.Length||c>=v.Length)continue;
+                            if((lower[a]?1:0)+(lower[b]?1:0)+(lower[c]?1:0)<2||inside[a]||inside[b]||inside[c])continue;
+                            int ca=cell[a],cb=cell[b],cc=cell[c];
+                            if(ca<0||cb<0||cc<0||ca==cb||cb==cc||ca==cc)continue;
+                            // Never across the mouth opening: no triangle joins the two lips.
+                            int sa=side[rep[ca]]|side[a],sb=side[rep[cb]]|side[b],sc=side[rep[cc]]|side[c];
+                            if(((sa|sb|sc)&3)==3)continue;
+                            int lo=Math.Min(ca,Math.Min(cb,cc)),hi=Math.Max(ca,Math.Max(cb,cc)),mid=ca+cb+cc-lo-hi;
+                            long k3=((long)lo<<42)|((long)mid<<21)|(long)hi;
+                            if(!seen.Add(k3))continue;
+                            keep.Add(rep[ca]);keep.Add(rep[cb]);keep.Add(rep[cc]);
+                        }
+                        if(keep.Count>=3)kept=keep.ToArray();
+                    }
+                }
+            }
+            catch(Exception){kept=topology;}
+            source.MouthKey=topology;source.MouthTopology=kept;return kept;
         }
         private static int[] CaptureTopology(Source source,Mesh posed,int vertexCount)
         {

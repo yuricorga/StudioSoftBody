@@ -223,7 +223,7 @@ namespace StudioSoftBody
             Option(owner.ownArms, "Her own arms touch her breasts");
             Option(owner.handsReachBreasts, "Hands reach the breasts");
             Option(owner.characterCapsules, "Other characters as simple capsules");
-            Option(owner.breastCollision, "Breasts collide with each other");
+            DrawBreastCollision();
             Option(owner.mouthContact, "Mouths (lips, open mouth)");
             Option(owner.mouthSuctionOn, "Mouth suction");
             if (owner.mouthSuctionOn.Value)
@@ -243,11 +243,25 @@ namespace StudioSoftBody
             Describe(owner.skinDetail.Description.Description);
         }
 
+        // "Simulate only on contact" decides which of the motion settings can act: in it the
+        // tissue only deforms where something touches it (no weight, no sway, no damping of
+        // its own movement). Shown on each tab it affects; returns true when it is on.
+        bool ContactOnlyRow()
+        {
+            bool on = Check(owner.ContactOnly, new GUIContent("Simulate only on contact", "On: the breasts are simulated only while something touches them, and then only deform: no weight, sway or bounce of their own. Off: always simulated, with weight, sway and bounce (costs more)."));
+            if (on != owner.ContactOnly) owner.ContactOnly = on;
+            if (on) GUILayout.Label("Only on contact is on: settings shown greyed out have no effect. Turn it off to use them.", status);
+            return on;
+        }
+
         void DrawResponse()
         {
             Heading("Skin response (shared by active characters)");
+            bool contact = ContactOnlyRow();
+            bool was = GUI.enabled; GUI.enabled = was && !contact;
             Slider("damping", "Damping", "How fast movement dies out. Low: the breasts keep moving after a push or a pose change. High: they settle almost at once.",
                 0f, 40f, 4f, 1, "/s", delegate { return owner.LiveDamping; }, delegate (float v) { owner.LiveDamping = v; });
+            GUI.enabled = was;
             Slider("elasticity", "Elasticity", "How firm the skin is. Low: soft, deep dents that recover slowly. High: firm skin that springs back quickly.",
                 .1f, 2f, .35f, 2, "x", delegate { return owner.LiveElasticity; }, delegate (float v) { owner.LiveElasticity = v; });
             SaveRow(owner.MaterialLine);
@@ -256,8 +270,11 @@ namespace StudioSoftBody
         void DrawWeight()
         {
             Heading("Weight and support (shared by active characters)");
+            bool contact = ContactOnlyRow();
+            bool was = GUI.enabled; GUI.enabled = was && !contact;
             Slider("gravity", "Gravity", "How heavy the tissue is. 1 is normal gravity, 0 is weightless, 2 is twice as heavy.",
                 0f, 2f, 1f, 2, "g", delegate { return owner.LiveGravity; }, delegate (float v) { owner.LiveGravity = v; });
+            GUI.enabled = was;
             Slider("support", "Tissue support", "How strongly the tissue keeps its shape against gravity and presses. Higher: the breast sags and dents less.",
                 .25f, 4f, .25f, 2, "x", delegate { return owner.LiveSupport; }, delegate (float v) { owner.LiveSupport = v; });
             Slider("core", "Internal support", "Support deep inside the breast that carries its weight, so a heavy breast does not fold under itself. 0: none.",
@@ -270,14 +287,11 @@ namespace StudioSoftBody
         void DrawBounce()
         {
             Heading("Bounce of the whole breast (shared)");
+            if (ContactOnlyRow()) GUILayout.Label("With only on contact, the breast does not sway or bounce: these two only set how a dent springs back.", status);
             Slider("wfreq", "Spring return", "How fast the breast springs back after the body moves, in bounces per second. Low: slow, heavy sway. High: quick jiggle.",
                 1f, 8f, 1.8f, 2, "Hz", delegate { return owner.LiveWiggleFrequency; }, delegate (float v) { owner.LiveWiggleFrequency = v; });
             Slider("wdamp", "Settling", "How quickly the bounce stops. Under 1 it overshoots and wobbles a few times; 1 and above it settles without wobbling.",
                 .25f, 2f, .55f, 2, "", delegate { return owner.LiveWiggleDamping; }, delegate (float v) { owner.LiveWiggleDamping = v; });
-            Slider("wtravel", "Bone travel", "The farthest the breast may move away from its pose while bouncing.",
-                1f, 25f, 8f, 1, "mm", delegate { return owner.LiveWiggleTravel; }, delegate (float v) { owner.LiveWiggleTravel = v; });
-            Slider("wangle", "Bone angle", "The most the breast may tilt away from its pose while bouncing. 0: it only moves, never tilts.",
-                0f, 25f, 12f, 1, "deg", delegate { return owner.LiveWiggleAngle; }, delegate (float v) { owner.LiveWiggleAngle = v; });
             Slider("wlimit", "Surface deformation", "The farthest any point of the skin may move from its normal shape. Lower keeps extreme dents and stretching in check.",
                 5f, 80f, 80f, 1, "mm", delegate { return owner.LiveDeformationLimit; }, delegate (float v) { owner.LiveDeformationLimit = v; });
             SaveRow(null);
@@ -374,6 +388,33 @@ namespace StudioSoftBody
         float Opacity { get { return owner.panelOpacity == null ? 1f : Mathf.Clamp(owner.panelOpacity.Value, .2f, 1f); } }
         bool ShowDescriptions { get { return owner.panelDescriptions != null && owner.panelDescriptions.Value; } }
         void Describe(string text) { if (ShowDescriptions && !String.IsNullOrEmpty(text)) GUILayout.Label(text, description); }
+
+        // With two simulated characters the option is off by itself; turning it on there asks first.
+        bool breastCollisionWarning;
+        void DrawBreastCollision()
+        {
+            var entry = owner.breastCollision; if (entry == null) return;
+            string help = entry.Description.Description;
+            bool multi = owner.SimulatedCharacters >= 2, shown = owner.BreastCollisionOn;
+            bool value = Check(shown, new GUIContent("Breasts collide with each other", help));
+            if (value != shown)
+            {
+                if (!multi) entry.Value = value;
+                else if (value) breastCollisionWarning = true;
+                else { owner.multiBreastCollision = false; breastCollisionWarning = false; }
+            }
+            if (!multi || owner.multiBreastCollision) breastCollisionWarning = false;
+            if (breastCollisionWarning)
+            {
+                GUILayout.Label("Two characters are simulated. With both, this costs performance and makes the breasts lag and shake where the two characters' breasts touch or slide over each other. Turn it on anyway?", status);
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button(new GUIContent("OK", "Keep it on while both characters are simulated."))) { owner.multiBreastCollision = true; breastCollisionWarning = false; }
+                if (GUILayout.Button(new GUIContent("Off", "Leave it off."))) breastCollisionWarning = false;
+                GUILayout.EndHorizontal();
+            }
+            else if (multi && !shown) GUILayout.Label("Off by itself while two characters are simulated.", description);
+            Describe(help);
+        }
 
         void Option(BepInEx.Configuration.ConfigEntry<bool> entry, string title)
         {

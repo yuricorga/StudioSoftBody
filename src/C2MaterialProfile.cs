@@ -82,28 +82,17 @@ namespace StudioSoftBody
             get { lock(gate)return wiggleDamping; }
             set { lock(gate){float v=Bound(value,.25f,2f,wiggleDamping);if(v==wiggleDamping)return;wiggleDamping=v;if(!ready)defaultWiggleDamping=v;Changed();} }
         }
-        internal static float WiggleTravel
-        {
-            get { lock(gate)return wiggleTravel; }
-            set { lock(gate){float v=Bound(value,.001f,.025f,wiggleTravel);if(v==wiggleTravel)return;wiggleTravel=v;if(!ready)defaultWiggleTravel=v;Changed();} }
-        }
-        internal static float WiggleAngle
-        {
-            get { lock(gate)return wiggleAngle; }
-            set { lock(gate){float v=Bound(value,0f,25f,wiggleAngle);if(v==wiggleAngle)return;wiggleAngle=v;if(!ready)defaultWiggleAngle=v;Changed();} }
-        }
         internal static float DeformationLimit
         {
             get { lock(gate)return deformationLimit; }
             set { lock(gate){float v=Bound(value,.005f,.08f,deformationLimit);if(v==deformationLimit)return;deformationLimit=v;if(!ready)defaultDeformationLimit=v;Changed();} }
         }
 
-        internal static void ConfigureWiggleDefaults(float frequency,float damping,float travel,float angle,float deformation)
+        internal static void ConfigureWiggleDefaults(float frequency,float damping,float deformation)
         {
             lock(gate)
             {
                 defaultWiggleFrequency=Bound(frequency,1f,8f,4f);defaultWiggleDamping=Bound(damping,.25f,2f,.9f);
-                defaultWiggleTravel=Bound(travel,.001f,.025f,.008f);defaultWiggleAngle=Bound(angle,0f,25f,12f);
                 defaultDeformationLimit=Bound(deformation,.005f,.08f,.03f);
                 if(!ready){wiggleFrequency=defaultWiggleFrequency;wiggleDamping=defaultWiggleDamping;wiggleTravel=defaultWiggleTravel;
                     wiggleAngle=defaultWiggleAngle;deformationLimit=defaultDeformationLimit;}

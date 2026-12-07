@@ -59,6 +59,11 @@ namespace StudioSoftBody
         internal int SdfCount; internal object[] Sdfs; internal float[] SdfPose, SdfBounds, Output;
         // Fast solver: the animated (reference) node positions this step was solved against.
         internal float[] ReferenceNodes;
+        // Fast solver: the shapes it collided with this step (world): capsules (a, b, r), spheres
+        // (c, r), mouths (lips, cavity, reach), prop bounds (min, max), and the other character's
+        // breast skin as a vertex count.
+        internal float[] SolverCapsules, SolverSpheres, SolverMouths, SolverBounds;
+        internal int SolverCapsuleCount, SolverSphereCount, SolverMouthCount, SolverBoundsCount, SolverTriangleCount, SolverPeerVertices;
         internal C2DeformationDebugFrame(float[] nodes,int[] triangles,int[] pins,
             C2NativeCollisionSnapshot collisions,string status,bool simulated,double seconds,double lag,long sequence)
         {WorldNodes=nodes;Triangles=triangles;Pins=pins;Collisions=collisions;Status=status;Simulated=simulated;SimulationSeconds=seconds;LagSeconds=lag;Sequence=sequence;}
@@ -79,6 +84,8 @@ namespace StudioSoftBody
         // Exact original source arrays above retain the C2SRC001 identity.
         // A refined clone has a separate output domain; v1 banks must reject it.
         internal readonly C2RefinedRenderLayout RenderLayout;
+        // Per source vertex: 0, or 1/2 for a vertex of the left/right nipple (null: unknown).
+        internal int[] NippleSides;
         // Unity world: metres, +Y up, +Z forward, source triangle order unchanged.
         internal const string UnitsAndBasis = "Unity world metres; +Y up; +Z forward; exact source winding";
         internal C2DeformationDefinition(long instance, int generation, bool body, string name,
@@ -95,24 +102,6 @@ namespace StudioSoftBody
         }
     }
 
-    internal sealed class C2DeformationMaterialRequest
-    {
-        // Raw existing UI values, deliberately without an old-solver conversion.
-        // The qualified backend owns material calibration and must report its mapping.
-        internal readonly bool Enabled;
-        internal readonly float SoftStrength, FirmStrength, CageSoftness, Retention, Damping,
-            Softness, MaxCompression;
-        internal readonly float[] RegionStrength;
-        internal C2DeformationMaterialRequest(bool enabled, float softStrength, float firmStrength,
-            float cageSoftness, float retention, float damping, float softness, float compression,
-            float[] regionStrength)
-        {
-            Enabled=enabled; SoftStrength=softStrength; FirmStrength=firmStrength;
-            CageSoftness=cageSoftness; Retention=retention; Damping=damping;
-            Softness=softness; MaxCompression=compression; RegionStrength=regionStrength;
-        }
-    }
-
     internal sealed class C2DeformationInput
     {
         internal readonly long Instance, Sequence;
@@ -125,7 +114,6 @@ namespace StudioSoftBody
         // Optional complete refined native target, without deformation. Original
         // source rows above are always retained, even when output is expanded.
         internal readonly float[] RenderNativeWorldPositions;
-        internal readonly C2DeformationMaterialRequest Material;
         // A completed admitted local query may contain zero colliders. Missing,
         // building or incomplete inventory is never evidence of empty space.
         internal readonly bool CollisionSnapshotComplete = false;
@@ -139,22 +127,21 @@ namespace StudioSoftBody
         // world xyz per vertex and outward triangles. Each side holds its skin outside the other.
         internal float[] PeerVertices; internal int[] PeerTriangles;
         internal C2DeformationInput(long instance, int generation, long sequence, double time,
-            float dt, int poseRevision, int blendRevision, float[] nativeWorld, float[] boneMaps,
-            C2DeformationMaterialRequest material)
-            : this(instance,generation,sequence,time,dt,poseRevision,blendRevision,nativeWorld,boneMaps,material,null) { }
+            float dt, int poseRevision, int blendRevision, float[] nativeWorld, float[] boneMaps)
+            : this(instance,generation,sequence,time,dt,poseRevision,blendRevision,nativeWorld,boneMaps,null) { }
         // Optional immutable numeric capture. Admitted-query completeness is
         // distinct from global scene completeness, which remains unknown.
         internal C2DeformationInput(long instance, int generation, long sequence, double time,
             float dt, int poseRevision, int blendRevision, float[] nativeWorld, float[] boneMaps,
-            C2DeformationMaterialRequest material, C2NativeCollisionSnapshot collisions)
-            : this(instance,generation,sequence,time,dt,poseRevision,blendRevision,nativeWorld,boneMaps,material,collisions,null) { }
+            C2NativeCollisionSnapshot collisions)
+            : this(instance,generation,sequence,time,dt,poseRevision,blendRevision,nativeWorld,boneMaps,collisions,null) { }
         internal C2DeformationInput(long instance, int generation, long sequence, double time,
             float dt, int poseRevision, int blendRevision, float[] nativeWorld, float[] boneMaps,
-            C2DeformationMaterialRequest material, C2NativeCollisionSnapshot collisions,float[] renderNativeWorld)
+            C2NativeCollisionSnapshot collisions,float[] renderNativeWorld)
         {
             Instance=instance; Generation=generation; Sequence=sequence; Time=time; Dt=dt;
             PoseRevision=poseRevision; BlendRevision=blendRevision;
-            NativeWorldPositions=nativeWorld; BoneMaps=boneMaps; Material=material;
+            NativeWorldPositions=nativeWorld; BoneMaps=boneMaps;
             RenderNativeWorldPositions=renderNativeWorld;
             CollisionSnapshot=collisions;
             CollisionSnapshotComplete=collisions!=null && collisions.QueryScopeClosed &&

@@ -11,8 +11,6 @@ namespace StudioSoftBody
         readonly C2SoftMeshContact mesh;
         C2Environment world;
         internal bool Enabled=true;
-        internal float Softness=.8f,MaxCompression=.75f;
-        internal float SoftStrength=.8f,FirmStrength=.35f;
         internal C2SkinContact(OCIChar actor,Transform skeleton,Transform guide,Transform chest,float leg)
         {mesh=new C2SoftMeshContact(actor,skeleton,guide,chest,leg);}
         internal string Line {get{return "Skin: "+(Enabled?mesh.Line:"deformation off");}}
@@ -31,19 +29,11 @@ namespace StudioSoftBody
             if(!ReferenceEquals(world,environment))mesh.ResetEnvironment();
             world=environment;
         }
-        internal void SetRegionStrength(C2TissueProfiles.Region region,float value)
-        {mesh.SetRegionStrength(region,value);}
-        internal void SetCageSettings(bool enabled,float softness,float volumeRetention,float damping)
-        {mesh.SetCageSettings(enabled,Mathf.Clamp01(softness),Mathf.Clamp01(volumeRetention),Mathf.Clamp01(damping));}
-        internal void ApplySoftPose(float dt)
-        {
-            mesh.SetRegionSettings(Mathf.Clamp01(SoftStrength),Mathf.Clamp01(FirmStrength));
-            mesh.Apply(Enabled?world:null,dt,Mathf.Clamp01(Softness),Mathf.Clamp(MaxCompression,.1f,.9f));
-        }
+        internal void SetSoftVolume(bool enabled){mesh.SetSoftVolume(enabled);}
+        internal void ApplySoftPose(float dt){mesh.Apply(Enabled?world:null,dt);}
         internal bool PrepareGlobalFrame(float dt,long cohort,double time,int slot,int actorId)
         {
-            mesh.SetRegionSettings(Mathf.Clamp01(SoftStrength),Mathf.Clamp01(FirmStrength));
-            return mesh.PrepareGlobalFrame(Enabled?world:null,dt,Mathf.Clamp01(Softness),Mathf.Clamp(MaxCompression,.1f,.9f),cohort,time,slot,actorId);
+            return mesh.PrepareGlobalFrame(Enabled?world:null,dt,cohort,time,slot,actorId);
         }
         internal bool CaptureGlobalNative(){return mesh.CaptureGlobalNative();}
         internal bool RegisterGlobalCapture(int slot,int actorId,bool requireDomain)

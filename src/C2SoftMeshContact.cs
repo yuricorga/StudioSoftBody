@@ -75,7 +75,7 @@ namespace StudioSoftBody
             // Nipples in that skin (compact rows) and the ring of rows around each nipple's base.
             internal int[][] PeerNipples, PeerNippleRings;
             // Packed pose buffers returned by consumed submissions (fast backend only).
-            internal readonly Stack<float[]> FreePacked=new Stack<float[]>(),FreeBoneMaps=new Stack<float[]>();
+            internal readonly Stack<float[]> FreePacked=new Stack<float[]>(),FreeBoneMaps=new Stack<float[]>(),FreeSource=new Stack<float[]>();
             internal readonly Stack<Matrix4x4[]> FreeMatrices=new Stack<Matrix4x4[]>();
             // Reuse result conversion arrays without ever overwriting a pending
             // or successfully displayed frame. A third stage is lazy fallback
@@ -112,6 +112,7 @@ namespace StudioSoftBody
             // result is consumed (the fast backend has finished with it then).
             internal bool PooledNativeWorld;
             internal float[] PooledBoneMaps;   // the input's packed bone maps (unused by the fast backend)
+            internal float[] PooledSource;     // with breast skin detail: the source rows of NativeWorld (pooled too)
             internal Matrix4x4[] Matrices;
             internal SubmittedMapValidation ValidatedMaps;
         }
@@ -200,7 +201,6 @@ namespace StudioSoftBody
             consumeTiming=new PhaseTiming(),publishTiming=new PhaseTiming(),normalTiming=new PhaseTiming(),setterTiming=new PhaseTiming(),
             boundsTiming=new PhaseTiming(),submitTiming=new PhaseTiming(),followerTiming=new PhaseTiming(),overlayTiming=new PhaseTiming();
         long normalBaselineBuilds,mapValidationBuilds,boundsDuplicateSkips,validatedMapSubmissions,zeroWorldDeltaFastPaths,unchangedOutputsSkipped;
-        readonly float[] regionStrength={1f,1f,1f,1f,1f,1f,1f};
         IC2DeformationFactory factory;
         C2NativeCollisionSnapshotExporter collisionExporter;
         C2Environment collisionWorld;
@@ -208,8 +208,7 @@ namespace StudioSoftBody
         readonly bool[] collisionRegionUsed=new bool[6];
         string collisionStatus="unsupported: collision export not connected";
         bool disposed, cageEnabled=true;
-        float softStrength=.8f, firmStrength=.35f, cageSoftness=.9f, retention=.96f, damping=.6f;
-        float nextRefresh, lastMilliseconds, submittedSoftness=float.NaN, submittedCompression=float.NaN;
+        float nextRefresh, lastMilliseconds;
         int frame=-1, materialRevision, ownedVertices, unsupported, rejectedFrames, published;
         long totalPublished;
         string lastRejection="none";
@@ -349,28 +348,12 @@ namespace StudioSoftBody
             note=value==null?"unsupported: no backend":"explicit backend connected; awaiting native-body collision capture";
         }
         internal void ResetEnvironment(){Reset();blockedRefinements.Clear();frame=-1;}
-        internal void SetRegionSettings(float soft, float firm)
+        internal void SetSoftVolume(bool enabled)
         {
-            soft=Clamp(soft,0f,1f,.8f); firm=Clamp(firm,0f,1f,.35f);
-            if(softStrength!=soft||firmStrength!=firm)materialRevision++;
-            softStrength=soft; firmStrength=firm;
+            if(cageEnabled!=enabled)materialRevision++;
+            cageEnabled=enabled;
         }
-        internal void SetRegionStrength(C2TissueProfiles.Region region, float multiplier)
-        {
-            int i=(int)region;
-            if(i<0||i>=regionStrength.Length||!Finite(multiplier))return;
-            float value=Mathf.Clamp(multiplier,0f,2f);
-            if(regionStrength[i]!=value)materialRevision++;
-            regionStrength[i]=value;
-        }
-        internal void SetCageSettings(bool enabled,float softness,float volumeRetention,float valueDamping)
-        {
-            softness=Clamp(softness,0f,1f,.9f); volumeRetention=Clamp(volumeRetention,0f,1f,.96f);
-            valueDamping=Clamp(valueDamping,0f,1f,.6f);
-            if(cageEnabled!=enabled||cageSoftness!=softness||retention!=volumeRetention||damping!=valueDamping)materialRevision++;
-            cageEnabled=enabled; cageSoftness=softness; retention=volumeRetention; damping=valueDamping;
-        }
-        internal void Apply(C2Environment world,float dt,float softness,float maxCompression)
+        internal void Apply(C2Environment world,float dt)
         {
             if(disposed)return;
             if(world==null||!cageEnabled)
@@ -381,17 +364,15 @@ namespace StudioSoftBody
             {
                 if(asleep)
                 {
-                    if(!C2FastSoftBackend.ContactOnly||factory==null||ProbeWake(world))WakeUp();
+                    // Inspecting contact shapes keeps her awake, so the shapes are always drawn.
+                    if(!C2FastSoftBackend.ContactOnly||factory==null||C2CharacterContactMeshes.InspectAll||ProbeWake(world))WakeUp();
                     else{note="resting: nothing near the breasts; native skin shown, no capture or simulation";return;}
                 }
                 // Exact successful follower compensation is removed before native pose capture.
                 long followerStarted=Stopwatch.GetTimestamp();
                 try { BeginSurfaceFollowers(); } finally { followerTiming.Add(followerStarted); }
                 if(Time.realtimeSinceStartup>=nextRefresh||Changed())Refresh();
-                dt=Clamp(dt,.001f,.05f,1f/60f); softness=Clamp(softness,0f,1f,.8f);
-                maxCompression=Clamp(maxCompression,.1f,.9f,.75f);
-                if(softness!=submittedSoftness||maxCompression!=submittedCompression)materialRevision++;
-                submittedSoftness=softness; submittedCompression=maxCompression;
+                dt=Clamp(dt,.001f,.05f,1f/60f);
                 if(factory!=null&&!ReferenceEquals(collisionWorld,world))
                 { Reset(); collisionWorld=world; }
                 bool allCaptured=true; int publishVertices=0;
@@ -445,7 +426,7 @@ namespace StudioSoftBody
                         { Restore(mesh); mesh.Status="unsupported publication capacity: native blend normals unavailable; native skin restored"; }
                     }
                     if(mesh.Uploaded&&mesh.DisplayedDelta!=null)UpdateBounds(mesh,mesh.DisplayedDelta);
-                    Submit(mesh,dt,softness,maxCompression,collisions);
+                    Submit(mesh,dt,collisions);
                 }
                 followerStarted=Stopwatch.GetTimestamp();
                 try { if(allCaptured)ApplySurfaceFollowers(); else RestoreSurfaceFollowers(); }
@@ -464,6 +445,7 @@ namespace StudioSoftBody
                     }
                     if(rest&&(!UpdateBreastSpheres()||Near(collisions,breastCentre,breastRadius,breastCount,WakeMargin)||
                         NearCapsules(boneCapsules,breastCentre,breastRadius,breastCount,WakeMargin)))rest=false;
+                    if(C2CharacterContactMeshes.InspectAll)rest=false;
                     restFrames=rest?restFrames+1:0;
                     if(restFrames>=SleepFrames)EnterSleep();
                 }
@@ -767,12 +749,12 @@ namespace StudioSoftBody
             }
             catch(Exception error) { mesh.Status="unsupported Create: "+error.GetType().Name; }
         }
-        void Submit(Lease mesh,float dt,float softness,float compression,C2NativeCollisionSnapshot collisions)
+        void Submit(Lease mesh,float dt,C2NativeCollisionSnapshot collisions)
         {
             long started=Stopwatch.GetTimestamp();
-            try { SubmitCore(mesh,dt,softness,compression,collisions); } finally { submitTiming.Add(started); }
+            try { SubmitCore(mesh,dt,collisions); } finally { submitTiming.Add(started); }
         }
-        void SubmitCore(Lease mesh,float dt,float softness,float compression,C2NativeCollisionSnapshot collisions)
+        void SubmitCore(Lease mesh,float dt,C2NativeCollisionSnapshot collisions)
         {
             if(mesh.Backend==null)return;
             if(mesh.Submitted.Count>=MaxOutstanding)
@@ -782,7 +764,9 @@ namespace StudioSoftBody
             mesh.NextSequence=sequence;
             // The fast backend reads the packed pose only while it processes that
             // input, in submission order, so a consumed result frees its buffer.
-            bool pooled=mesh.Refinement==null&&mesh.Backend is C2FastSoftBackend;
+            // The fast backend reads its input only while processing it, with or without breast
+            // skin detail, so both packed poses come from the pool (about 0.3 MB a frame each).
+            bool pooled=mesh.Backend is C2FastSoftBackend;
             Submission submission=new Submission { Sequence=sequence, Time=globalPrepared?globalTime:Time.realtimeSinceStartup,
                 MaterialRevision=materialRevision, NativeWorld=pooled?PackInto(mesh.World,TakePacked(mesh,mesh.World.Length*3)):Pack(mesh.World),
                 PooledNativeWorld=pooled, Matrices=pooled?CopyMatrices(mesh):(Matrix4x4[])mesh.Matrices.Clone() };
@@ -790,11 +774,15 @@ namespace StudioSoftBody
             if(submission.ValidatedMaps!=null)validatedMapSubmissions++;
             mesh.Submitted.Add(submission.Sequence,submission);
             float[] renderNative=submission.NativeWorld,sourceNative=renderNative;
-            if(mesh.Refinement!=null){sourceNative=new float[mesh.SourceVertices.Length*3];Array.Copy(renderNative,sourceNative,sourceNative.Length);}
+            if(mesh.Refinement!=null)
+            {
+                int sourceLength=mesh.SourceVertices.Length*3;
+                sourceNative=pooled?(submission.PooledSource=TakeSource(mesh,sourceLength)):new float[sourceLength];
+                Array.Copy(renderNative,sourceNative,sourceLength);
+            }
             C2DeformationInput input=new C2DeformationInput(mesh.Instance,mesh.Generation,submission.Sequence,submission.Time,dt,
                 mesh.PoseRevision,mesh.BlendRevision,sourceNative,pooled?(submission.PooledBoneMaps=PackInto(submission.Matrices,TakeBoneMaps(mesh,submission.Matrices.Length*12))):Pack(submission.Matrices),
-                new C2DeformationMaterialRequest(cageEnabled,softStrength,firmStrength,cageSoftness,retention,damping,
-                    softness,compression,(float[])regionStrength.Clone()),collisions,mesh.Refinement==null?null:renderNative);
+                collisions,mesh.Refinement==null?null:renderNative);
             if(C2BoneCapsules.Enabled)
             {
                 float[] caps=new float[boneCapsules.Count*7];
@@ -931,7 +919,8 @@ namespace StudioSoftBody
             if(mesh.FreePacked.Count<MaxOutstanding+2)mesh.FreePacked.Push(buffer);
             if(done.Matrices!=null&&mesh.FreeMatrices.Count<MaxOutstanding+2)mesh.FreeMatrices.Push(done.Matrices);
             if(done.PooledBoneMaps!=null&&mesh.FreeBoneMaps.Count<MaxOutstanding+2)mesh.FreeBoneMaps.Push(done.PooledBoneMaps);
-            done.Matrices=null;done.PooledBoneMaps=null;
+            if(done.PooledSource!=null&&mesh.FreeSource.Count<MaxOutstanding+2)mesh.FreeSource.Push(done.PooledSource);
+            done.Matrices=null;done.PooledBoneMaps=null;done.PooledSource=null;
         }
         static Matrix4x4[] CopyMatrices(Lease mesh)
         {
@@ -939,6 +928,11 @@ namespace StudioSoftBody
             while(mesh.FreeMatrices.Count>0){Matrix4x4[] free=mesh.FreeMatrices.Pop();if(free.Length==mesh.Matrices.Length){copy=free;break;}}
             if(copy==null)copy=new Matrix4x4[mesh.Matrices.Length];
             Array.Copy(mesh.Matrices,copy,copy.Length);return copy;
+        }
+        static float[] TakeSource(Lease mesh,int length)
+        {
+            while(mesh.FreeSource.Count>0){float[] free=mesh.FreeSource.Pop();if(free.Length==length)return free;}
+            return new float[length];
         }
         static float[] TakeBoneMaps(Lease mesh,int length)
         {
@@ -1401,6 +1395,7 @@ namespace StudioSoftBody
             { mesh.BoundsLease=false; mesh.BoundsAbandoned=true; }
             else if(!mesh.BoundsLease&&!mesh.BoundsAbandoned&&!Exact(mesh.Skin.localBounds,mesh.OldBounds))mesh.BoundsAbandoned=true;
         }
+        internal static float BoundsScale=3f;
         void UpdateBounds(Lease mesh,Vector3[] delta)
         {
             long started=Stopwatch.GetTimestamp();
@@ -1417,15 +1412,22 @@ namespace StudioSoftBody
             if(mesh.BoundsLease&&mesh.BoundsFrame==Time.frameCount&&mesh.BoundsPoseRevision==mesh.PoseRevision&&
                 ReferenceEquals(mesh.BoundsDelta,delta)&&SameSkinMatrix(mesh.BoundsBasis,inverse))
             {boundsDuplicateSkips++;return;}
+            // Only a conservative extent is needed (culling): the longest bind-space offset,
+            // grown by BoundsScale for the skin maps (breast bones may be scaled up), on every
+            // axis. Mapping each row to world and back (two matrix blends per row) cost about
+            // 0.5 ms a frame per character for the same result a few mm tighter.
             int[] rows=SparseFor(mesh,delta.Length);int rowCount=rows!=null?rows.Length:delta.Length;
+            float longest=0f;
             for(int q=0;q<rowCount;q++)
             {
-                int v=rows!=null?rows[q]:q;
-                // A linear map of zero is zero: it cannot widen the extent.
-                if(Exact(delta[v],Vector3.zero))continue;
-                Vector3 local=inverse.MultiplyVector(Forward(mesh,v,delta[v]));
-                if(!Finite(local))return;
-                extent.x=Mathf.Max(extent.x,Mathf.Abs(local.x)); extent.y=Mathf.Max(extent.y,Mathf.Abs(local.y)); extent.z=Mathf.Max(extent.z,Mathf.Abs(local.z));
+                Vector3 d=delta[rows!=null?rows[q]:q];
+                float l=d.x*d.x+d.y*d.y+d.z*d.z;if(l>longest)longest=l;
+            }
+            if(!Finite(longest))return;
+            if(longest>0f)
+            {
+                float reach=Mathf.Sqrt(longest)*BoundsScale;
+                extent=new Vector3(reach,reach,reach);
             }
             Bounds desired=mesh.OldBounds; desired.Expand(extent*2f);
             mesh.Skin.localBounds=desired; mesh.WrittenBounds=mesh.Skin.localBounds; mesh.BoundsLease=true;

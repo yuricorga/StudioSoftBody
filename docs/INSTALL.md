@@ -1,28 +1,25 @@
-# Studio Soft Body 0.4.6 (prototype test build)
+# Studio Soft Body 0.4.7 (prototype test build)
 
 Soft, physically simulated breasts for **Koikatsu CharaStudio**. Hands, other
 characters, Studio items and the other breast press, squeeze and dent the skin, and the
 tissue keeps its volume. Her own bra and top dent along with the skin.
 
-This is a **prototype test build**. New in 0.4.6: two soft-body characters press breast to
-breast, both sides give and bulge around the contact, and the nipples no longer poke through
-each other; another character's lips, open mouth, teeth and tongue touch the breasts with
-their exact shape, and a mouth can gently suck the skin in (option); less work per frame
-while nothing moves, and male or flat characters no longer cost anything. New in 0.4.5: penis accessories such as the SoS Cock
-no longer go flat while the soft body is on, and they press her breasts, also after a
-clothes change; loose Studio cocks such as Magic Johnson press her breasts too. New in 0.4.4: a new panel, in the same style as other
-Studio plugins, with a slider and a box to type the exact value for every setting, Reset
-buttons, help on hover, a see-through option and a button on Studio's left toolbar; her
-forearms and upper arms press her breasts like her hands do; a character hidden with
-Studio's eye no longer presses; a new Studio item is ready to touch about 2.5 times sooner.
-New in 0.4.3: the DLL carries version and product
-information, so antivirus scanners are less likely to flag it. New in 0.4.2: her own fingers touch the skin instead
-of pushing the breast from about 1 cm away; another character's thumb fits its skin better;
-the F9 panel no longer shows over Studio's loading screen. New in 0.4.1: it runs much faster, about 60 FPS at
-Breast skin detail 1 where 0.4.0 gave about 40 (the per-vertex work now uses spare CPU
-threads). New in 0.4.0: finer breast skin, so fingers leave rounded dents instead of
-flat facets. Please report what looks wrong (see the end of this
+This is a **prototype test build**. Please report what looks wrong (see the end of this
 file), especially together with other body, shader, overlay and clothing mods.
+
+### New in 0.4.7
+
+- Clipping and flickering between two characters' breasts greatly reduced, and the contact
+  speed no longer changes with FPS.
+- Hands or objects that had already left no longer keep pulling the breast.
+- Firm nipples: they move with the areola, flatten when pressed and stretch when sucked.
+- Mouth suction: rounder shape, follows the jaw, no skin entering through cheeks or chin.
+- "Simulate only on contact" is in the panel next to the sliders it affects, and the ones
+  with no effect are greyed out.
+- "Breasts collide with each other" turns off by itself with two simulated characters.
+- Settings that had no effect were removed, such as "Bone travel" and "Bone angle".
+
+Older versions: <https://github.com/yuricorga/StudioSoftBody/releases>
 
 ---
 
@@ -60,6 +57,7 @@ settings and your saved skin tuning are kept.
 Delete:
 - `BepInEx\plugins\StudioSoftBody\`
 - `BepInEx\StudioSoftBody-data\` (created when the skin tuning is saved)
+- `BepInEx\StudioSoftBody-logs\` (log of the last session)
 - `BepInEx\config\org.codex.koikatsu.studiosoftbody.cfg`
 
 ---
@@ -136,19 +134,26 @@ Not needed: Python, CUDA, Blender, VNGE.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| Simulate only on contact | on | Rest mode: it simulates only while something touches the breasts |
+| Simulate only on contact | on | Rest mode: it simulates only while something touches the breasts, and then they only deform. Off: always simulated, with weight, sway and bounce (costs more) |
 | Clothes follow the skin | on | Bra and top dent with the skin; off leaves clothes native |
-| Breasts collide with each other | on | Left and right meet when pressed together |
-| One-sided prop contacts | on | Items push only from outside, never drag the breast from inside |
+| Breasts collide with each other | on | Her left and right breast meet when pressed together. With two simulated characters it turns off by itself; turning it on there costs performance and can make the breasts shake, so the panel asks first |
 | Characters as simple capsules | on | Cheap, fast collision for other characters |
 | Prop grip under pressure | 0.1 | How much firmly pressed skin sticks to an item |
 | Hands reach the breasts | on | Removes hand and arm bone-physics colliders (KK_Colliders) from her breast bones while she is enabled, so hands touch the skin instead of pushing the breast away |
-| Substep rate | 480 | Higher is stiffer and more precise, and costs more CPU |
 | Breast skin detail | 1 | 0 uses the body mesh as it is. 1 splits each breast triangle in four (about 4,750 more vertices). 2 splits it in sixteen: sharpest, but costs about 15 ms more per frame. Applies to characters enabled after the change |
 | Her own arms touch her breasts | on | Her forearms and upper arms press her breasts like her hands do (arms squeezing them together, a forearm across or under them). Applies immediately |
 | Smooth dents | on | Rounds the skin around a pressing hand instead of sharp facets. Applies immediately |
-| Mouths | on | Another character's lips, open mouth, teeth and tongue touch the breasts with their exact shape; off: the head is one round shape. Applies immediately |
+| Mouths | on | Another character's face, lips and open mouth touch the breasts with their real shape (teeth and tongue do not touch); off: the head is one round shape. Applies immediately |
 | Mouth suction on / strength | on / 0.5 | A mouth on the breast gently draws the skin in front of the lips into it. Applies immediately |
+
+Only in F1 or the `.cfg` file; restart Studio after changing them:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| Substep rate | 480 | Physics steps per second. Higher is stiffer and more precise, and costs more CPU |
+| One-sided prop contacts | on | Items push only from outside, never drag the breast from inside |
+| Breast contact push speed | 0.25 | How fast two characters' breasts push each other out (0.05 to 0.45). 0.4 already makes them bounce |
+| Breast contact release speed | 0.4 | How fast the dent is given back when they move apart (0.05 to 1) |
 
 ### Known limitations
 
@@ -157,6 +162,8 @@ Not needed: Python, CUDA, Blender, VNGE.
   cloth further away keeps its native shape.
 - Very hard presses on a tight bra can still show small specks of skin between cloth
   vertices.
+- Fast movement between two characters can still clip briefly.
+- Nipples sliding directly over each other can still jump slightly.
 - Male characters use a different body mesh, so they are not simulated. They still
   touch and press her.
 

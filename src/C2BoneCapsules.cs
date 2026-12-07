@@ -18,14 +18,17 @@ namespace StudioSoftBody
         internal static bool Enabled = true;
         // Soft-body characters whose breast skin the solvers get this frame (their bust capsules are left out).
         internal static readonly HashSet<OCIChar> SoftPeers = new HashSet<OCIChar>();
-        // Mouths: the face, teeth and tongue meshes come in as exact triangles (see
+        // Mouths: the face mesh comes in as triangles (see
         // C2CharacterContactMeshes.MouthPart), and the head sphere shrinks to the
         // skull behind the mouth so lips and the mouth opening decide contact.
         internal static bool MouthContact = true;
         // Suction: breast skin in front of a mouth is drawn toward the inside of the
         // mouth, as a spring this many times the tissue's own hold (0 = off).
         internal static float MouthSuction = .5f;
-        const float MouthReach = .035f;     // suction reach from the lips (scaled with the head)
+        const float MouthReach = .035f;
+        // How far the mouth turns toward the opening when the jaw opens: 0 not at all, 1 all the
+        // way (its front then points at the middle of the opening).
+        internal static float MouthTilt = .5f;     // suction reach from the lips (scaled with the head)
         const float Percentile = .55f, RescanSeconds = 2f, Range = 3f;
 
         sealed class Cap
@@ -38,6 +41,7 @@ namespace StudioSoftBody
             internal int Group;             // measurement source: 0 body, 1 face, 2 penis, 3 testicles
             internal bool Slab, Sphere;
             internal bool Bust;             // a breast: replaced by the breast skin when she is a soft body too
+            internal int Side;              // breast: 1 left, 2 right
         }
         sealed class Character
         {
@@ -84,9 +88,21 @@ namespace StudioSoftBody
                 if (!c.Measured) continue;
                 if (c.Mouth != MouthContact && !c.Own && c.Item == null) { c.Measured = false; continue; }
                 chars++;
-                if (c.Mouth && MouthSuction > 0f && c.Lips0 != null && c.Lips1 != null && c.Cavity != null && c.Head != null)
+                // Mouths are listed with suction off too: the solver also uses them to know
+                // where the opening between the lips is (suction itself checks its strength).
+                if (c.Mouth && c.Lips0 != null && c.Lips1 != null && c.Cavity != null && c.Head != null)
                 {
                     Vector3 lips = (c.Lips0.position + c.Lips1.position) * .5f, cavity = c.Cavity.position;
+                    // Opening the jaw only tilts the mouth: it turns about the back of the mouth
+                    // (the cavity bone, which stays put) toward the opening the face shows (the
+                    // middle of its lips' edges), by MouthTilt of that turn; its front at the depth of the lips.
+                    Vector3 up, low;
+                    if (C2CharacterContactMeshes.TryLips(c.Actor, out up, out low))
+                    {
+                        Vector3 open = (up + low) * .5f, rest = lips - cavity, toOpen = open - cavity;
+                        if (rest.sqrMagnitude > 1e-8f && toOpen.sqrMagnitude > 1e-8f)
+                            lips = cavity + Vector3.Slerp(rest.normalized, toOpen.normalized, Mathf.Clamp01(MouthTilt)) * toOpen.magnitude;
+                    }
                     float reach = MouthReach * Mathf.Abs(c.Head.lossyScale.y);
                     if (query.SqrDistance(lips) < reach * reach)
                     {
@@ -228,8 +244,14 @@ namespace StudioSoftBody
                 seg("cf_j_thigh00_" + s, "cf_j_leg01_" + s, 0);
                 seg("cf_j_leg01_" + s, "cf_j_leg03_" + s, 0);
                 seg("cf_j_foot_" + s, "cf_j_toes_" + s, 0);
-                seg("cf_j_bust01_" + s, "cf_j_bust03_" + s, 0);
-                if (c.Caps.Count > 0 && c.Caps[c.Caps.Count - 1].A != null && c.Caps[c.Caps.Count - 1].A.name == "cf_j_bust01_" + s) c.Caps[c.Caps.Count - 1].Bust = true;
+                // Breasts: women only, a ball fitted to the breast skin (see MeasureBusts) that
+                // follows the middle breast bone. The male rig has the same bust bones, but his
+                // chest is just the thorax (the torso capsules below).
+                if (!Male(c))
+                {
+                    Transform tb = J("cf_j_bust02_" + s) ?? J("cf_j_bust01_" + s);
+                    if (tb != null) c.Caps.Add(new Cap { A = tb, Sphere = true, Bust = true, Group = BustGroup, Side = s == "L" ? 1 : 2 });
+                }
             }
             seg("cf_j_neck", "cf_j_head", 0);
             string[] spine = { "cf_j_waist01", "cf_j_spine01", "cf_j_spine02", "cf_j_spine03", "cf_j_neck" };
@@ -246,7 +268,7 @@ namespace StudioSoftBody
             if (head != null && c.Mouth && earL != null && earR != null && cavity != null)
             {
                 // The skull only: centred between the ears, reaching forward to the back of
-                // the mouth. Face, lips, teeth and tongue are the exact face meshes.
+                // the mouth. Face and lips are the face mesh.
                 Vector3 centre = (earL.position + earR.position) * .5f;
                 float radius = .92f * (cavity.position - centre).magnitude;
                 if (radius > .02f) c.Caps.Add(new Cap { A = head, Sphere = true, Group = -3, LocalA = head.InverseTransformPoint(centre), Radius = radius });
@@ -283,7 +305,17 @@ namespace StudioSoftBody
             }
             else
             {
-                MeasureGroup(c, Skin(body, false), 0, lateral);
+                // Breast skin goes to the breast balls only, so it does not widen the torso.
+                Vector3[] skin = Skin(body, false);
+                int[] sides = BustSides(body);
+                if (sides != null && sides.Length == skin.Length && c.Caps.Exists(cap => cap.Bust))
+                {
+                    MeasureBusts(c, skin, sides);
+                    List<Vector3> rest = new List<Vector3>(skin.Length);
+                    for (int i = 0; i < skin.Length; ++i) if (sides[i] == 0) rest.Add(skin[i]);
+                    skin = rest.ToArray();
+                }
+                MeasureGroup(c, skin, 0, lateral);
                 SkinnedMeshRenderer face = FindSkin(c.Root, "cf_O_face");
                 if (face != null) MeasureGroup(c, Skin(face, false), 1, lateral);
                 if (penis != null) MeasureGroup(c, Skin(penis, false), 2, lateral);
@@ -446,21 +478,113 @@ namespace StudioSoftBody
                 }
                 if (cap.Slab)
                 {
-                    // Flat torso: side extent and front/back depth around the spine axis.
+                    // Flat torso: its cross-section around the spine axis. The spine runs near the
+                    // back, so the capsules sit at the middle between back and front skin, with
+                    // half that thickness as radius, and spread sideways to the sides.
                     Vector3 axis = (cap.B.position - cap.A.position).normalized;
                     Vector3 side = (lateral - Vector3.Dot(lateral, axis) * axis).normalized, front = Vector3.Cross(axis, side);
                     List<float> w = new List<float>(), t = new List<float>();
-                    foreach (Vector3 o in offs[i]) { w.Add(Mathf.Abs(Vector3.Dot(o, side))); t.Add(Mathf.Abs(Vector3.Dot(o, front))); }
-                    float half = Quantile(w, .85f), depth = Quantile(t, .6f);
+                    foreach (Vector3 o in offs[i]) { w.Add(Mathf.Abs(Vector3.Dot(o, side))); t.Add(Vector3.Dot(o, front)); }
+                    float half = Quantile(w, .85f), fore = Quantile(t, .85f), back = -Quantile(t, .15f);
+                    if (fore < -back) { float sw = fore; fore = -back; back = -sw; }
+                    float depth = Mathf.Max(.01f, .5f * (fore + back)), shift = .5f * (fore - back);
                     cap.Radius = depth;
                     float spread = Mathf.Max(0f, half - depth);
-                    cap.LocalA = cap.A.InverseTransformVector(side * spread);
+                    cap.LocalA = cap.A.InverseTransformVector(side * spread + front * shift);
                     // Its mirror image as a second capsule.
-                    c.Caps.Add(new Cap { A = cap.A, B = cap.B, Slab = true, Group = -1, Radius = depth, LocalA = cap.A.InverseTransformVector(-side * spread) });
+                    c.Caps.Add(new Cap { A = cap.A, B = cap.B, Slab = true, Group = -1, Radius = depth, LocalA = cap.A.InverseTransformVector(-side * spread + front * shift) });
                     continue;
                 }
                 cap.Radius = Quantile(d, Percentile);
             }
+        }
+
+        const int BustGroup = -4;
+        // Breast skin: vertices mostly on one side's breast bones (not the chest base, bust00).
+        static int BustSide(string n)
+        {
+            if (n == null || !n.StartsWith("cf_") || n.Length < 3) return 0;
+            bool bust = (n.Contains("_bust0") && !n.Contains("_bust00")) || n.Contains("_bnip");
+            if (!bust) return 0;
+            return n.EndsWith("_L") ? 1 : n.EndsWith("_R") ? 2 : 0;
+        }
+        static int[] BustSides(SkinnedMeshRenderer r)
+        {
+            Mesh m = r.sharedMesh; Transform[] bones = r.bones;
+            if (m == null || bones == null) return null;
+            BoneWeight[] w = m.boneWeights; if (w == null || w.Length != m.vertexCount) return null;
+            int[] side = new int[bones.Length];
+            for (int i = 0; i < bones.Length; ++i) side[i] = bones[i] != null ? BustSide(bones[i].name) : 0;
+            int[] o = new int[w.Length];
+            for (int i = 0; i < w.Length; ++i)
+            {
+                BoneWeight b = w[i]; float l = 0, rr = 0;
+                Action<int, float> add = (bi, wt) => { if (wt <= 0 || bi < 0 || bi >= side.Length) return; if (side[bi] == 1) l += wt; else if (side[bi] == 2) rr += wt; };
+                add(b.boneIndex0, b.weight0); add(b.boneIndex1, b.weight1); add(b.boneIndex2, b.weight2); add(b.boneIndex3, b.weight3);
+                o[i] = l >= .5f ? 1 : rr >= .5f ? 2 : 0;
+            }
+            return o;
+        }
+        // Each breast ball: the sphere that best fits its breast skin (least squares). The
+        // skin is the front of the breast only, so its average point lies toward the nipple;
+        // the fitted sphere's centre is inside the breast and its surface follows the skin.
+        // The radius reaches BustReach of that skin (a half: the ball meets the skin).
+        static void MeasureBusts(Character c, Vector3[] skin, int[] sides)
+        {
+            foreach (Cap cap in c.Caps)
+            {
+                if (!cap.Bust) continue;
+                Vector3 sum = Vector3.zero; int n = 0;
+                for (int i = 0; i < skin.Length; ++i) if (sides[i] == cap.Side) { sum += skin[i]; ++n; }
+                if (n < 12) { cap.Radius = 0; continue; }
+                Vector3 mean = sum / n, centre = mean;
+                // |p|^2 + D.p + E = 0, in coordinates around the mean for precision.
+                double[,] M = new double[4, 5];
+                for (int i = 0; i < skin.Length; ++i)
+                {
+                    if (sides[i] != cap.Side) continue;
+                    Vector3 q = skin[i] - mean; double[] row = { q.x, q.y, q.z, 1.0 }; double rhs = -(double)q.sqrMagnitude;
+                    for (int r = 0; r < 4; ++r) { M[r, 4] += row[r] * rhs; for (int k = 0; k < 4; ++k) M[r, k] += row[r] * row[k]; }
+                }
+                double[] sol = Solve4(M);
+                if (sol != null)
+                {
+                    Vector3 fit = mean + new Vector3((float)(-sol[0] * .5), (float)(-sol[1] * .5), (float)(-sol[2] * .5));
+                    if (Finite(fit) && (fit - mean).magnitude < .15f) centre = fit;
+                }
+                List<float> d = new List<float>(n);
+                for (int i = 0; i < skin.Length; ++i) if (sides[i] == cap.Side) d.Add((skin[i] - centre).magnitude);
+                float radius = Quantile(d, BustReach);
+                if (!(radius > .01f && radius < .25f)) { centre = mean; d.Clear(); for (int i = 0; i < skin.Length; ++i) if (sides[i] == cap.Side) d.Add((skin[i] - centre).magnitude); radius = Quantile(d, .5f); }
+                cap.LocalA = cap.A.InverseTransformPoint(centre); cap.Radius = radius;
+            }
+        }
+        internal static float BustReach = .5f;   // share of the breast skin inside the ball
+
+        static bool Finite(Vector3 v) { return !(float.IsNaN(v.x) || float.IsNaN(v.y) || float.IsNaN(v.z) || float.IsInfinity(v.x) || float.IsInfinity(v.y) || float.IsInfinity(v.z)); }
+
+        // Gauss-Jordan on a 4x4 system with its right-hand side in column 4.
+        static double[] Solve4(double[,] A)
+        {
+            for (int c = 0; c < 4; ++c)
+            {
+                int p = c; for (int r = c + 1; r < 4; ++r) if (Math.Abs(A[r, c]) > Math.Abs(A[p, c])) p = r;
+                if (Math.Abs(A[p, c]) < 1e-14) return null;
+                if (p != c) for (int k = 0; k < 5; ++k) { double t = A[c, k]; A[c, k] = A[p, k]; A[p, k] = t; }
+                for (int r = 0; r < 4; ++r)
+                {
+                    if (r == c) continue;
+                    double f = A[r, c] / A[c, c];
+                    for (int k = c; k < 5; ++k) A[r, k] -= f * A[c, k];
+                }
+            }
+            return new[] { A[0, 4] / A[0, 0], A[1, 4] / A[1, 1], A[2, 4] / A[2, 2], A[3, 4] / A[3, 3] };
+        }
+
+        static bool Male(Character c)
+        {
+            try { return c.Actor != null && c.Actor.charInfo != null && c.Actor.charInfo.sex == 0; }
+            catch (Exception) { return false; }
         }
 
         static float Quantile(List<float> v, float q)

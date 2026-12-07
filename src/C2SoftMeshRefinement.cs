@@ -28,9 +28,38 @@ namespace StudioSoftBody
                 BoneWeight w=mesh.SourceWeights[i];int at=i*4;ids[at]=w.boneIndex0;ids[at+1]=w.boneIndex1;ids[at+2]=w.boneIndex2;ids[at+3]=w.boneIndex3;
                 weights[at]=w.weight0;weights[at+1]=w.weight1;weights[at+2]=w.weight2;weights[at+3]=w.weight3;regions[i]=(int)mesh.SourceProfiles[i].Region;
             }
-            return new C2DeformationDefinition(mesh.Instance,mesh.Generation,mesh.Body,mesh.Original.name,
+            C2DeformationDefinition definition=new C2DeformationDefinition(mesh.Instance,mesh.Generation,mesh.Body,mesh.Original.name,
                 Pack(mesh.SourceVertices),(int[])mesh.SourceTriangles.Clone(),ids,weights,regions,layout);
+            definition.NippleSides=SourceNippleSides(mesh);
+            return definition;
         }
+        // Nipple bones (the areola, cf_s_bnip01, stays skin): 0 none, 1 left, 2 right.
+        internal static int NippleBoneSide(string n)
+        {
+            if(n==null)return 0;
+            bool nipple=n.StartsWith("cf_j_bnip02")||n.StartsWith("cf_s_bnip02")||n.StartsWith("cf_s_bnip025")||n.StartsWith("cf_s_bnip03")||n.StartsWith("cf_d_bnip02");
+            return !nipple?0:n.EndsWith("_L")?1:n.EndsWith("_R")?2:0;
+        }
+        // Source vertices weighted at least half to one nipple's bones.
+        static int[] SourceNippleSides(Lease mesh)
+        {
+            Transform[] bones;try{bones=mesh.Skin!=null?mesh.Skin.bones:null;}catch(Exception){return null;}
+            BoneWeight[] weights=mesh.SourceWeights;int count=mesh.SourceVertices.Length;
+            if(bones==null||weights==null||weights.Length<count)return null;
+            int[] side=new int[bones.Length];
+            for(int b=0;b<bones.Length;b++)side[b]=bones[b]!=null?NippleBoneSide(bones[b].name):0;
+            int[] result=new int[count];int found=0;
+            for(int i=0;i<count;i++)
+            {
+                BoneWeight w=weights[i];float l=0,r=0;
+                NippleWeight(side,w.boneIndex0,w.weight0,ref l,ref r);NippleWeight(side,w.boneIndex1,w.weight1,ref l,ref r);
+                NippleWeight(side,w.boneIndex2,w.weight2,ref l,ref r);NippleWeight(side,w.boneIndex3,w.weight3,ref l,ref r);
+                result[i]=l>=.5f?1:r>=.5f?2:0;if(result[i]!=0)found++;
+            }
+            return found>0?result:null;
+        }
+        static void NippleWeight(int[] side,int bone,float weight,ref float l,ref float r)
+        {if(weight<=0||bone<0||bone>=side.Length)return;if(side[bone]==1)l+=weight;else if(side[bone]==2)r+=weight;}
         void PrepareRefinement(Lease mesh)
         {
             mesh.Authoring=mesh.Original;mesh.SourceVertices=mesh.OriginalVertices;mesh.SourceTriangles=mesh.Triangles;

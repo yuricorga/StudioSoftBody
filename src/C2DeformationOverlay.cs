@@ -12,13 +12,18 @@ namespace StudioSoftBody
     // keep it on one stable GameObject outside character/render-clone hierarchies.
     public sealed class C2DeformationOverlay : MonoBehaviour, IDisposable
     {
-        private const int MaxMeshLines = 8000, MaxPinLines = 1200, MaxColliderLines = 2800;
-        private const int CircleSteps = 32, HemisphereSteps = 16, MaxTriangleInspections = 48000;
+        private const int MaxMeshLines = 8000, MaxPinLines = 1200, MaxColliderLines = 2800, MaxSolverLines = 4000;
+        private const int MaxTriangleInspections = 48000;
+        private int CircleSteps = 32, HemisphereSteps = 16;
         private const float PinHalfSize = 0.005f;
         private static readonly Color SimulatedColor = new Color(0.1f, 0.9f, 1f, 0.9f);
         private static readonly Color NativeColor = new Color(1f, 0.6f, 0.1f, 0.9f);
         private static readonly Color PinColor = new Color(1f, 0.95f, 0.1f, 1f);
-        private static readonly Color ColliderColor = new Color(0.3f, 1f, 0.45f, 0.8f);
+        private static readonly Color NativeColliderColor = new Color(0.3f, 1f, 0.45f, 0.8f);
+        // The solver's own shapes: other characters' bodies, mouths, props.
+        private static readonly Color SolverColor = new Color(1f, 0.3f, 0.85f, 0.85f);
+        private static readonly Color MouthColor = new Color(1f, 0.15f, 0.15f, 1f);
+        private Color ColliderColor = NativeColliderColor;
         // The exporter uses this fixed vertex order for its affine-baked boxes.
         private static readonly int[] BoxEdges =
         { 0,1, 1,2, 2,3, 3,0, 4,5, 5,6, 6,7, 7,4, 0,4, 1,5, 2,6, 3,7 };
@@ -36,7 +41,7 @@ namespace StudioSoftBody
         private Material material;
         private C2DeformationDebugFrame lastFrame;
         private bool meshVisible, pinsVisible, collidersVisible, disposed;
-        private int mainThreadId, meshLines, pinLines, colliderLines, invalid, unsupported, triangleInspections;
+        private int mainThreadId, meshLines, pinLines, colliderLines, solverLines, invalid, unsupported, triangleInspections;
         private bool meshTruncated, pinsTruncated, collidersTruncated;
         private string summary = "Deformation overlay: no frame";
         private string renderIssue = "";
@@ -75,6 +80,8 @@ namespace StudioSoftBody
             pinLines = lines.Count - meshLines;
             if (showColliders) AddColliders(frame.Collisions);
             colliderLines = lines.Count - meshLines - pinLines;
+            if (showColliders) AddSolverShapes(frame);
+            solverLines = lines.Count - meshLines - pinLines - colliderLines;
             BuildSummary(frame);
         }
 
@@ -88,7 +95,7 @@ namespace StudioSoftBody
         private void ResetLines()
         {
             lines.Clear(); edges.Clear(); pins.Clear();
-            meshLines = pinLines = colliderLines = invalid = unsupported = triangleInspections = 0;
+            meshLines = pinLines = colliderLines = solverLines = invalid = unsupported = triangleInspections = 0;
             meshTruncated = pinsTruncated = collidersTruncated = false;
             renderIssue = "";
         }
@@ -231,6 +238,55 @@ namespace StudioSoftBody
             if (inspected < snapshot.Colliders.Length) collidersTruncated = true;
         }
 
+        // What the solver itself collides with (magenta): other characters' body capsules and
+        // spheres, prop bounds; mouths in red (seal circle and the way into the mouth).
+        private void AddSolverShapes(C2DeformationDebugFrame frame)
+        {
+            int start = lines.Count; Color keep = ColliderColor; int cs = CircleSteps, hs = HemisphereSteps;
+            CircleSteps = 12; HemisphereSteps = 6; ColliderColor = SolverColor;
+            try
+            {
+                float[] c = frame.SolverCapsules;
+                for (int i = 0; c != null && i < frame.SolverCapsuleCount && (i + 1) * 7 <= c.Length; ++i)
+                {
+                    if (lines.Count - start + 60 > MaxSolverLines) { collidersTruncated = true; return; }
+                    int b = i * 7; Vector3 a = new Vector3(c[b], c[b + 1], c[b + 2]), e = new Vector3(c[b + 3], c[b + 4], c[b + 5]); float r = c[b + 6];
+                    if (!Finite(a) || !Finite(e) || !(r > 0f)) { ++invalid; continue; }
+                    Vector3 d = e - a; float len = d.magnitude;
+                    if (len < 1e-5f) AddSphere(a, Quaternion.identity, r);
+                    else AddCapsule((a + e) * .5f, d / len, len * .5f, r);
+                }
+                float[] s = frame.SolverSpheres;
+                for (int i = 0; s != null && i < frame.SolverSphereCount && (i + 1) * 4 <= s.Length; ++i)
+                {
+                    if (lines.Count - start + 40 > MaxSolverLines) { collidersTruncated = true; return; }
+                    int b = i * 4; if (!(s[b + 3] > 0f)) { ++invalid; continue; }
+                    AddSphere(new Vector3(s[b], s[b + 1], s[b + 2]), Quaternion.identity, s[b + 3]);
+                }
+                float[] bb = frame.SolverBounds;
+                for (int i = 0; bb != null && i < frame.SolverBoundsCount && (i + 1) * 6 <= bb.Length; ++i)
+                {
+                    int b = i * 6; Vector3 lo = new Vector3(bb[b], bb[b + 1], bb[b + 2]), hi = new Vector3(bb[b + 3], bb[b + 4], bb[b + 5]);
+                    Vector3[] k = new Vector3[8];
+                    for (int j = 0; j < 8; ++j) k[j] = new Vector3((j & 1) == 0 ? lo.x : hi.x, (j & 2) == 0 ? lo.y : hi.y, (j & 4) == 0 ? lo.z : hi.z);
+                    int[] E = { 0,1, 2,3, 4,5, 6,7, 0,2, 1,3, 4,6, 5,7, 0,4, 1,5, 2,6, 3,7 };
+                    for (int j = 0; j < E.Length; j += 2) AddLine(k[E[j]], k[E[j + 1]], SolverColor);
+                }
+                float[] m = frame.SolverMouths; ColliderColor = MouthColor; CircleSteps = 24;
+                for (int i = 0; m != null && i < frame.SolverMouthCount && (i + 1) * 7 <= m.Length; ++i)
+                {
+                    int b = i * 7; Vector3 lips = new Vector3(m[b], m[b + 1], m[b + 2]), cav = new Vector3(m[b + 3], m[b + 4], m[b + 5]);
+                    Vector3 ax = cav - lips; if (!(ax.sqrMagnitude > 1e-10f) || !Finite(lips)) { ++invalid; continue; }
+                    ax.Normalize();
+                    Vector3 helper = Mathf.Abs(Vector3.Dot(ax, Vector3.up)) < 0.9f ? Vector3.up : Vector3.right;
+                    Vector3 u = Vector3.Cross(ax, helper).normalized, v = Vector3.Cross(ax, u).normalized;
+                    AddCircle(lips, u, v, m[b + 6] * C2FastSoftSolver.MouthSeal);
+                    AddLine(lips, cav, MouthColor);
+                }
+            }
+            finally { ColliderColor = keep; CircleSteps = cs; HemisphereSteps = hs; }
+        }
+
         private void AddSphere(Vector3 center, Quaternion rotation, float radius)
         {
             Vector3 x = rotation * Vector3.right, y = rotation * Vector3.up, z = rotation * Vector3.forward;
@@ -287,7 +343,11 @@ namespace StudioSoftBody
             text.Append("; simulation ").Append(frame.SimulationSeconds.ToString("0.000", CultureInfo.InvariantCulture));
             text.Append("s; lag ").Append(frame.LagSeconds.ToString("0.000", CultureInfo.InvariantCulture)).Append("s");
             text.Append("\nOverlay lines: mesh ").Append(meshLines).Append("; pins ").Append(pinLines);
-            text.Append("; colliders ").Append(colliderLines);
+            text.Append("; colliders ").Append(colliderLines).Append("; solver shapes ").Append(solverLines);
+            if (frame.SolverCapsuleCount + frame.SolverSphereCount + frame.SolverMouthCount + frame.SolverBoundsCount + frame.SolverTriangleCount + frame.SolverPeerVertices > 0)
+                text.Append("\nSolver contact (magenta): ").Append(frame.SolverCapsuleCount).Append(" body capsules, ").Append(frame.SolverSphereCount)
+                    .Append(" spheres, ").Append(frame.SolverBoundsCount).Append(" props, ").Append(frame.SolverMouthCount).Append(" mouths (red), ")
+                    .Append(frame.SolverTriangleCount).Append(" face/skin triangles and ").Append(frame.SolverPeerVertices).Append(" peer skin vertices (not drawn)");
             text.Append("; skipped invalid ").Append(invalid).Append("; unsupported shapes ").Append(unsupported);
             if (meshTruncated || pinsTruncated || collidersTruncated)
             {

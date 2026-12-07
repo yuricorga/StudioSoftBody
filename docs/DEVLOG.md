@@ -587,9 +587,54 @@ in `softbody-video/johnson.py`, output in `johnson-report.txt`.
   tissue keeps its volume and bulges. About 300 held nodes per breast, 2 to 3 ms per frame.
 - The nipples fenced (each pushed past the other) and the contact pumped: flattened peer
   nipples, the slow give-back and dead band, and the normal smoothing fixed both.
-- Mouths: lips, teeth, tongue and the open mouth are captured as exact face triangles
+- Mouths: lips and the open mouth are captured as exact face triangles
   (`MouthPart`), skin behind the face plane is not pushed out of the mouth, and optional
   suction draws skin in front of the lips toward the cavity (pass 3b).
 - Performance: sparse normals and publication (`C2SoftMeshSparse`), a settle skip once
   the tissue is back on its animated shape, and characters without breasts (male or flat)
   leave the global frame.
+
+## 0.4.7: steady contact between two characters, firm nipples, ghost contact
+
+- **Clipping and flicker between two soft characters.** The overlap was measured at each
+  node's target, but pressed tissue slides sideways, so skin could be inside while its
+  target was outside. `PreparePeerSeparationCore` now measures at the skin itself and sets
+  the contact plane anew each frame from there: `PeerRelax` of the overlap ahead of the
+  skin, or `PeerRelease` of the clearance behind it. In folds the side already touched wins
+  unless the other is clearly nearer (`PeerSwitch`), held skin at the open rim is let go
+  slowly (`PeerRimGive`), and directions are blended from vertex normals. Offline on a
+  captured scene at 40 FPS: points inside 322 -> 9, deepest 16 -> 2 mm, skin flicker
+  (worst 1%) 1.42 -> 0.05 mm, same CPU time.
+- The displayed skins are also kept apart (`ProjectOnPeer`, `PeerShowGap`): the finer skin
+  could pass inside between the coarse nodes, and two skins in the same place flicker.
+- **Same speed at any FPS.** The shares were per frame. They now belong to 1/45 s
+  (`PeerReferenceRate`); a longer frame takes them once, since more would overshoot.
+- **Ghost contact.** One node hooked by a hand that had left was enough to pull the whole
+  breast after it. Tissue dragged too far out of the breast's animated shape now slips off
+  and stays free until it is back (`MarkLetGo`). Pressing, squeezing, pinching, lifting and
+  twisting stay inside that reach.
+  With "Simulate only on contact" off, the shape is the one the breast hangs in by itself:
+  each node's sag is learned slowly while nothing touches the breast (`LearnHang`). A fixed
+  longer reach of 15 cm, tried first, still left a node hooked 13 cm out.
+- **Firm nipples** (`C2FastSoftBackend.FirmNipples`). The nipple moves and turns with the
+  areola as one piece, keeps part of a push straight in and little of a sideways one, and
+  follows suction nearly all the way. `FlattenOnPeer` presses it flat on another
+  character's breast; its push direction turns gradually, as a switch made it jump.
+- **Her own two breasts.** The animated shapes are no longer moved out of their overlap,
+  which was recomputed from a swaying pose and shook the whole breast. Nodes may stay as
+  deep as in the animated pose; only a further squeeze is taken back. With two simulated
+  characters the option is off unless turned on there, after a warning.
+- **Mouths.** Suction seals on a circle and draws the skin in along the mouth's axis,
+  narrowing as it goes, at the same rate as 0.4.6. The mouth tilts with the jaw. The face is
+  simplified without joining the lips, and skin enters only through the opening, not
+  through cheeks or chin.
+- **Other characters' shapes.** Each breast is a sphere fitted to its skin, and the torso
+  capsules follow its flat cross-section instead of sitting at the spine.
+- **Less garbage.** The packed poses with breast skin detail come from a pool, and a nipple
+  warning that was logged every frame is gone.
+- **Panel.** "Simulate only on contact" is shown on the tabs it affects and greys out what
+  has no effect in it.
+- **Removed.** 16 settings that nothing read any more: "Bone travel", "Bone angle", the
+  seven "Skin areas", "Recovery softness", "Chest maximum dent", "Soft tissue strength",
+  "Firm tissue strength", "Squash softness", "Volume retention" and "Wobble damping". The
+  saved skin tuning keeps its format, so older files still load.

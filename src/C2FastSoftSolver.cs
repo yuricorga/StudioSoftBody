@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Threading;
 
 namespace StudioSoftBody
@@ -61,7 +61,7 @@ namespace StudioSoftBody
         internal void SetMouths(float[] mouths, int count, float suction)
         {
             MouthCount = 0; MouthSuction = suction;
-            if (mouths == null || count <= 0 || !(suction > 0)) return;
+            if (mouths == null || count <= 0) return;   // kept with suction off: the lips also mark the opening
             count = Math.Min(count, mouths.Length / 7);
             if (Mouths.Length < count * 7) Mouths = new float[count * 7];
             Array.Copy(mouths, Mouths, count * 7); MouthCount = count;
@@ -235,14 +235,15 @@ namespace StudioSoftBody
             // and per node the nearest few of them with the signed distance at frame start.
             internal int[] PartnerFaces; internal float[] PartnerNormal;
             internal float[] SepCorr, SepCorrPrev; // per node (local layout): target moved out of the other breast's animated shape
-            internal float[] OwnCorr; internal bool OwnAny; // the part of SepCorr from her own other breast (reused while unchanged)
             internal int PeerNodes;               // nodes moved out of another character's breasts this frame
-            internal float[] PeerCorr;            // per node: target push out of another character's breasts (kept between frames)
+            internal float[] PeerCorr;            // per node: the contact plane's offset from the target, along PeerNormal (kept between frames)
             internal bool[] PeerSeen;             // scratch: node measured against the other skin this frame
             internal float[] PeerNormal;          // per node: outward normal of the other skin where it touches
+            internal bool[] PeerOn;               // per node: in contact with the other skin (kept between frames)
             internal bool[] PeerPressed;          // per node: held on the other skin this frame (a contact)
             internal float[] SepT;                // scratch: corrected end-of-frame targets
             internal bool SepAny, SepAnyPrev;
+            internal float[] NatSd; // per node: how deep it lies inside the other breast in the animated pose (MaxValue: not inside)
             internal int[] PCandStart, PCandItems = new int[256]; internal float[] PCandS0;
             internal bool PartnerActive;
             internal bool[] NearExternal;       // node within reach of a sphere, capsule, prop or mesh this frame
@@ -252,6 +253,8 @@ namespace StudioSoftBody
             internal float[] Outward;           // per node, unit outward direction this frame
             internal float[] AnimOutward;       // per node, unit outward direction of the animated shape (hands, bodies)
             internal uint[] InsideMask;         // per node: bit k = SDF prop k is inside the tissue here (ignored)
+            internal float[] Hang;              // per node: how far the breast hangs out of its animated shape by itself (weight; LearnHang)
+            internal bool[] LetGo;              // per node: slipped off the hand, body or prop that dragged it away (MarkLetGo)
             internal uint[] TouchMask;          // per node: bit k = SDF prop k touches here from outside
             internal int[] NbrStart, NbrItems;  // edge neighbours
             internal float[] SdfTravel = new float[8]; // per prop: surface travel per substep this frame
@@ -391,11 +394,11 @@ namespace StudioSoftBody
             g.IsInterior = new bool[n];
             for (int i = 0; i < n; ++i) { if (surface[i]) surfaceList.Add(i); else g.IsInterior[i] = true; }
             g.Surface = surfaceList.ToArray(); g.SideMemo = new int[g.Surface.Length]; g.CandStart = new int[g.Surface.Length + 1];
-            g.PrimStart = new int[n + 1]; g.PCandStart = new int[n + 1]; g.PCandS0 = new float[n]; g.NearExternal = new bool[n]; g.SepCorr = new float[n * 3]; g.SepCorrPrev = new float[n * 3]; g.SepT = new float[n * 3]; g.OwnCorr = new float[n * 3]; g.PeerCorr = new float[n * 3]; g.PeerSeen = new bool[n]; g.PeerNormal = new float[n * 3]; g.PeerPressed = new bool[n];
+            g.PrimStart = new int[n + 1]; g.PCandStart = new int[n + 1]; g.PCandS0 = new float[n]; g.NearExternal = new bool[n]; g.SepCorr = new float[n * 3]; g.SepCorrPrev = new float[n * 3]; g.SepT = new float[n * 3]; g.PeerCorr = new float[n * 3]; g.PeerOn = new bool[n]; g.PeerSeen = new bool[n]; g.PeerNormal = new float[n * 3]; g.PeerPressed = new bool[n];
             g.SurfaceIndex = new int[n]; for (int i = 0; i < n; ++i) g.SurfaceIndex[i] = -1; for (int i = 0; i < g.Surface.Length; ++i) g.SurfaceIndex[g.Surface[i]] = i;
             // Interior nodes take the outward direction of the nearest outer-surface node.
             bool[] outerNode = new bool[n]; foreach (int vi in g.OuterFaces) outerNode[vi] = true;
-            g.NormalSource = new int[n]; g.Outward = new float[n * 3]; g.AnimOutward = new float[n * 3]; g.InsideMask = new uint[n]; g.TouchMask = new uint[n];
+            g.NormalSource = new int[n]; g.Outward = new float[n * 3]; g.AnimOutward = new float[n * 3]; g.InsideMask = new uint[n]; g.TouchMask = new uint[n]; g.LetGo = new bool[n]; g.Hang = new float[n * 3];
             for (int i = 0; i < n; ++i)
             {
                 if (outerNode[i]) { g.NormalSource[i] = i; continue; }
@@ -587,7 +590,7 @@ namespace StudioSoftBody
         // two meet gap apart and flatten against each other there. Nodes merely close are left alone.
         // Only the targets move: rest lengths and volumes stay those of the animated shape, so the
         // tissue bulges around the flattened part as the solver keeps its volume.
-        internal static float NativeSeparationReach = .03f; // deepest animated overlap handled
+        internal static float NativeSeparationReach = .05f; // deepest animated overlap recorded
         bool NativeSeparation(Region g, float[] v, float gap, float share)
         {
             int[] f = g.PartnerFaces; if (f == null || f.Length == 0) return false;
@@ -626,7 +629,7 @@ namespace StudioSoftBody
                 if (l > 1e-12f) { nx /= l; ny /= l; nz /= l; } else nx = ny = nz = 0;
                 nrm[t * 3] = nx; nrm[t * 3 + 1] = ny; nrm[t * 3 + 2] = nz;
             }
-            float cell = .02f;
+            float cell = Math.Max(.02f, r); // the search looks one cell around: a cell spans the reach
             int Nx = Math.Max(1, Math.Min(48, (int)Math.Ceiling((bx1 - bx0) / cell))), Ny = Math.Max(1, Math.Min(48, (int)Math.Ceiling((by1 - by0) / cell))), Nz = Math.Max(1, Math.Min(48, (int)Math.Ceiling((bz1 - bz0) / cell)));
             float cx = (bx1 - bx0) / Nx, cy = (by1 - by0) / Ny, cz = (bz1 - bz0) / Nz;
             int cells = Nx * Ny * Nz;
@@ -677,26 +680,36 @@ namespace StudioSoftBody
                 float nx = nrm[bt * 3], ny = nrm[bt * 3 + 1], nz = nrm[bt * 3 + 2];
                 float sd = (px - qx) * nx + (py - qy) * ny + (pz - qz) * nz;
                 if (sd >= 0) continue; // outside the other breast: left alone
-                float m = (gap - sd) * .5f * share;
-                corr[i * 3] += nx * m; corr[i * 3 + 1] += ny * m; corr[i * 3 + 2] += nz * m; g.SepAny = true; any = true;
+                if (sd < g.NatSd[i]) g.NatSd[i] = sd; any = true;
             }
             return any;
         }
-        float[] sepNormal = new float[0], sepV, sepRef;
+        float[] sepNormal = new float[0], sepRef;
         float sepGapUsed = -1, sepShareUsed = -1;
         internal static float NativeSeparationRedo = .0005f; // recompute once the animated shapes moved this far
         internal static int NativeSeparationPasses = 2;
 
         void PrepareNativeSeparation(C2FastSoftParams p, bool separate, bool fresh)
         {
+            // The animated shapes are left as they are (0.4.6): her natural cleavage is her shape.
+            // Moving the targets (and rest lengths) out of the animated overlap was recomputed from
+            // a pose that sways every frame, and the whole breast was re-shaped with it (tremor
+            // while anything slid over her). Instead every node only records how deep it lies inside
+            // the other breast in the animated pose; the contact separation lets it stay that deep
+            // and only stops the breasts squeezing further into each other.
             foreach (Region g in regions)
             {
-                float[] t = g.SepCorrPrev; g.SepCorrPrev = g.SepCorr; g.SepCorr = t; g.SepAnyPrev = g.SepAny;
-                if (fresh) { Array.Clear(g.SepCorrPrev, 0, g.SepCorrPrev.Length); g.SepAnyPrev = false; }
+                if (g.SepAny || g.SepAnyPrev) { Array.Clear(g.SepCorr, 0, g.SepCorr.Length); Array.Clear(g.SepCorrPrev, 0, g.SepCorrPrev.Length); }
+                g.SepAny = g.SepAnyPrev = false;
+                if (g.NatSd == null || g.NatSd.Length != g.N) { g.NatSd = new float[g.N]; for (int i = 0; i < g.N; ++i) g.NatSd[i] = float.MaxValue; sepRef = null; }
             }
             float gap = Math.Max(0f, p.SeparationGap), share = Math.Min(1f, Math.Max(0f, p.SeparationStrength) / .5f);
-            if (!separate || share <= 0) { foreach (Region g in regions) { Array.Clear(g.SepCorr, 0, g.SepCorr.Length); g.SepAny = false; } sepGapUsed = -1; return; }
-            // Same animated shapes as last time (within NativeSeparationRedo): keep last frame's correction.
+            if (!separate || share <= 0)
+            {
+                if (sepGapUsed >= 0) foreach (Region g in regions) for (int i = 0; i < g.N; ++i) g.NatSd[i] = float.MaxValue;
+                sepGapUsed = -1; return;
+            }
+            // Same animated shapes as last time (within NativeSeparationRedo): keep the depths.
             bool same = !fresh && sepRef != null && sepRef.Length == tCur.Length && gap == sepGapUsed && share == sepShareUsed;
             if (same)
             {
@@ -707,62 +720,66 @@ namespace StudioSoftBody
                     if (dx * dx + dy * dy + dz * dz > lim) same = false;
                 }
             }
-            if (same) { foreach (Region g in regions) { Array.Copy(g.OwnCorr, g.SepCorr, g.SepCorr.Length); g.SepAny = g.OwnAny; } return; }
-            if (sepRef == null || sepRef.Length != tCur.Length) { sepRef = new float[tCur.Length]; sepV = new float[tCur.Length]; }
+            if (same) return;
+            if (sepRef == null || sepRef.Length != tCur.Length) sepRef = new float[tCur.Length];
             Array.Copy(tCur, sepRef, tCur.Length); sepGapUsed = gap; sepShareUsed = share;
-            foreach (Region g in regions) { Array.Clear(g.SepCorr, 0, g.SepCorr.Length); g.SepAny = false; }
-            // Passes: the second one measures against the other breast's corrected shape.
-            for (int pass = 0; pass < NativeSeparationPasses; ++pass)
-            {
-                Array.Copy(tCur, sepV, tCur.Length);
-                foreach (Region g in regions)
-                    for (int i = 0; i < g.N; ++i) { int a = (g.Offset + i) * 3, l = i * 3; sepV[a] += g.SepCorr[l]; sepV[a + 1] += g.SepCorr[l + 1]; sepV[a + 2] += g.SepCorr[l + 2]; }
-                bool more = false;
-                foreach (Region g in regions) more |= NativeSeparation(g, sepV, gap, share);
-                if (!more) break;
-            }
-            foreach (Region g in regions) { Array.Copy(g.SepCorr, g.OwnCorr, g.SepCorr.Length); g.OwnAny = g.SepAny; }
+            foreach (Region g in regions) for (int i = 0; i < g.N; ++i) g.NatSd[i] = float.MaxValue;
+            foreach (Region g in regions) NativeSeparation(g, tCur, gap, share);
         }
 
         // Another soft-body character's breasts (0.4.6). Each character gets the other's breast
-        // skin as it is displayed (its last result: sag, sway and its own push included). Every
-        // node keeps a push of its target that persists between frames: each frame it grows by
-        // PeerRelax of how far the pushed target still lies inside the other skin (plus the gap),
-        // and shrinks the same way once the target is clear of it. Both characters doing this meet
-        // where their displayed skins touch; taking only a share per frame keeps the exchange
-        // through each other's (one or two frames old) results from overshooting into a gap or a
-        // flicker. Added on top of her own breasts' separation.
+        // skin as it is displayed (its last result: sag, sway and its own contact included). Skin
+        // inside it (or nearer than the gap) is held outside a plane that is set anew each frame
+        // from where the skin is, PeerRelax of the overlap further out; once clear, the plane
+        // falls back by PeerRelease. Both characters doing this meet where their displayed skins
+        // touch; taking only a share per frame keeps the exchange through each other's (one or
+        // two frames old) results from overshooting into a gap or a flicker.
         internal static bool PeerSeparation = true;
+        internal static float PeerFreshReach = .025f; // search distance of a node not yet pushed
         internal static float PeerReach = .08f;   // deepest overlap with another character handled (characters can stand chest to chest)
         internal static float PeerRelax = .25f;   // share of the remaining overlap taken per frame (each side)
-        internal static float PeerRelease = .05f; // share of the clearance given back per frame (slow: no pumping)
-        internal static float PeerBand = .003f;   // clearance beyond the gap where a push is simply kept
-        internal static float PeerUnseenKeep = .85f; // a push the other skin no longer reaches fades by this per frame
+        internal static float PeerRelease = .12f; // share of the clearance given back per frame
+        internal static float PeerBand = .001f;   // clearance beyond the gap where a push is simply kept
+        // Node clearance from the other skin where the skins meet: surface nodes sit about
+        // 1 mm under the skin they drive, so this leaves the two skins about touching.
+        internal static float PeerGap = .0015f;
         internal static float PeerNormalBlend = .3f; // share of this frame's surface normal in the held direction
-        internal static float PeerActive = .0005f; // a push this long (or more) holds the skin on the other skin
+        // The shares above are per frame at this rate. A shorter frame takes the part of them that
+        // belongs to its time, so contact is as fast and as steady at 90 FPS as at 45; a longer one
+        // takes them once (more would overshoot, each side answering the other's last result).
+        internal static float PeerReferenceRate = 45f; // 0: the shares are taken every frame
+        float stepRelax, stepRelease, stepBlend, stepFrames = 1f;
+        void PeerShares(float dt)
+        {
+            float frames = PeerReferenceRate > 0f ? Math.Max(0f, Math.Min(1f, dt * PeerReferenceRate)) : 1f;
+            stepRelax = ShareOver(PeerRelax, frames); stepRelease = ShareOver(PeerRelease, frames);
+            stepBlend = ShareOver(PeerNormalBlend, frames); stepFrames = frames;
+        }
+        static float ShareOver(float share, float frames)
+        {
+            share = Math.Max(0f, Math.Min(1f, share));
+            return frames >= 1f ? share : 1f - (float)Math.Pow(1f - share, frames);
+        }
         float[] peerV;
         void PreparePeerSeparation(C2FastSoftParams p, C2FastColliders c, bool fresh)
         {
             long started = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
-                foreach (Region g in regions) { if (fresh || !PeerSeparation) Array.Clear(g.PeerCorr, 0, g.PeerCorr.Length); Array.Clear(g.PeerSeen, 0, g.N); g.PeerNodes = 0; }
+                peerGridValid = false;
+                foreach (Region g in regions) { if (fresh || !PeerSeparation) { Array.Clear(g.PeerCorr, 0, g.PeerCorr.Length); Array.Clear(g.PeerOn, 0, g.N); } Array.Clear(g.PeerSeen, 0, g.N); g.PeerNodes = 0; }
                 if (PeerSeparation) PreparePeerSeparationCore(p, c);
-                // Nodes the other skin did not reach this frame let their push go. A node with a
-                // push is held on the outside of the other skin while the tissue solves (a contact,
-                // like a hand's): its target and rest shape stay its own, so the pressed breast
-                // keeps its volume and bulges around the contact instead of taking the flat shape.
-                float keep = Math.Max(0f, Math.Min(1f, PeerUnseenKeep)), on2 = PeerActive * PeerActive;
+                // Skin the other skin no longer reaches is free. Skin in contact is held on the
+                // outside of the other skin while the tissue solves (a contact, like a hand's): its
+                // target and rest shape stay its own, so the pressed breast keeps its volume and
+                // bulges around the contact instead of taking the flat shape.
                 foreach (Region g in regions)
                 {
-                    float[] pc = g.PeerCorr; int held = 0;
+                    int held = 0;
                     for (int i = 0; i < g.N; ++i)
                     {
-                        int l = i * 3;
-                        if (!g.PeerSeen[i]) { pc[l] *= keep; pc[l + 1] *= keep; pc[l + 2] *= keep; }
-                        float m2 = pc[l] * pc[l] + pc[l + 1] * pc[l + 1] + pc[l + 2] * pc[l + 2];
-                        if (m2 < 1e-10f) { pc[l] = pc[l + 1] = pc[l + 2] = 0; }
-                        g.PeerPressed[i] = m2 >= on2 && !g.IsInterior[i] && !g.IsPin[i];
+                        if (g.PeerOn[i] && !g.PeerSeen[i]) { g.PeerOn[i] = false; int l = i * 3; g.PeerCorr[l] = g.PeerCorr[l + 1] = g.PeerCorr[l + 2] = 0; }
+                        g.PeerPressed[i] = g.PeerOn[i] && !g.IsInterior[i] && !g.IsPin[i];
                         if (g.PeerPressed[i]) held++;
                     }
                     g.PeerNodes = held;
@@ -790,16 +807,13 @@ namespace StudioSoftBody
                 peerTopoKey = f;
             }
             else if (peerVtStart.Length != nv + 1) return;
-            float gap = Math.Max(0f, p.SeparationGap), relax = Math.Max(0f, Math.Min(1f, PeerRelax)), r = PeerReach;
+            float gap = Math.Max(0f, PeerGap), relax = stepRelax, r = PeerReach, rimGive = PeerRimGive * stepFrames;
             // This tissue's targets as pushed so far (her own breasts' separation and the kept push in them).
             if (peerV == null || peerV.Length != tCur.Length) peerV = new float[tCur.Length];
-            Array.Copy(tCur, peerV, tCur.Length);
-            foreach (Region g in regions)
-                for (int i = 0; i < g.N; ++i)
-                {
-                    int a = (g.Offset + i) * 3, l = i * 3;
-                    peerV[a] += g.SepCorr[l] + g.PeerCorr[l]; peerV[a + 1] += g.SepCorr[l + 1] + g.PeerCorr[l + 1]; peerV[a + 2] += g.SepCorr[l + 2] + g.PeerCorr[l + 2];
-                }
+            // Measured where the skin is now (moved along with the body), not where its target
+            // is: pressed tissue slides sideways, and a target outside can have its skin inside.
+            for (int i = 0; i < x.Length; ++i) peerV[i] = x[i] + tCur[i] - tPrev[i];
+            PeerVertexNormals(fv, f);
             float[] v = peerV;
             // Where the shapes can meet: this tissue's movable nodes, grown by the reach.
             float bx0 = float.MaxValue, by0 = float.MaxValue, bz0 = float.MaxValue, bx1 = float.MinValue, by1 = float.MinValue, bz1 = float.MinValue;
@@ -829,6 +843,7 @@ namespace StudioSoftBody
             while ((long)Nx * Ny * Nz > 200000) { cell *= 1.5f; Nx = (int)Math.Ceiling((fx1 - gx0 + 1e-4f) / cell); Ny = (int)Math.Ceiling((fy1 - gy0 + 1e-4f) / cell); Nz = (int)Math.Ceiling((fz1 - gz0 + 1e-4f) / cell); }
             Nx = Math.Max(1, Nx); Ny = Math.Max(1, Ny); Nz = Math.Max(1, Nz);
             int cells = Nx * Ny * Nz, span = Math.Max(1, (int)Math.Ceiling(r / cell));
+            pgx0 = gx0; pgy0 = gy0; pgz0 = gz0; pgCell = cell; pgNx = Nx; pgNy = Ny; pgNz = Nz; pgV = fv; pgF = f;
             if (gCount.Length < cells) { gCount = new int[cells]; gStart = new int[cells + 1]; }
             Array.Clear(gCount, 0, cells);
             if (gItems.Length < inBox) gItems = new int[Math.Max(inBox, gItems.Length * 2)];
@@ -843,6 +858,22 @@ namespace StudioSoftBody
                     if (pass == 0) gCount[q]++; else gItems[gStart[q] + gCount[q]++] = i;
                 }
             }
+            // Cells with a vertex of the other skin within two cells: a point anywhere else has
+            // nothing within the short searches (fresh nodes, the shown skin) and is skipped at once.
+            if (pgNear.Length < cells) pgNear = new bool[Math.Max(cells, pgNear.Length * 2)];
+            Array.Clear(pgNear, 0, cells);
+            for (int q = 0; q < cells; ++q)
+            {
+                if (gStart[q + 1] == gStart[q]) continue;
+                int qi = q % Nx, qj = (q / Nx) % Ny, qk = q / (Nx * Ny);
+                for (int k = Math.Max(0, qk - 2); k <= Math.Min(Nz - 1, qk + 2); ++k)
+                    for (int j = Math.Max(0, qj - 2); j <= Math.Min(Ny - 1, qj + 2); ++j)
+                    {
+                        int row = (k * Ny + j) * Nx;
+                        for (int ii = Math.Max(0, qi - 2); ii <= Math.Min(Nx - 1, qi + 2); ++ii) pgNear[row + ii] = true;
+                    }
+            }
+            peerGridValid = true;
             // Nodes inside the other skin, or near enough to let a push go.
             float qx0 = fx0 - r, qy0 = fy0 - r, qz0 = fz0 - r, qx1 = fx1 + r, qy1 = fy1 + r, qz1 = fz1 + r, r2 = r * r;
             foreach (Region g in regions)
@@ -856,8 +887,16 @@ namespace StudioSoftBody
                     // Nearest peer vertex within the reach.
                     int ci = (int)Math.Floor((px - gx0) / cell), cj = (int)Math.Floor((py - gy0) / cell), ck = (int)Math.Floor((pz - gz0) / cell);
                     // Rings of cells outward; rings 0..s-1 hold every vertex nearer than (s-1) cells.
-                    float bestV = r2; int bv = -1;
-                    for (int sr = 0; sr <= span + 1; ++sr)
+                    // A node with no push yet only looks nearby: the skins come together a few mm a
+                    // frame, and searching the full reach around every node of a close chest
+                    // (thousands of cells each) made the contact itself lag.
+                    int li0 = i * 3; bool held0 = g.PeerOn[i];
+                    float hnx = g.PeerNormal[li0], hny = g.PeerNormal[li0 + 1], hnz = g.PeerNormal[li0 + 2];
+                    if (!held0 && PeerFreshReach <= 2f * cell && !pgNear[(Clamp(ck, Nz) * Ny + Clamp(cj, Ny)) * Nx + Clamp(ci, Nx)]) continue;
+                    float nr = held0 ? r : Math.Min(r, Math.Max(cell, PeerFreshReach));
+                    int nspan = held0 ? span : Math.Max(1, (int)Math.Ceiling(nr / cell));
+                    float bestV = nr * nr; int bv = -1;
+                    for (int sr = 0; sr <= nspan + 1; ++sr)
                     {
                         float reached = (sr - 1) * cell; if (sr > 1 && bv >= 0 && bestV <= reached * reached) break;
                         for (int k = Math.Max(0, ck - sr); k <= Math.Min(Nz - 1, ck + sr); ++k)
@@ -876,6 +915,8 @@ namespace StudioSoftBody
                                     for (int it = gStart[q], e = gStart[q + 1]; it < e; ++it)
                                     {
                                         int w = gItems[it] * 3; float dx = px - fv[w], dy = py - fv[w + 1], dz = pz - fv[w + 2], d2 = dx * dx + dy * dy + dz * dz;
+                                        // In a fold both sides are near: the other side only wins when it is clearly nearer.
+                                        if (held0 && peerVn[w] * hnx + peerVn[w + 1] * hny + peerVn[w + 2] * hnz < 0f) d2 *= PeerSwitch;
                                         if (d2 < bestV) { bestV = d2; bv = gItems[it]; }
                                     }
                                 }
@@ -884,7 +925,7 @@ namespace StudioSoftBody
                     }
                     if (bv < 0) continue;
                     // The nearest point of the skin is on a triangle around that vertex.
-                    float best = float.MaxValue, nx = 0, ny = 0, nz = 0, qx = 0, qy = 0, qz = 0; bool found = false;
+                    float best = float.MaxValue, nx = 0, ny = 0, nz = 0, qx = 0, qy = 0, qz = 0; bool found = false; int bt = -1;
                     for (int it = peerVtStart[bv], e = peerVtStart[bv + 1]; it < e; ++it)
                     {
                         int t = peerVtItems[it]; float hx, hy, hz; ClosestOnFace(fv, f, t, px, py, pz, out hx, out hy, out hz);
@@ -894,36 +935,140 @@ namespace StudioSoftBody
                         float ux = fv[fb] - fv[fa], uy = fv[fb + 1] - fv[fa + 1], uz = fv[fb + 2] - fv[fa + 2], wx = fv[fc] - fv[fa], wy = fv[fc + 1] - fv[fa + 1], wz = fv[fc + 2] - fv[fa + 2];
                         float cx = uy * wz - uz * wy, cy = uz * wx - ux * wz, cz = ux * wy - uy * wx, l = (float)Math.Sqrt(cx * cx + cy * cy + cz * cz);
                         if (!(l > 1e-12f)) continue;
-                        best = d2; nx = cx / l; ny = cy / l; nz = cz / l; qx = hx; qy = hy; qz = hz; found = true;
+                        best = d2; nx = cx / l; ny = cy / l; nz = cz / l; qx = hx; qy = hy; qz = hz; found = true; bt = t;
                     }
                     if (!found) continue;
                     float sd = (px - qx) * nx + (py - qy) * ny + (pz - qz) * nz;
                     // Inside only straight under the skin: past the open rim of the breast skin the
                     // nearest point is an edge, and the offset runs along the body, not into it.
-                    if (sd < 0 && -sd < .7f * (float)Math.Sqrt(best)) continue;
+                    int li = i * 3, at = (o + i) * 3;
+                    if (sd < 0 && -sd < .7f * (float)Math.Sqrt(best))
+                    {
+                        // Held skin at the rim stays as it is (slowly let go): dropping it here and
+                        // catching it again a frame later made the rim pump.
+                        if (held0) { g.PeerSeen[i] = true; pc[li] -= hnx * rimGive; pc[li + 1] -= hny * rimGive; pc[li + 2] -= hnz * rimGive; }
+                        continue;
+                    }
                     g.PeerSeen[i] = true;
-                    int li = i * 3; float err = gap - sd;
+                    float err = gap - sd;
+                    if (!held0 && err <= 0) continue;
+                    if (-err > PeerLetGo) { g.PeerSeen[i] = false; continue; }
+                    if (PeerSmoothNormals) SmoothNormal(fv, f, bt, qx, qy, qz, ref nx, ref ny, ref nz);
                     // The held direction turns smoothly (the nearest face changes from frame to frame).
-                    if (err > -PeerReach * .5f)
+                    if (held0 && hnx * nx + hny * ny + hnz * nz > -.2f)
                     {
-                        float ox = g.PeerNormal[li], oy = g.PeerNormal[li + 1], oz = g.PeerNormal[li + 2], b = Math.Max(0f, Math.Min(1f, PeerNormalBlend));
-                        if (ox * nx + oy * ny + oz * nz > .2f)
-                        {
-                            float sx2 = ox + (nx - ox) * b, sy2 = oy + (ny - oy) * b, sz2 = oz + (nz - oz) * b, sl = (float)Math.Sqrt(sx2 * sx2 + sy2 * sy2 + sz2 * sz2);
-                            if (sl > 1e-6f) { nx = sx2 / sl; ny = sy2 / sl; nz = sz2 / sl; }
-                        }
-                        g.PeerNormal[li] = nx; g.PeerNormal[li + 1] = ny; g.PeerNormal[li + 2] = nz;
+                        float b = stepBlend, sx2 = hnx + (nx - hnx) * b, sy2 = hny + (ny - hny) * b, sz2 = hnz + (nz - hnz) * b, sl = (float)Math.Sqrt(sx2 * sx2 + sy2 * sy2 + sz2 * sz2);
+                        if (sl > 1e-6f) { nx = sx2 / sl; ny = sy2 / sl; nz = sz2 / sl; }
                     }
-                    // Push out fast while inside; give back slowly, and only past a small band, so the
-                    // two characters (each answering the other's last result) settle instead of pumping.
-                    if (err > 0) { float m = relax * err; pc[li] += nx * m; pc[li + 1] += ny * m; pc[li + 2] += nz * m; }
-                    else if (-err > PeerBand)
+                    // The skin is held outside a plane across that direction. The plane is set from
+                    // where the skin is: a share of the overlap ahead of it, or (once clear, past a
+                    // small band) a share of the clearance behind it. Contact starting on skin that
+                    // is already deep, or a turned direction, then never moves it in one jump.
+                    float ox = tCur[at], oy = tCur[at + 1], oz = tCur[at + 2];
+                    if (g.SepAny) { ox += g.SepCorr[li]; oy += g.SepCorr[li + 1]; oz += g.SepCorr[li + 2]; }
+                    float now = (px - ox) * nx + (py - oy) * ny + (pz - oz) * nz, plane;
+                    if (err > 0) plane = now + relax * err;
+                    else
                     {
-                        float len = (float)Math.Sqrt(pc[li] * pc[li] + pc[li + 1] * pc[li + 1] + pc[li + 2] * pc[li + 2]);
-                        float give = Math.Max(0f, Math.Min(1f, PeerRelease)) * (-err - PeerBand);
-                        if (len > 0) { float k = Math.Max(0f, len - give) / len; pc[li] *= k; pc[li + 1] *= k; pc[li + 2] *= k; }
+                        plane = held0 ? Math.Min(now, pc[li] * nx + pc[li + 1] * ny + pc[li + 2] * nz) : now;
+                        if (-err > PeerBand) plane -= stepRelease * (-err - PeerBand);
                     }
+                    g.PeerOn[i] = true;
+                    g.PeerNormal[li] = nx; g.PeerNormal[li + 1] = ny; g.PeerNormal[li + 2] = nz;
+                    pc[li] = nx * plane; pc[li + 1] = ny * plane; pc[li + 2] = nz * plane;
                 }
+            }
+        }
+        internal static float PeerSwitch = 4f;     // the other side of a fold must be this much nearer (squared)
+        internal static float PeerRimGive = .0005f; // held skin at the open rim of the other skin is let go by this per frame
+        internal static float PeerLetGo = .012f;   // clearance where a contact ends
+        internal static bool PeerSmoothNormals = true;
+        // The surface direction at a point of a face, blended from its corners: across the flat
+        // faces themselves it would change in steps while skin slides over them.
+        void SmoothNormal(float[] fv, int[] f, int t, float qx, float qy, float qz, ref float nx, ref float ny, ref float nz)
+        {
+            int a = f[t * 3] * 3, b = f[t * 3 + 1] * 3, c = f[t * 3 + 2] * 3;
+            float ux = fv[b] - fv[a], uy = fv[b + 1] - fv[a + 1], uz = fv[b + 2] - fv[a + 2], wx = fv[c] - fv[a], wy = fv[c + 1] - fv[a + 1], wz = fv[c + 2] - fv[a + 2], dx = qx - fv[a], dy = qy - fv[a + 1], dz = qz - fv[a + 2];
+            float uu = ux * ux + uy * uy + uz * uz, uw = ux * wx + uy * wy + uz * wz, ww = wx * wx + wy * wy + wz * wz, du = dx * ux + dy * uy + dz * uz, dw = dx * wx + dy * wy + dz * wz, den = uu * ww - uw * uw;
+            if (!(den > 1e-20f)) return;
+            float v = (ww * du - uw * dw) / den, w = (uu * dw - uw * du) / den, u = 1f - v - w; float[] n = peerVn;
+            float sx = u * n[a] + v * n[b] + w * n[c], sy = u * n[a + 1] + v * n[b + 1] + w * n[c + 1], sz = u * n[a + 2] + v * n[b + 2] + w * n[c + 2], l = (float)Math.Sqrt(sx * sx + sy * sy + sz * sz);
+            if (!(l > 1e-9f) || (sx * nx + sy * ny + sz * nz) < .3f * l) return;
+            nx = sx / l; ny = sy / l; nz = sz / l;
+        }
+        float[] peerVn;
+        void PeerVertexNormals(float[] fv, int[] f)
+        {
+            if (peerVn == null || peerVn.Length != fv.Length) peerVn = new float[fv.Length]; else Array.Clear(peerVn, 0, peerVn.Length);
+            float[] n = peerVn;
+            for (int t = 0; t + 2 < f.Length; t += 3)
+            {
+                int a = f[t] * 3, b = f[t + 1] * 3, c = f[t + 2] * 3;
+                float ux = fv[b] - fv[a], uy = fv[b + 1] - fv[a + 1], uz = fv[b + 2] - fv[a + 2], wx = fv[c] - fv[a], wy = fv[c + 1] - fv[a + 1], wz = fv[c + 2] - fv[a + 2];
+                float cx = uy * wz - uz * wy, cy = uz * wx - ux * wz, cz = ux * wy - uy * wx;
+                n[a] += cx; n[a + 1] += cy; n[a + 2] += cz; n[b] += cx; n[b + 1] += cy; n[b + 2] += cz; n[c] += cx; n[c + 1] += cy; n[c + 2] += cz;
+            }
+            for (int i = 0; i + 2 < n.Length; i += 3)
+            {
+                float l = (float)Math.Sqrt(n[i] * n[i] + n[i + 1] * n[i + 1] + n[i + 2] * n[i + 2]);
+                if (l > 1e-12f) { n[i] /= l; n[i + 1] /= l; n[i + 2] /= l; }
+            }
+        }
+        // The grid over the other skin's vertices from this step's contact search (valid until
+        // the next step); the display reuses it.
+        bool peerGridValid; float pgx0, pgy0, pgz0, pgCell; int pgNx, pgNy, pgNz; float[] pgV; int[] pgF; bool[] pgNear = new bool[0];
+        internal static float PeerShowShare = .5f;
+        // Clearance between the two rendered skins: skins at the same place show through each
+        // other in patches that flicker.
+        internal static float PeerShowGap = .0006f;
+        // The rendered skin (rows of o, world) out of the other character's skin: each side moves
+        // its share of the overlap, so the two skins meet. Contacts in the solve are on its coarse
+        // nodes; between them, and around a firm nipple, the finer skin could still pass inside.
+        internal void ProjectOnPeer(float[] o, int[] rows) { ProjectOnPeer(o, rows, PeerShowShare); }
+        internal void ProjectOnPeer(float[] o, int[] rows, float showShare)
+        {
+            if (!peerGridValid || rows == null || o == null) return;
+            float[] fv = pgV; int[] f = pgF; float cell = pgCell, share = Math.Max(0f, Math.Min(1f, showShare));
+            int Nx = pgNx, Ny = pgNy, Nz = pgNz;
+            float reach = Math.Min(PeerReach, 2.5f * cell), reach2 = reach * reach;
+            for (int q = 0; q < rows.Length; ++q)
+            {
+                int a = rows[q] * 3; if (a < 0 || a + 2 >= o.Length) continue;
+                float px = o[a], py = o[a + 1], pz = o[a + 2];
+                int ci = (int)Math.Floor((px - pgx0) / cell), cj = (int)Math.Floor((py - pgy0) / cell), ck = (int)Math.Floor((pz - pgz0) / cell);
+                if (ci < -2 || cj < -2 || ck < -2 || ci > Nx + 1 || cj > Ny + 1 || ck > Nz + 1) continue;
+                if (!pgNear[(Clamp(ck, Nz) * Ny + Clamp(cj, Ny)) * Nx + Clamp(ci, Nx)]) continue;
+                float bestV = reach2; int bv = -1;
+                for (int k = Math.Max(0, ck - 2); k <= Math.Min(Nz - 1, ck + 2); ++k)
+                    for (int j = Math.Max(0, cj - 2); j <= Math.Min(Ny - 1, cj + 2); ++j)
+                    {
+                        int row = (k * Ny + j) * Nx;
+                        for (int ii = Math.Max(0, ci - 2); ii <= Math.Min(Nx - 1, ci + 2); ++ii)
+                            for (int it = gStart[row + ii], e = gStart[row + ii + 1]; it < e; ++it)
+                            {
+                                int w = gItems[it] * 3; float dx = px - fv[w], dy = py - fv[w + 1], dz = pz - fv[w + 2], d2 = dx * dx + dy * dy + dz * dz;
+                                if (d2 < bestV) { bestV = d2; bv = gItems[it]; }
+                            }
+                    }
+                if (bv < 0) continue;
+                float best = float.MaxValue, nx = 0, ny = 0, nz = 0, hx = 0, hy = 0, hz = 0; bool found = false; int bt = -1;
+                for (int it = peerVtStart[bv], e = peerVtStart[bv + 1]; it < e; ++it)
+                {
+                    int t = peerVtItems[it]; float qx, qy, qz; ClosestOnFace(fv, f, t, px, py, pz, out qx, out qy, out qz);
+                    float dx = px - qx, dy = py - qy, dz = pz - qz, d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 >= best) continue;
+                    int fa = f[t * 3] * 3, fb = f[t * 3 + 1] * 3, fc = f[t * 3 + 2] * 3;
+                    float ux = fv[fb] - fv[fa], uy = fv[fb + 1] - fv[fa + 1], uz = fv[fb + 2] - fv[fa + 2], wx = fv[fc] - fv[fa], wy = fv[fc + 1] - fv[fa + 1], wz = fv[fc + 2] - fv[fa + 2];
+                    float cx = uy * wz - uz * wy, cy = uz * wx - ux * wz, cz = ux * wy - uy * wx, l = (float)Math.Sqrt(cx * cx + cy * cy + cz * cz);
+                    if (!(l > 1e-12f)) continue;
+                    best = d2; nx = cx / l; ny = cy / l; nz = cz / l; hx = qx; hy = qy; hz = qz; found = true; bt = t;
+                }
+                if (!found) continue;
+                float sd = (px - hx) * nx + (py - hy) * ny + (pz - hz) * nz;
+                if (sd >= PeerShowGap || Math.Abs(sd) < .7f * (float)Math.Sqrt(best)) continue; // clear, or past the open rim
+                float m = (PeerShowGap - sd) * share;
+                if (PeerSmoothNormals) SmoothNormal(fv, f, bt, hx, hy, hz, ref nx, ref ny, ref nz);
+                o[a] = px + nx * m; o[a + 1] = py + ny * m; o[a + 2] = pz + nz * m;
             }
         }
         internal string PeerState()
@@ -1027,7 +1172,7 @@ namespace StudioSoftBody
             return sb.ToString();
         }
 
-        static void ClosestOnFace(float[] v, int[] f, int t, float px, float py, float pz, out float rx, out float ry, out float rz)
+        internal static void ClosestOnFace(float[] v, int[] f, int t, float px, float py, float pz, out float rx, out float ry, out float rz)
         {
             int a = f[t * 3] * 3, b = f[t * 3 + 1] * 3, d = f[t * 3 + 2] * 3;
             float ax = v[a], ay = v[a + 1], az = v[a + 2];
@@ -1083,7 +1228,7 @@ namespace StudioSoftBody
             {
                 fresh = true;
                 Array.Copy(tCur, x, x.Length); Array.Copy(tCur, tPrev, x.Length); Array.Clear(v, 0, v.Length);
-                foreach (Region g in regions) { g.Qx = g.Qy = g.Qz = 0; g.Qw = 1; g.Bx = g.By = g.Bz = 0; g.Bw = 1; Array.Clear(g.SideMemo, 0, g.SideMemo.Length); Array.Clear(g.InsideMask, 0, g.InsideMask.Length); Array.Clear(g.TouchMask, 0, g.TouchMask.Length); }
+                foreach (Region g in regions) { Array.Clear(g.Hang, 0, g.Hang.Length); g.Qx = g.Qy = g.Qz = 0; g.Qw = 1; g.Bx = g.By = g.Bz = 0; g.Bw = 1; Array.Clear(g.SideMemo, 0, g.SideMemo.Length); Array.Clear(g.InsideMask, 0, g.InsideMask.Length); Array.Clear(g.TouchMask, 0, g.TouchMask.Length); }
                 initialized = true;
             }
             if (paused || !(dt > 0)) { LastSubsteps = 0; Finish(started); return; }
@@ -1114,6 +1259,7 @@ namespace StudioSoftBody
             }
             foreach (Region g in regions) { g.PartnerActive = false; if (separate) PreparePartner(g); }
             PrepareNativeSeparation(p, separate, fresh);
+            PeerShares(dt);
             PreparePeerSeparation(p, colliders, fresh);
             if (colliders != null) MatchCapsules(colliders);
             separationGap = Math.Max(0f, p.SeparationGap);
@@ -1192,7 +1338,7 @@ namespace StudioSoftBody
             ComputeGravity(g, p);
             if (p.DeformationOnly) { g.Gx = g.Gy = g.Gz = 0; }
             if (colliders != null) PrepareMeshCandidates(g, colliders);
-            if (colliders != null) PreparePrimitiveCandidates(g, colliders);
+            if (colliders != null) { PreparePrimitiveCandidates(g, colliders); LearnHang(g, p.DeformationOnly, dt); MarkLetGo(g, SlipReach, colliders.SdfCount > 0); }
             if (g.PartnerActive) { if (colliders != null) MarkNearExternal(g, colliders); else g.PartnerActive = false; }
             if (colliders != null) PrepareOneSided(g, colliders, steps);
             // Material constants.
@@ -1335,40 +1481,50 @@ namespace StudioSoftBody
                     sx[a2] += w2 * dl * g2x; sx[a2 + 1] += w2 * dl * g2y; sx[a2 + 2] += w2 * dl * g2z;
                     sx[a3] += w3 * dl * g3x; sx[a3 + 1] += w3 * dl * g3y; sx[a3 + 2] += w3 * dl * g3z;
                 }
-                // 3b. Suction: skin in front of an engaged mouth is drawn toward the back of the
-                // mouth cavity, after the tissue constraints so they cannot undo it. Strength (0..1)
-                // is the fraction closed per substep (scaled by MouthPull), fading with the distance
-                // from the lips and easing off near the back. The face is a contact and still wins.
+                // 3b. Suction, after the tissue constraints so they cannot undo it. The lips seal on
+                // a circle of skin around the mouth's axis; inside it the skin is drawn into the
+                // mouth along that axis, deepest at the middle (the nipple, toward the back of the
+                // mouth) and none at the seal, and squeezed toward the axis as it goes in: a teat,
+                // not a point. The tissue around follows through its constraints, so the breast is
+                // pulled toward the mouth. Strength is the share of the way closed per substep
+                // (scaled by MouthPull), as in 0.4.6.
                 if (engagedMouths != 0)
                 {
                     if (s == 1) Array.Clear(g.Sucked, 0, n);
+                    float pull = Math.Max(0f, MouthPull) * suction;
+                    float seal = Math.Max(.1f, MouthSeal), squeeze = Math.Max(0f, Math.Min(.9f, MouthSqueeze));
                     for (int m = 0; m < mouthCount && m < 32; ++m)
                     {
                         if ((engagedMouths & (1 << m)) == 0) continue;
-                        int b = m * 7; float R = mouths[b + 6], lvl = g.MouthLevel[m];
-                        float cx = mouths[b + 3], cy = mouths[b + 4], cz = mouths[b + 5];
-                        float ix = cx - mouths[b], iy = cy - mouths[b + 1], iz = cz - mouths[b + 2];
+                        int b = m * 7; float R = mouths[b + 6], lvl = g.MouthLevel[m], Rs = R * seal;
+                        float Lx = mouths[b], Ly = mouths[b + 1], Lz = mouths[b + 2];
+                        float ix = mouths[b + 3] - Lx, iy = mouths[b + 4] - Ly, iz = mouths[b + 5] - Lz;
                         float il = (float)Math.Sqrt(ix * ix + iy * iy + iz * iz); if (!(il > 1e-4f)) continue;
                         ix /= il; iy /= il; iz /= il;
-                        float pull = MouthPull * suction * lvl;
+                        float k = pull * lvl, deep = il, front = .8f * R;
                         for (int i = 0; i < n; ++i)
                         {
                             if (g.IsPin[i]) continue;
                             int a = (o + i) * 3;
-                            float lx = sx[a] - mouths[b], ly = sx[a + 1] - mouths[b + 1], lz = sx[a + 2] - mouths[b + 2], l2 = lx * lx + ly * ly + lz * lz;
-                            if (!(l2 < R * R)) continue;
+                            float lx = sx[a] - Lx, ly = sx[a + 1] - Ly, lz = sx[a + 2] - Lz;
                             float along = lx * ix + ly * iy + lz * iz;
-                            if (along < -.6f * R || along >= il) continue; // not skin beside or behind the head
-                            float w = 1f - (float)Math.Sqrt(l2) / R; w = w * w * (3f - 2f * w);
-                            float ease = (il - along) / (.3f * il); if (ease < 1f) w *= ease;
-                            float fs = pull * w; if (!(fs > 0f)) continue;
-                            sx[a] += (cx - sx[a]) * fs; sx[a + 1] += (cy - sx[a + 1]) * fs; sx[a + 2] += (cz - sx[a + 2]) * fs;
+                            if (along < -front || along > il + .01f) continue;
+                            float rx = lx - ix * along, ry = ly - iy * along, rz = lz - iz * along, r = (float)Math.Sqrt(rx * rx + ry * ry + rz * rz);
+                            if (!(r < Rs)) continue;
+                            float u = r / Rs, f = 1f - u * u;                     // 1 on the axis, 0 at the seal
+                            float wf = (along + front) / (.5f * front); if (wf > 1f) wf = 1f; // fades in from the front
+                            float goal = Math.Max(along, deep * f);
+                            float rg = goal > 0f ? r * (1f - squeeze * f * Math.Min(1f, goal / Math.Max(1e-4f, il))) : r;
+                            float sc = r > 1e-6f ? rg / r : 0f;
+                            float gx = Lx + ix * goal + rx * sc, gy = Ly + iy * goal + ry * sc, gz = Lz + iz * goal + rz * sc;
+                            float fs = k * wf; if (!(fs > 0f)) continue;
+                            sx[a] += (gx - sx[a]) * fs; sx[a + 1] += (gy - sx[a + 1]) * fs; sx[a + 2] += (gz - sx[a + 2]) * fs;
                             g.Sucked[i] = true;
                         }
                     }
                 }
                 // 3c. Another character's breast: skin it presses is held on the outside of where
-                // the two skins meet (its animated position plus the kept push), along the other
+                // the two skins meet (its animated position plus the kept offset), along the other
                 // skin's normal; the tissue around it then spreads and bulges.
                 if (g.PeerNodes > 0)
                 {
@@ -1712,7 +1868,26 @@ namespace StudioSoftBody
         }
 
         void Collide(Region g, C2FastColliders c, float margin, float friction, bool count) { Collide(g, c, margin, friction, count, true); }
-        internal static float MouthBackside = .004f, MouthEngage = .012f, MouthRamp = .25f, MouthPull = .05f;
+        internal static float MouthBackside = .004f, MouthEngage = .012f, MouthRamp = .25f;
+        // Suction: rate at full strength (share of the way per substep), seal circle (share of
+        // the mouth's reach), and how much drawn-in skin narrows toward the mouth's axis.
+        internal static float MouthPull = .05f, MouthSeal = .6f, MouthSqueeze = .45f;
+        // Skin is beside an open face edge (in the mouth opening) when its offset from the
+        // nearest face point is less than this share along the face's normal.
+        internal static float FaceEdgeShare = .7f;
+        // Only the lips' edges are the opening: a face point within this share of a mouth's
+        // reach from its lips (elsewhere an edge is just a fold of the simplified face).
+        internal static float LipZone = .8f;
+        static bool NearLips(C2FastColliders c, float x, float y, float z)
+        {
+            float[] m = c.Mouths;
+            for (int k = 0; k < c.MouthCount; ++k)
+            {
+                int b = k * 7; float r = m[b + 6] * LipZone, dx = x - m[b], dy = y - m[b + 1], dz = z - m[b + 2];
+                if (dx * dx + dy * dy + dz * dz < r * r) return true;
+            }
+            return false;
+        }
 
         // judge: depth may mark a prop as inside (not after the deviation clamp, which can
         // itself pull tissue deep into a prop that presses past the limit).
@@ -1733,7 +1908,9 @@ namespace StudioSoftBody
                 float mvx = 0, mvy = 0, mvz = 0; int moving = 0; // motion of the touching prop / capsule surface this substep
                 float ox = 0, oy = 0, oz = 0; uint mask = 0, mask0 = 0, touch = 0, touch0 = 0;
                 if (oneSided) { ox = g.Outward[i * 3]; oy = g.Outward[i * 3 + 1]; oz = g.Outward[i * 3 + 2]; mask = mask0 = g.InsideMask[i]; touch = touch0 = g.TouchMask[i]; }
-                for (int pi = g.PrimStart[i], pe = g.PrimStart[i + 1]; pi < pe; ++pi)
+                bool letGo = g.LetGo[i]; // slipped off what dragged it away (MarkLetGo)
+                int primEnd = letGo ? g.PrimStart[i] : g.PrimStart[i + 1];
+                for (int pi = g.PrimStart[i], pe = primEnd; pi < pe; ++pi)
                 {
                     int k = g.PrimItems[pi];
                     if (k >= 0) continue;
@@ -1745,7 +1922,7 @@ namespace StudioSoftBody
                     float d = (float)Math.Sqrt(d2), push = (r - d) / d;
                     px += dx * push; py += dy * push; pz += dz * push; touched = true; nxs += dx; nys += dy; nzs += dz;
                 }
-                for (int pi = g.PrimStart[i], pe = g.PrimStart[i + 1]; pi < pe; ++pi)
+                for (int pi = g.PrimStart[i], pe = primEnd; pi < pe; ++pi)
                 {
                     int k = g.PrimItems[pi];
                     if (k < 0) continue;
@@ -1793,6 +1970,7 @@ namespace StudioSoftBody
                 {
                     int bb = k * 6; float[] B = c.SdfBounds;
                     uint bit = k < 32 ? 1u << k : 0u;
+                    if (letGo) { mask &= ~bit; touch &= ~bit; continue; }
                     if (px < B[bb] || py < B[bb + 1] || pz < B[bb + 2] || px > B[bb + 3] || py > B[bb + 4] || pz > B[bb + 5]) { mask &= ~bit; touch &= ~bit; continue; }
                     int pa = k * 12; float[] R = g.SdfNow;
                     float rx = px - R[pa + 9], ry = py - R[pa + 10], rz = pz - R[pa + 11];
@@ -1873,10 +2051,18 @@ namespace StudioSoftBody
                         // of the nearest face triangle again, so it cannot flip every pass.
                         bool face = tri >= 0 && tri < c.TriMouth.Length && c.TriMouth[tri];
                         bool behindFace = false;
+                        // Beside an open edge of the face (the lips at the mouth opening): the
+                        // nearest point is on the edge and the skin lies off to its side, not in
+                        // front of or behind it. That is the opening itself: not pushed.
                         if (face)
                         {
-                            if (g.InMouth[i]) { if (sNow > margin) g.InMouth[i] = false; else behindFace = true; }
-                            else if (sNow < -MouthBackside) { g.InMouth[i] = true; behindFace = true; }
+                            float ex = px - qx, ey = py - qy, ez = pz - qz, ed = (float)Math.Sqrt(ex * ex + ey * ey + ez * ez);
+                            bool lips = NearLips(c, qx, qy, qz);
+                            if (lips && ed > 1e-5f && Math.Abs(sNow) < FaceEdgeShare * ed) behindFace = true;
+                            else if (g.InMouth[i]) { if (sNow > margin) g.InMouth[i] = false; else behindFace = true; }
+                            // Skin gets inside only through the mouth: behind a cheek, the chin or
+                            // the nose it is pushed out like any solid body.
+                            else if (sNow < -MouthBackside && lips) { g.InMouth[i] = true; behindFace = true; }
                         }
                         else g.InMouth[i] = false;
                         if (sNow < margin && !behindFace)
@@ -1905,7 +2091,10 @@ namespace StudioSoftBody
                     {
                         float nx = g.PartnerNormal[bt * 3], ny = g.PartnerNormal[bt * 3 + 1], nz = g.PartnerNormal[bt * 3 + 2];
                         float sd = (px - qx) * nx + (py - qy) * ny + (pz - qz) * nz, s0 = g.PCandS0[i];
-                        float smin = s0 < separationGap ? s0 * (1f - SeparationShare) : separationGap;
+                        // A node may stay as deep in the other breast as it is in the animated pose;
+                        // only overlap beyond that (a squeeze) is taken back, half by each side.
+                        float nat = g.NatSd != null ? g.NatSd[i] : float.MaxValue, allowed = Math.Min(separationGap, nat), floor = Math.Min(0f, nat);
+                        float smin = s0 < allowed ? floor + (s0 - floor) * (1f - SeparationShare) : allowed;
                         if (sd < smin) { float push = Math.Min(smin - sd, SeparationStep); px += nx * push; py += ny * push; pz += nz * push; partnerMoved = true; }
                     }
                 }
@@ -2238,6 +2427,41 @@ namespace StudioSoftBody
                 }
             }
             dx = cx + mx * r - px; dy = cy + my * r - py; dz = cz + mz * r - pz;
+        }
+
+        // Tissue a hand, body or prop drags farther than this out of the breast's own (animated) shape slips
+        // off it and stays free until it is back. Pressing, squeezing, pinching, lifting and twisting
+        // all hold skin inside or near that shape; only tissue hooked by something that left goes farther
+        // (one hooked node was enough to pull the whole breast after a hand, from any distance).
+        // With weight on, the shape is where the breast hangs by itself (LearnHang).
+        internal static float SlipReach = .06f, SlipBack = .01f;
+        void MarkLetGo(Region g, float reach, bool props)
+        {
+            int o = g.Offset, n = g.N; float far2 = reach * reach, back2 = SlipBack * SlipBack; float[] h = g.Hang;
+            for (int i = 0; i < n; ++i)
+            {
+                if (!props && g.PrimStart[i + 1] == g.PrimStart[i] || !(reach > 0f)) { g.LetGo[i] = false; continue; }
+                int a = (o + i) * 3, l = i * 3; float px = x[a], py = x[a + 1], pz = x[a + 2];
+                float stop = g.LetGo[i] ? back2 : far2;
+                // Its own place first: nearly every node is near it.
+                float dx = px - tCur[a] - h[l], dy = py - tCur[a + 1] - h[l + 1], dz = pz - tCur[a + 2] - h[l + 2];
+                bool near = dx * dx + dy * dy + dz * dz <= stop;
+                for (int q = o * 3, w = 0, e = n * 3; w < e && !near; q += 3, w += 3)
+                { dx = px - tCur[q] - h[w]; dy = py - tCur[q + 1] - h[w + 1]; dz = pz - tCur[q + 2] - h[w + 2]; near = dx * dx + dy * dy + dz * dz <= stop; }
+                g.LetGo[i] = !near;
+            }
+        }
+        // Learned slowly (swinging averages out) and only while nothing touches the breast, so
+        // something that drags it never becomes part of its own shape.
+        internal static float HangTime = 1f; // seconds
+        void LearnHang(Region g, bool deformationOnly, float dt)
+        {
+            float[] h = g.Hang; int o = g.Offset * 3;
+            if (deformationOnly) { Array.Clear(h, 0, h.Length); return; }
+            if (g.PeerNodes > 0) return;
+            for (int i = 0; i < g.N; ++i) if (g.Pressed[i] || g.Sucked[i]) return;
+            float share = 1f - (float)Math.Exp(-dt / Math.Max(.05f, HangTime));
+            for (int l = 0; l < h.Length; ++l) h[l] += share * (x[o + l] - tPrev[o + l] - h[l]);
         }
 
         internal static float CapsuleSweepMax = .12f; // farther than this in one frame: a placement, not a sweep
