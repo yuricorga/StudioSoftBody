@@ -556,6 +556,7 @@ namespace StudioSoftBody
                     bool found=false;
                     for(int n=0;n<meshes.Count;n++)if(meshes[n].Skin==skin) { found=true; break; }
                     if(found)continue;
+                    if(C2MeshOwnership.Held(skin)) { note="paused: the mesh is being edited in KKShapeEditor"; nextRefresh=Time.realtimeSinceStartup+.2f; continue; }
                     string why;
                     if(!BreastBodySupported(skin.sharedMesh,out why)) { unsupported++; note="unsupported body "+skin.sharedMesh.name+": "+why; continue; }
                     if(meshes.Count>=MaxMeshes||ownedVertices+skin.sharedMesh.vertexCount>MaxOwnedVertices)
@@ -567,10 +568,10 @@ namespace StudioSoftBody
         }
         // 0.3.7: any body whose breast vertices sit where the bank's source has them (BP, SAC,
         // Profundis, LO, Moderchan... uncensors); checked once per body mesh asset.
-        static readonly Dictionary<int,string> breastBodies=new Dictionary<int,string>();
+        static readonly Dictionary<long,string> breastBodies=new Dictionary<long,string>();
         static bool BreastBodySupported(Mesh mesh,out string reason)
         {
-            int id=mesh.GetInstanceID();
+            long id=((long)mesh.GetInstanceID()<<32)|(uint)mesh.vertexCount; // a mesh can be subdivided in place
             if(!breastBodies.TryGetValue(id,out reason))
             {
                 if(!C2PreparedNativeBank.BodyMatchesReference(mesh.vertices,out reason)&&reason==null)reason="breast vertices differ";
@@ -630,7 +631,7 @@ namespace StudioSoftBody
                 if(mesh.Clone==null) { reason="private clone unavailable"; Release(mesh); return null; }
                 mesh.Clone.name=source.name+" [C2 external deformation research]";
                 mesh.Clone.hideFlags=HideFlags.DontSave; mesh.Clone.MarkDynamic();
-                mesh.OldBounds=skin.localBounds; skin.sharedMesh=mesh.Clone;
+                mesh.OldBounds=skin.localBounds; C2MeshOwnership.Show(skin,mesh.Clone,source);
                 return mesh;
             }
             catch(Exception error) { reason=error.GetType().Name; if(mesh!=null)Release(mesh); return null; }
@@ -1256,6 +1257,7 @@ namespace StudioSoftBody
             float vx=ay*bz-az*by,vy=az*bx-ax*bz,vz=ax*by-ay*bx,k=(vx*nx+vy*ny+vz*nz)/(1f+c);
             return new Vector3(nx*c+(vy*nz-vz*ny)+vx*k,ny*c+(vz*nx-vx*nz)+vy*k,nz*c+(vx*ny-vy*nx)+vz*k);
         }
+        // Reads the shapes from our own clone: another plugin can rewrite those of the original.
         static bool CaptureBlend(Lease mesh,out string reason)
         {
             reason=""; bool changed=false; int active=0;
@@ -1273,7 +1275,7 @@ namespace StudioSoftBody
             for(int s=0;s<mesh.CapturedWeights.Length;s++)
             {
                 float weight=mesh.CapturedWeights[s]; if(weight==0f)continue;
-                int count=mesh.Authoring.GetBlendShapeFrameCount(s);
+                int count=mesh.Clone.GetBlendShapeFrameCount(s);
                 if(count<=0) { reason="blend shape has no frames"; return false; }
                 // Include Unity's implicit all-zero frame at weight 0. Frames
                 // may extend below/above zero; extrapolate from the end segment.
@@ -1281,7 +1283,7 @@ namespace StudioSoftBody
                 bool hasLo=false, hasHi=false;
                 for(int f=-1;f<count;f++)
                 {
-                    float frameWeight=f<0?0f:mesh.Authoring.GetBlendShapeFrameWeight(s,f);
+                    float frameWeight=f<0?0f:mesh.Clone.GetBlendShapeFrameWeight(s,f);
                     if(!Finite(frameWeight)) { reason="nonfinite shape frame weight"; return false; }
                     if(frameWeight<=weight&&(!hasLo||frameWeight>lo)) { lower=f; lo=frameWeight; hasLo=true; }
                     if(frameWeight>=weight&&(!hasHi||frameWeight<hi)) { upper=f; hi=frameWeight; hasHi=true; }
@@ -1289,7 +1291,7 @@ namespace StudioSoftBody
                 if(hasLo&&hasHi&&lo==hi)
                 {
                     if(lower<0)continue;
-                    mesh.Authoring.GetBlendShapeFrameVertices(s,lower,mesh.ShapeLow,mesh.NormalLow,null);
+                    mesh.Clone.GetBlendShapeFrameVertices(s,lower,mesh.ShapeLow,mesh.NormalLow,null);
                     for(int v=0;v<mesh.Vertices.Length;v++)
                     { mesh.BlendWork[v]+=mesh.ShapeLow[v]; mesh.BlendNormalWork[v]+=mesh.NormalLow[v]; }
                     continue;
@@ -1300,7 +1302,7 @@ namespace StudioSoftBody
                     bool second=false; float adjacent=hasLo?float.NegativeInfinity:float.PositiveInfinity; int adjacentIndex=-1;
                     for(int f=-1;f<count;f++)
                     {
-                        float fw=f<0?0f:mesh.Authoring.GetBlendShapeFrameWeight(s,f);
+                        float fw=f<0?0f:mesh.Clone.GetBlendShapeFrameWeight(s,f);
                         if(hasLo?(fw<end&&fw>adjacent):(fw>end&&fw<adjacent))
                         { adjacent=fw; adjacentIndex=f; second=true; }
                     }
@@ -1309,8 +1311,8 @@ namespace StudioSoftBody
                     else { lower=endpoint; lo=end; upper=adjacentIndex; hi=adjacent; }
                 }
                 float mix=(weight-lo)/(hi-lo);
-                if(lower>=0)mesh.Authoring.GetBlendShapeFrameVertices(s,lower,mesh.ShapeLow,mesh.NormalLow,null);
-                if(upper>=0)mesh.Authoring.GetBlendShapeFrameVertices(s,upper,mesh.ShapeHigh,mesh.NormalHigh,null);
+                if(lower>=0)mesh.Clone.GetBlendShapeFrameVertices(s,lower,mesh.ShapeLow,mesh.NormalLow,null);
+                if(upper>=0)mesh.Clone.GetBlendShapeFrameVertices(s,upper,mesh.ShapeHigh,mesh.NormalHigh,null);
                 for(int v=0;v<mesh.Vertices.Length;v++)
                 {
                     Vector3 a=lower<0?Vector3.zero:mesh.ShapeLow[v], b=upper<0?Vector3.zero:mesh.ShapeHigh[v];
@@ -1627,7 +1629,7 @@ namespace StudioSoftBody
         {
             if(mesh.Skin!=null)C2SharedSceneCapture.ForgetOwnedRenderer(mesh.Skin.GetInstanceID());
             InvalidateBackend(mesh); RestoreBounds(mesh);
-            if(mesh.Skin!=null&&mesh.Clone!=null&&mesh.Skin.sharedMesh==mesh.Clone)mesh.Skin.sharedMesh=mesh.Original;
+            C2MeshOwnership.Release(mesh.Skin,mesh.Clone,mesh.Original);
             if(mesh.Clone!=null)UnityEngine.Object.Destroy(mesh.Clone);
             if(mesh.Authoring!=null&&mesh.Authoring!=mesh.Original)UnityEngine.Object.Destroy(mesh.Authoring);
             mesh.Authoring=null;

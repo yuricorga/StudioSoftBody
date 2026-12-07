@@ -7,9 +7,10 @@ the skin. The tissue keeps its volume, and her own bra and top dent along with i
 default the simulation sleeps when nothing touches the breasts, and the game's own breast
 physics, or those of a bone-physics plugin, are shown unchanged.
 
-> **Status: prototype test build (0.4.7).** New in this version: much less clipping and
-> flickering where two characters' breasts touch, hands and objects that left no longer
-> pull the breast, firm nipples, and better mouth suction. The history of every version is
+> **Status: prototype test build (0.4.8).** New in this version: works together with
+> KKShapeEditor. New in 0.4.7: much less clipping and flickering where two characters'
+> breasts touch, hands and objects that left no longer pull the breast, firm nipples, and
+> better mouth suction. The history of every version is
 > in [docs/DEVLOG.md](docs/DEVLOG.md). Bug reports with screenshots and
 > `BepInEx\LogOutput.log` are very welcome, especially with other body, shader and
 > clothing mods.
@@ -151,6 +152,7 @@ files it uses are its BepInEx config, its saved skin tuning and an optional cust
 | `src/C2GarmentFollow.cs` | Clothes following the skin |
 | `src/C2NativeCollisionSnapshot.cs`, `C2BoneCapsules.cs`, `C2CharacterContactMeshes.cs`, `C2FastSdf.cs` | Contact world: items, other characters, mouths |
 | `src/C2BustColliderFilter.cs` | Takes hand and arm bone-physics colliders off her breast bones while enabled |
+| `src/C2ShapeEditorCompat.cs` | Keeps KKShapeEditor on the original mesh while the soft body shows its own |
 | `src/breast-source-reference.txt` | Bind positions of the bank's source vertices (embedded in the DLL) |
 | `assets/isotropic10-native-bank.bin` | Prepared breast volume, a checksummed binary data file (embedded in the DLL) |
 | `assets/default.materials.json` | Tested skin tuning (embedded in the DLL) |
@@ -195,6 +197,8 @@ The `.mesh` files are a body's bind vertices and triangles exported from the gam
 - Enabling is per character and is not saved in scenes or cards.
 - Bone-physics plugins can stay installed; with *Simulate only on contact* on, the soft
   body replaces them only while something touches the breasts.
+- KKShapeEditor (tested 2.0.8): layer weights change live on the soft body. While you sculpt,
+  select faces or subdivide, the soft body pauses, and it returns with the new shape.
 - Male characters are not simulated, but they touch and press her.
 - Not supported yet: the Default (censored) body, the Outlined Slit bodies and the EV
   bodies.

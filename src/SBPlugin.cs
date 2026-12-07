@@ -17,7 +17,7 @@ namespace StudioSoftBody
     [DefaultExecutionOrder(21000)]
     public sealed class SBPlugin : BaseUnityPlugin
     {
-        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.4.7";
+        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.4.8";
         internal static SBPlugin Instance;
         // Main thread only.
         internal static void LogInfo(string message){SBPlugin p=Instance;if(p!=null){p.Logger.LogInfo(message);p.Note(message);}}
@@ -230,6 +230,8 @@ namespace StudioSoftBody
             if(!SBInputGuard.Ready)status=SBInputGuard.Status;
             Note(SBInputGuard.Status);
         }
+        // After every plugin is loaded.
+        void Start(){if(!closed)C2ShapeEditorCompat.Install(Logger);}
         void Update()
         {
             if(closed)return;
@@ -517,7 +519,7 @@ namespace StudioSoftBody
         void OnApplicationFocus(bool focused){if(!focused)PaintMode=false;}
         void OnDestroy()
         {
-            if(closed)return;closed=true;DisableCharacter("Studio Soft Body closed.");SBInputGuard.Dispose();
+            if(closed)return;closed=true;DisableCharacter("Studio Soft Body closed.");SBInputGuard.Dispose();C2ShapeEditorCompat.Dispose();
             if(panel!=null){panel.Dispose();panel=null;}if(Instance==this)Instance=null;
             C2MaterialProfile.Save();
             try{if(sessionLog!=null)sessionLog.Dispose();}catch{}sessionLog=null;

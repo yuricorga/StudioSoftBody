@@ -1,4 +1,4 @@
-# Studio Soft Body 0.4.7 (prototype test build)
+# Studio Soft Body 0.4.8 (prototype test build)
 
 Soft, physically simulated breasts for **Koikatsu CharaStudio**. Hands, other
 characters, Studio items and the other breast press, squeeze and dent the skin, and the
@@ -6,6 +6,12 @@ tissue keeps its volume. Her own bra and top dent along with the skin.
 
 This is a **prototype test build**. Please report what looks wrong (see the end of this
 file), especially together with other body, shader, overlay and clothing mods.
+
+### New in 0.4.8
+
+- Works together with KKShapeEditor (tested 2.0.8): no more errors, stopped soft body or lost
+  shape edits, at any breast skin detail. While you sculpt, select faces or subdivide there,
+  the soft body pauses, and it returns with the new shape.
 
 ### New in 0.4.7
 

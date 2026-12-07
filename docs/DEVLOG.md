@@ -638,3 +638,19 @@ in `softbody-video/johnson.py`, output in `johnson-report.txt`.
   seven "Skin areas", "Recovery softness", "Chest maximum dent", "Soft tissue strength",
   "Firm tissue strength", "Squash softness", "Volume retention" and "Wobble damping". The
   saved skin tuning keeps its format, so older files still load.
+
+## 0.4.8: KKShapeEditor
+
+Tester report (Nastro): with KKShapeEditor 2.0.8, repeated "Blend shape index out of range" in
+`CaptureBlend`, and "delta length mismatch" warnings after changing the breast skin detail.
+
+- KKShapeEditor keeps its layers as `kkse_` blend shapes on the mesh its renderer shows. When
+  that mesh changes it adopts the new one and strips its shapes from the old one. It adopted
+  our display clone and stripped our source mesh. Without skin detail that source is also
+  where the shapes were read from; with skin detail the layers did not fit the finer mesh.
+- `C2ShapeEditorCompat` keeps it on the original mesh while a clone is shown (body or
+  garment). A changed layer weight, also from Timeline or a driver, goes straight to the
+  renderer. For sculpting, face selection, subdividing and restoring, the original is shown
+  and the soft body pauses; it takes the edited mesh again 0.4 s after the last change.
+- `CaptureBlend` reads the shapes from our own clone, so no other plugin can remove them.
+- The supported-body check is repeated when a mesh is subdivided in place.

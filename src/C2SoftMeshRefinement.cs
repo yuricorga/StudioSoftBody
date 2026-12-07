@@ -14,7 +14,7 @@ namespace StudioSoftBody
             if(mesh.Skin!=null)
             {
                 blockedRefinements[mesh.Skin.GetInstanceID()]=mesh.Original;
-                if(mesh.Clone!=null&&mesh.Skin.sharedMesh==mesh.Clone)mesh.Skin.sharedMesh=mesh.Original;
+                C2MeshOwnership.Release(mesh.Skin,mesh.Clone,mesh.Original);
             }
             InvalidateBackend(mesh);RestoreBounds(mesh);mesh.CapturedNow=false;
             mesh.Uploaded=false;mesh.DisplayedDelta=null;mesh.BaselineDirty=false;

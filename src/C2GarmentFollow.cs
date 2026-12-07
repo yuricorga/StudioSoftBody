@@ -66,7 +66,7 @@ namespace StudioSoftBody
                 if (!OwnGarment(skin)) continue;
                 bool known = false;
                 for (int i = 0; i < garments.Count; i++) if (garments[i].Skin == skin) { known = true; break; }
-                if (known) continue;
+                if (known || C2MeshOwnership.Held(skin)) continue;
                 Mesh source = skin.sharedMesh;
                 if (source.vertexCount < 3 || source.vertexCount > MaxGarmentVertices) continue;
                 garments.Add(new Garment { Skin = skin, Original = source });
@@ -153,7 +153,7 @@ namespace StudioSoftBody
             if (g.Clone == null) return false;
             g.Clone.name = source.name + " [soft body garment follow]"; g.Clone.hideFlags = HideFlags.DontSave; g.Clone.MarkDynamic();
             g.Vertices = (Vector3[])vertices.Clone(); g.Normals = (Vector3[])normals.Clone();
-            g.Skin.sharedMesh = g.Clone;
+            C2MeshOwnership.Show(g.Skin, g.Clone, source);
             garmentVerticesBound += g.Ids.Length;
             return true;
         }
@@ -317,7 +317,7 @@ namespace StudioSoftBody
 
         static void ReleaseGarment(Garment g)
         {
-            if (g.Skin != null && g.Clone != null && g.Skin.sharedMesh == g.Clone) g.Skin.sharedMesh = g.Original;
+            C2MeshOwnership.Release(g.Skin, g.Clone, g.Original);
             if (g.Clone != null) UnityEngine.Object.Destroy(g.Clone);
             g.Clone = null; g.Uploaded = false;
         }
