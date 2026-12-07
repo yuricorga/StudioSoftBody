@@ -44,10 +44,8 @@ namespace StudioSoftBody
             internal Vector3[] VertexStageA, VertexStageB;
             internal Vector3[] World, AxisX, AxisY, AxisZ, BlendOffset, BlendNormalOffset;
             internal Vector3[] BlendWork, BlendNormalWork, ShapeLow, ShapeHigh, NormalLow, NormalHigh;
-            internal Vector3[] NormalBaseWork, NormalDeformedWork, WeldBaseWork, WeldDeformedWork, TriangleBaseCross;
-            internal Vector3[] NormalBaseline, NormalDisplayed, NormalStageA, NormalStageB, NormalBaselineSource;
-            internal int NormalBaselineBlendRevision=-1, NormalBaselineGeometryRevision=-1;
-            internal bool NormalBaselineValid;
+            internal Vector3[] NormalStageA, NormalStageB;
+            internal SurfaceNormals Surface;
             internal BoneWeight[] Weights;
             internal Matrix4x4[] Bind, Matrices;
             internal Transform[] Bones;
@@ -58,8 +56,6 @@ namespace StudioSoftBody
             internal int[] ValidMapRevision;
             internal bool[] ValidMap;
             internal long MapValidationBuilds;
-            internal int[] NormalWeld, NormalWeldHeads;
-            internal bool[] WeldCompatible;
             internal float[] BlendWeights, CapturedWeights;
             internal long Instance, NextSequence, DisplayedSequence, PendingSequence;
             internal int Generation=1;
@@ -93,7 +89,6 @@ namespace StudioSoftBody
             // delta is exactly zero, so per-frame passes visit only these. Null: full passes.
             internal int[] SparseRows; internal bool SparseDisabled;
             internal readonly HashSet<Vector3[]> SyncedVertexStages=new HashSet<Vector3[]>(), UncleanDeltaStages=new HashSet<Vector3[]>();
-            internal SparseNormalTopology SparseNormals; internal bool NormalBaselineSparse;
             internal Vector3[] RefreshZeroDelta;
             internal int[] SoftRows; internal C2TissueProfiles.VertexProfile[] SoftRowsProfiles;
             // What the last shared-cohort upload showed: settling compares against it.
@@ -180,13 +175,6 @@ namespace StudioSoftBody
                 return capture.MatchesMaps(source.Matrices)&&capture.MatchesWeights(mesh.Weights);
             }
         }
-        struct NormalSeamKey : IEquatable<NormalSeamKey>
-        {
-            internal Vector3 Point, Normal;
-            public bool Equals(NormalSeamKey other) { return Point.Equals(other.Point)&&Normal.Equals(other.Normal); }
-            public override bool Equals(object value) { return value is NormalSeamKey&&Equals((NormalSeamKey)value); }
-            public override int GetHashCode() { unchecked { return Point.GetHashCode()*397^Normal.GetHashCode(); } }
-        }
         readonly OCIChar actor;
         readonly Transform root;
         readonly List<Lease> meshes=new List<Lease>();
@@ -200,7 +188,7 @@ namespace StudioSoftBody
         readonly PhaseTiming applyTiming=new PhaseTiming(),captureTiming=new PhaseTiming(),collisionTiming=new PhaseTiming(),
             consumeTiming=new PhaseTiming(),publishTiming=new PhaseTiming(),normalTiming=new PhaseTiming(),setterTiming=new PhaseTiming(),
             boundsTiming=new PhaseTiming(),submitTiming=new PhaseTiming(),followerTiming=new PhaseTiming(),overlayTiming=new PhaseTiming();
-        long normalBaselineBuilds,mapValidationBuilds,boundsDuplicateSkips,validatedMapSubmissions,zeroWorldDeltaFastPaths,unchangedOutputsSkipped;
+        long mapValidationBuilds,boundsDuplicateSkips,validatedMapSubmissions,zeroWorldDeltaFastPaths,unchangedOutputsSkipped;
         IC2DeformationFactory factory;
         C2NativeCollisionSnapshotExporter collisionExporter;
         C2Environment collisionWorld;
@@ -213,12 +201,14 @@ namespace StudioSoftBody
         long totalPublished;
         string lastRejection="none";
         string note="unsupported: no qualified backend connected";
-        // Rest mode (C2FastSoftBackend.ContactOnly): while nothing is near the breasts and the
+        // Rest mode (SB.ContactOnly): while nothing is near the breasts and the
         // tissue is back on its animated shape, nothing is captured or simulated and the native
         // skin is shown. A light probe looks for colliders near the breasts and wakes it.
         const float WakeMargin=.03f; const int SleepFrames=30, ProbeEvery=2;
         bool asleep; int restFrames, probeCounter;
         readonly C2BoneCapsules boneCapsules=new C2BoneCapsules();
+        internal SBSettings Settings=SBSettings.Default; // set by the host every frame
+        internal C2FastSoftBackend Solver{get{for(int i=0;i<meshes.Count;i++){C2FastSoftBackend b=meshes[i].Backend as C2FastSoftBackend;if(b!=null)return b;}return null;}}
         readonly Vector3[] breastLocal=new Vector3[2]; readonly float[] breastRadius=new float[2];
         readonly Transform[] breastBone=new Transform[2]; int breastCount;
         readonly Vector3[] breastCentre=new Vector3[2]; readonly Bounds[] probeRegions=new Bounds[2];
@@ -313,7 +303,7 @@ namespace StudioSoftBody
             AppendPhase(json,"normals",normalTiming,true);AppendPhase(json,"setters",setterTiming,true);
             AppendPhase(json,"bounds",boundsTiming,true);AppendPhase(json,"submit",submitTiming,true);
             AppendPhase(json,"followers",followerTiming,true);AppendPhase(json,"overlay",overlayTiming,true);
-            json.Append("},\"normalBaselineBuilds\":").Append(normalBaselineBuilds.ToString(CultureInfo.InvariantCulture));
+            json.Append("}");
             json.Append(",\"mapValidationBuilds\":").Append(mapValidationBuilds.ToString(CultureInfo.InvariantCulture));
             json.Append(",\"boundsDuplicateSkips\":").Append(boundsDuplicateSkips.ToString(CultureInfo.InvariantCulture));
             json.Append(",\"validatedMapSubmissions\":").Append(validatedMapSubmissions.ToString(CultureInfo.InvariantCulture));
@@ -365,7 +355,7 @@ namespace StudioSoftBody
                 if(asleep)
                 {
                     // Inspecting contact shapes keeps her awake, so the shapes are always drawn.
-                    if(!C2FastSoftBackend.ContactOnly||factory==null||C2CharacterContactMeshes.InspectAll||ProbeWake(world))WakeUp();
+                    if(!Settings.On(SB.ContactOnly)||factory==null||C2CharacterContactMeshes.InspectAll||ProbeWake(world))WakeUp();
                     else{note="resting: nothing near the breasts; native skin shown, no capture or simulation";return;}
                 }
                 // Exact successful follower compensation is removed before native pose capture.
@@ -434,7 +424,7 @@ namespace StudioSoftBody
                 UpdateDiagnosticOverlay();
                 note=factory==null?"unsupported: no qualified backend connected":
                     collisionStatus+"; raw material settings require backend calibration";
-                if(C2FastSoftBackend.ContactOnly&&factory!=null)
+                if(Settings.On(SB.ContactOnly)&&factory!=null)
                 {
                     bool rest=allCaptured&&meshes.Count>0;
                     for(int m=0;m<meshes.Count&&rest;m++)
@@ -477,7 +467,7 @@ namespace StudioSoftBody
                 if(collisionRegionUsed[region])
                 {
                     Bounds bounds=collisionRegions[region];
-                    if(region==0){Bounds q=bounds;q.Expand(.4f);boneCapsules.Update(actor,q);}
+                    if(region==0){Bounds q=bounds;q.Expand(.4f);boneCapsules.Update(actor,q,Settings.On(SB.OwnArms));}
                     // The host accepts up to 0.5m Euclidean displacement. This
                     // per-axis envelope covers that entire admitted movement.
                     bounds.Expand(2f*MaximumWorldDelta);collisionRegions[count++]=bounds;
@@ -622,7 +612,7 @@ namespace StudioSoftBody
                     mesh.Profiles[v]=C2TissueProfiles.Sample(weights[v],mesh.BoneProfiles);
                     mesh.SkinFrame[v]=mesh.SkinCheckedRevision[v]=mesh.ValidMapRevision[v]=-1;
                 }
-                BuildNormalSeams(mesh);
+                mesh.NormalStageA=new Vector3[count];mesh.NormalStageB=new Vector3[count];
                 mesh.Instance=Interlocked.Increment(ref nextInstance);
                 PrepareRefinement(mesh);
                 if(ownedVertices+mesh.OriginalVertices.Length>MaxOwnedVertices)
@@ -669,7 +659,7 @@ namespace StudioSoftBody
             finally { captureTiming.Add(started);mapValidationBuilds+=mesh.MapValidationBuilds-validationBuilds; }
         }
         // Profiling detail: ticks spent in parts of capture and normals (see "parts" in Performance).
-        internal static readonly string[] PartNames={"cMatrices","cBlend","cSkin","cRefined","cProof","nBaseline","nDisplayed","nFaces","nWeld","nFinal"};
+        internal static readonly string[] PartNames={"cMatrices","cBlend","cSkin","cRefined","cProof"};
         internal static readonly long[] PartTicks=new long[10];
         static long Lap(ref long t,int part){long now=Stopwatch.GetTimestamp();PartTicks[part]+=now-t;t=now;return now;}
         bool CaptureCore(Lease mesh,out string reason)
@@ -793,9 +783,10 @@ namespace StudioSoftBody
                 {
                     float[] mouths=new float[boneCapsules.MouthCount*7];
                     Array.Copy(boneCapsules.Mouths,mouths,mouths.Length);
-                    input.Mouths=mouths; input.MouthCount=boneCapsules.MouthCount; input.MouthSuction=C2BoneCapsules.MouthSuction;
+                    input.Mouths=mouths; input.MouthCount=boneCapsules.MouthCount; input.MouthSuction=Settings.On(SB.SuctionOn)?Settings[SB.Suction]:0f;
                 }
             }
+            input.Settings=Settings;
             if(globalPrepared&&peerVertices!=null){input.PeerVertices=peerVertices;input.PeerTriangles=peerTriangles;}
             try { mesh.Backend.Submit(input); }
             catch(Exception error)
@@ -1085,31 +1076,6 @@ namespace StudioSoftBody
             mesh.NormalBlendRevision=mesh.BlendRevision;
             return true;
         }
-        static void BuildNormalSeams(Lease mesh)
-        {
-            int count=mesh.OriginalVertices.Length;
-            mesh.NormalWeld=new int[count]; List<int> heads=new List<int>();
-            Dictionary<NormalSeamKey,int> first=new Dictionary<NormalSeamKey,int>(count);
-            for(int v=0;v<count;v++)
-            {
-                // Preserve hard edges: only identical source position AND normal.
-                NormalSeamKey key=new NormalSeamKey { Point=mesh.OriginalVertices[v], Normal=mesh.OriginalNormals[v] };
-                int head;
-                if(first.TryGetValue(key,out head))
-                {
-                    int group=mesh.NormalWeld[head];
-                    if(group<0) { group=heads.Count; heads.Add(head); mesh.NormalWeld[head]=group; }
-                    mesh.NormalWeld[v]=group;
-                }
-                else { first.Add(key,v); mesh.NormalWeld[v]=-1; }
-            }
-            mesh.NormalWeldHeads=heads.ToArray(); mesh.WeldCompatible=new bool[heads.Count];
-            mesh.WeldBaseWork=new Vector3[heads.Count]; mesh.WeldDeformedWork=new Vector3[heads.Count];
-            mesh.NormalBaseWork=new Vector3[count]; mesh.NormalDeformedWork=new Vector3[count];
-            mesh.NormalBaseline=new Vector3[count];mesh.NormalDisplayed=new Vector3[count];
-            mesh.NormalStageA=new Vector3[count];mesh.NormalStageB=new Vector3[count];
-            mesh.NormalBaselineSource=null;mesh.NormalBaselineValid=false;
-        }
         bool BuildNormals(Lease mesh,Vector3[] delta,bool any,out Vector3[] normals)
         {
             long started=Stopwatch.GetTimestamp();
@@ -1124,126 +1090,8 @@ namespace StudioSoftBody
             // Exact zero deformation retains native authored normals, including
             // all original blend-shape normal deltas applied by Unity itself.
             if(!any)return true;
-            SparseNormalTopology sparse=SparseNormalsFor(mesh,delta.Length);
-            if(sparse!=null)
-            {
-                if(!BuildNormalsSparse(mesh,sparse,delta,normals))return false;
-                if(SparseCheck)CheckSparseNormals(mesh,delta,normals);
-                return true;
-            }
-            return BuildNormalsFull(mesh,delta,normals);
+            return BuildSurfaceNormals(mesh,delta,normals);
         }
-        bool BuildNormalsFull(Lease mesh,Vector3[] delta,Vector3[] normals)
-        {
-            int count=delta.Length;long lap=Stopwatch.GetTimestamp();
-            Vector3[] baseline=mesh.NormalBaseline,displayed=mesh.NormalDisplayed;
-            // OriginalVertices is lease-owned and replaced, never modified in
-            // place, by native refinement. Blend and geometry revisions must both
-            // match; a new baseline array also invalidates the geometric cache.
-            if(!mesh.NormalBaselineValid||mesh.NormalBaselineSparse||mesh.NormalBaselineBlendRevision!=mesh.BlendRevision||
-                mesh.NormalBaselineGeometryRevision!=mesh.BaselineRevision||!ReferenceEquals(mesh.NormalBaselineSource,mesh.OriginalVertices))
-            {
-                mesh.NormalBaselineValid=false;
-                for(int v=0;v<count;v++)
-                {
-                    baseline[v]=mesh.OriginalVertices[v]+mesh.BlendOffset[v];
-                    if(!Finite(baseline[v]))return false;
-                }
-                Array.Clear(mesh.NormalBaseWork,0,count);
-                if(mesh.TriangleBaseCross==null||mesh.TriangleBaseCross.Length!=mesh.Triangles.Length/3)
-                    mesh.TriangleBaseCross=new Vector3[mesh.Triangles.Length/3];
-                for(int t=0;t<mesh.Triangles.Length;t+=3)
-                {
-                    int a=mesh.Triangles[t],b=mesh.Triangles[t+1],c=mesh.Triangles[t+2];
-                    Vector3 old=Vector3.Cross(baseline[b]-baseline[a],baseline[c]-baseline[a]);
-                    if(!Finite(old))return false;
-                    mesh.TriangleBaseCross[t/3]=old;
-                    mesh.NormalBaseWork[a]+=old;mesh.NormalBaseWork[b]+=old;mesh.NormalBaseWork[c]+=old;
-                }
-                Array.Clear(mesh.WeldBaseWork,0,mesh.WeldBaseWork.Length);
-                for(int v=0;v<count;v++)
-                {
-                    int group=mesh.NormalWeld[v];if(group>=0)mesh.WeldBaseWork[group]+=mesh.NormalBaseWork[v];
-                }
-                mesh.NormalBaselineSource=mesh.OriginalVertices;mesh.NormalBaselineBlendRevision=mesh.BlendRevision;
-                mesh.NormalBaselineGeometryRevision=mesh.BaselineRevision;mesh.NormalBaselineValid=true;mesh.NormalBaselineSparse=false;normalBaselineBuilds++;
-            }
-            Lap(ref lap,5);
-            {
-                int parts=C2HostParallel.ChunkCount(count);
-                for(int c=0;c<parts;c++)displayFail[c]=false;
-                displayBase=baseline;displayDelta=delta;displayOut=displayed;
-                try { C2HostParallel.For(count,parts,DisplayRows); } finally { displayBase=displayDelta=displayOut=null; }
-                for(int c=0;c<parts;c++)if(displayFail[c])return false;
-            }
-            Lap(ref lap,6);
-            // A triangle with three exactly unmoved corners has displayed ==
-            // baseline bit for bit, so its face term equals the cached one. Start
-            // from the baseline sums and add only moved faces' differences: every
-            // vertex away from the contact keeps its exact native normal.
-            Array.Copy(mesh.NormalBaseWork,mesh.NormalDeformedWork,count);
-            for(int t=0;t<mesh.Triangles.Length;t+=3)
-            {
-                int a=mesh.Triangles[t], b=mesh.Triangles[t+1], c=mesh.Triangles[t+2];
-                Vector3 da=delta[a],db=delta[b],dc=delta[c];
-                if(da.x==0f&&da.y==0f&&da.z==0f&&db.x==0f&&db.y==0f&&db.z==0f&&dc.x==0f&&dc.y==0f&&dc.z==0f)continue;
-                // Cross(b-a, c-a) in plain floats, minus the cached baseline term.
-                Vector3 pa=displayed[a],pb=displayed[b],pc=displayed[c],old=mesh.TriangleBaseCross[t/3];
-                float ux=pb.x-pa.x,uy=pb.y-pa.y,uz=pb.z-pa.z,vx=pc.x-pa.x,vy=pc.y-pa.y,vz=pc.z-pa.z;
-                float nx=uy*vz-uz*vy-old.x,ny=uz*vx-ux*vz-old.y,nz=ux*vy-uy*vx-old.z;
-                if(!Finite(nx)||!Finite(ny)||!Finite(nz))return false;
-                Vector3[] work=mesh.NormalDeformedWork;
-                work[a].x+=nx;work[a].y+=ny;work[a].z+=nz;work[b].x+=nx;work[b].y+=ny;work[b].z+=nz;work[c].x+=nx;work[c].y+=ny;work[c].z+=nz;
-            }
-            Lap(ref lap,7);
-            Array.Clear(mesh.WeldDeformedWork,0,mesh.WeldDeformedWork.Length);
-            for(int g=0;g<mesh.WeldCompatible.Length;g++)mesh.WeldCompatible[g]=true;
-            for(int v=0;v<count;v++)
-            {
-                int group=mesh.NormalWeld[v]; if(group<0)continue;
-                int head=mesh.NormalWeldHeads[group];
-                if(!Exact(baseline[v],baseline[head])||!Exact(displayed[v],displayed[head]))mesh.WeldCompatible[group]=false;
-                mesh.WeldDeformedWork[group]+=mesh.NormalDeformedWork[v];
-            }
-            Lap(ref lap,8);
-            // Each row reads the finished sums and writes only its own normal.
-            int chunks=C2HostParallel.ChunkCount(count);
-            for(int c=0;c<chunks;c++)normalFail[c]=false;
-            normalMesh=mesh;normalOut=normals;normalRowList=null;
-            try { C2HostParallel.For(count,chunks,NormalRows); } finally { normalMesh=null;normalOut=null; }
-            Lap(ref lap,9);
-            for(int c=0;c<chunks;c++)if(normalFail[c])return false;
-            return true;
-        }
-        static Lease normalMesh;static Vector3[] normalOut,displayBase,displayDelta,displayOut;static int[] normalRowList;
-        static readonly bool[] normalFail=new bool[C2HostParallel.MaxChunks],displayFail=new bool[C2HostParallel.MaxChunks];
-        static readonly C2HostParallel.RangeBody DisplayRows=delegate(int start,int end,int chunk)
-        {
-            Vector3[] baseline=displayBase,delta=displayDelta,displayed=displayOut;
-            for(int v=start;v<end;v++)
-            {
-                displayed[v]=baseline[v]+delta[v];if(!Finite(displayed[v])){displayFail[chunk]=true;return;}
-            }
-        };
-        static readonly C2HostParallel.RangeBody NormalRows=delegate(int start,int end,int chunk)
-        {
-            Lease mesh=normalMesh;Vector3[] normals=normalOut;int[] list=normalRowList;
-            for(int q=start;q<end;q++)
-            {
-                int v=list!=null?list[q]:q;
-                int group=mesh.NormalWeld[v]; bool welded=group>=0&&mesh.WeldCompatible[group];
-                Vector3 old=welded?mesh.WeldBaseWork[group]:mesh.NormalBaseWork[v];
-                Vector3 current=welded?mesh.WeldDeformedWork[group]:mesh.NormalDeformedWork[v];
-                if(Exact(old,current))continue;
-                if(old.sqrMagnitude<1e-20f||current.sqrMagnitude<1e-20f){normalFail[chunk]=true;return;}
-                Vector3 native=mesh.OriginalNormals[v]+mesh.BlendNormalOffset[v];
-                if(native.sqrMagnitude<1e-20f){normalFail[chunk]=true;return;}
-                Vector3 desired=RotateFromTo(old,current,native);
-                // Unity still applies the original shape normal deltas once.
-                normals[v]=desired-mesh.BlendNormalOffset[v];
-                if(!Finite(normals[v])){normalFail[chunk]=true;return;}
-            }
-        };
         // The rotation taking direction `from` to `to`, applied to normalize(n) (Rodrigues).
         // Same result as Quaternion.FromToRotation(from,to)*n.normalized, in plain floats:
         // this runs for every moved vertex on every publish.
@@ -1252,8 +1100,12 @@ namespace StudioSoftBody
             float fl=Mathf.Sqrt(from.x*from.x+from.y*from.y+from.z*from.z),tl=Mathf.Sqrt(to.x*to.x+to.y*to.y+to.z*to.z),nl=Mathf.Sqrt(n.x*n.x+n.y*n.y+n.z*n.z);
             float ax=from.x/fl,ay=from.y/fl,az=from.z/fl,bx=to.x/tl,by=to.y/tl,bz=to.z/tl,nx=n.x/nl,ny=n.y/nl,nz=n.z/nl;
             float c=ax*bx+ay*by+az*bz;
-            // Nearly opposite: the axis is ill-defined; keep Unity's own choice.
-            if(c<-.999f)return Quaternion.FromToRotation(from,to)*n.normalized;
+            // Nearly opposite: half a turn about any axis across it.
+            if(c<-.999f)
+            {
+                Vector3 k1=(Mathf.Abs(ax)<.8f?new Vector3(0f,-az,ay):new Vector3(az,0f,-ax)).normalized;float kn=2f*(k1.x*nx+k1.y*ny+k1.z*nz);
+                return new Vector3(k1.x*kn-nx,k1.y*kn-ny,k1.z*kn-nz);
+            }
             float vx=ay*bz-az*by,vy=az*bx-ax*bz,vz=ax*by-ay*bx,k=(vx*nx+vy*ny+vz*nz)/(1f+c);
             return new Vector3(nx*c+(vy*nz-vz*ny)+vx*k,ny*c+(vz*nx-vx*nz)+vy*k,nz*c+(vx*ny-vy*nx)+vz*k);
         }
@@ -1447,6 +1299,7 @@ namespace StudioSoftBody
             long started=Stopwatch.GetTimestamp();
             try
             {
+                CloseSeams(mesh,vertices,normals);
                 if(vertices!=null)mesh.Clone.vertices=vertices;
                 if(normals!=null)mesh.Clone.normals=normals;
             }
@@ -1561,7 +1414,7 @@ namespace StudioSoftBody
             finally{collisionTiming.Add(started);}
             if(Near(probe,breastCentre,breastRadius,breastCount,WakeMargin))return true;
             Bounds all=probeRegions[0]; for(int i=1;i<breastCount;i++)all.Encapsulate(probeRegions[i]);
-            boneCapsules.Update(actor,all);
+            boneCapsules.Update(actor,all,Settings.On(SB.OwnArms));
             return NearCapsules(boneCapsules,breastCentre,breastRadius,breastCount,WakeMargin);
         }
         static bool NearCapsules(C2BoneCapsules caps,Vector3[] centres,float[] radii,int count,float margin)
@@ -1705,7 +1558,6 @@ namespace StudioSoftBody
                 Array.Clear(mesh.BoneRevision, 0, mesh.BoneRevision.Length);
                 for (int v = 0; v < mesh.SkinFrame.Length; v++)
                     mesh.SkinFrame[v] = mesh.SkinCheckedRevision[v] = mesh.ValidMapRevision[v] = -1;
-                mesh.NormalBaselineValid=false;
             }
             return ++mesh.PoseRevision;
         }

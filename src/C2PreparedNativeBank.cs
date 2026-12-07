@@ -20,6 +20,7 @@ namespace StudioSoftBody
             internal float Density, Mu, Lambda, Damping;
             internal float[] Rest, SourceBary, SourceFrameOffset, FineBary, FineFrameOffset;
             internal int[] Tets, Pins, SourceTriangles, FineIds, FineTriangles;
+            internal C2VolumeFit Fit; // small volume only: chest wall and inner points
         }
         private readonly Region[] regions;
         private readonly int[] diagnosticTriangles, diagnosticPins, diagnosticNodeTriangle;
@@ -257,13 +258,17 @@ namespace StudioSoftBody
         {
             if (sourceNativeWorld == null || sourceNativeWorld.Length != SourceVertexCount * 3 || output == null || output.Length != NodeCount * 3) return false;
             foreach (Region region in regions)
+            {
                 for (int i = 0; i < region.NodeCount; ++i)
                 {
+                    if (region.Fit != null && region.Fit.Placed[i]) continue;
                     double x, y, z;
                     if (!Evaluate(sourceNativeWorld, 0, region.SourceTriangles, region.SourceBary, region.SourceFrameOffset, i, out x, out y, out z)) return false;
                     int at = (region.Offset + i) * 3;
                     output[at] = (float)x; output[at + 1] = (float)y; output[at + 2] = (float)z;
                 }
+                if (region.Fit != null && !region.Fit.Place(sourceNativeWorld, output, region.Offset)) return false;
+            }
             return true;
         }
         // Writes the complete source layout: untouched rows copy the native pose.

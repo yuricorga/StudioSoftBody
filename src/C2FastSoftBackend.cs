@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
@@ -9,7 +9,6 @@ namespace StudioSoftBody
     {
         readonly string bankPath;
         internal C2FastSoftFactory(string preparedBankPath) { bankPath = preparedBankPath; }
-        internal static int SkinDetail = 1; // breast skin subdivision levels for newly enabled characters
         public IC2DeformationBackend Create(C2DeformationDefinition definition)
         {
             if (!definition.Body) throw new ArgumentException("The breast bank supports the body mesh only; garments stay native");
@@ -22,8 +21,8 @@ namespace StudioSoftBody
     // reason for the soft body not to run.
     internal sealed class C2FastSoftRefinedFactory : IC2RefinedDeformationFactory
     {
-        readonly C2FastSoftFactory inner; readonly string bankPath;
-        internal C2FastSoftRefinedFactory(string preparedBankPath) { bankPath = preparedBankPath; inner = new C2FastSoftFactory(preparedBankPath); }
+        readonly C2FastSoftFactory inner; readonly string bankPath; readonly int levels; // of subdivision
+        internal C2FastSoftRefinedFactory(string preparedBankPath, int skinDetail) { levels = Math.Max(0, Math.Min(2, skinDetail)); bankPath = preparedBankPath; inner = new C2FastSoftFactory(preparedBankPath); }
         public IC2DeformationBackend Create(C2DeformationDefinition definition) { return inner.Create(definition); }
 
         static readonly object cacheGate = new object();
@@ -32,7 +31,6 @@ namespace StudioSoftBody
 
         public C2RefinedRenderLayout PrepareRenderLayout(C2DeformationDefinition source)
         {
-            int levels = C2FastSoftFactory.SkinDetail;
             if (source == null || !source.Body || levels <= 0) return null;
             try
             {
@@ -79,10 +77,9 @@ namespace StudioSoftBody
     {
         internal static int SubstepHz = 480;
         internal static float Friction = .35f, SkinMargin = .0025f, VolumeStiffness = 1f;
-        internal static float BulkFreedom = .95f;
-        // Simulate only on contact: deformation-only dynamics, and the host sleeps while resting.
-        internal static bool ContactOnly = true;
-        internal static bool BreastCollision = true; // left and right breast meet instead of overlapping where something presses them
+        SBSettings settings = SBSettings.Default; // worker: the character's settings, as its last frame brought them
+        // For the panel: litres of one breast (0: not measured yet), which volume, and time of the last step.
+        internal volatile float Litres, Milliseconds; internal volatile bool Small;
         internal const float RestDistance = .0005f, RestSpeed = .01f;
         volatile bool resting;
         public bool Resting { get { return resting; } }
@@ -105,13 +102,18 @@ namespace StudioSoftBody
         // worker-owned
         C2PreparedNativeBank bank;
         C2FastSoftSolver solver;
+        // Small breasts use a lighter volume made for them (C2VolumeFit), with firmer settings to match it.
+        internal static float SmallFrequency = 3f, SmallElasticity = 2f, SmallFreedom = .3f, SmallContact = .3f, SmallPull = 1.5f;
+        internal static int SmallPasses = 8; // its points are far apart for the size of the breast: without this the skin shows facets
+        C2PreparedNativeBank largeBank, smallBank; bool small, sizeKnown, smallWanted, smallFailed;
+        int[] paintOf, paintTo, domainIds; float[] paintElasticity, paintDamping;
         readonly C2FastSoftParams parameters = new C2FastSoftParams();
         readonly C2FastColliders colliders = new C2FastColliders();
         float[] refs;
         readonly float[][] outputs = new float[3][];
         int outputIndex;
         double lastTime = double.NaN;
-        long lastMutation = -1; int weightAge;
+        long lastMutation = -1; int weightAge; float[] lastElasticityMap, lastDampingMap;
         int[] remap = new int[1];
         // Distance grids for rigid props, keyed by the exporter's immutable vertex array.
         static readonly object sdfGate = new object();
@@ -201,8 +203,8 @@ namespace StudioSoftBody
                     C2MaterialProfile.RegisterBank(bankPath, hash, bankSource, bank.NodeCount);
                 }
                 solver = new C2FastSoftSolver(bank.SolverRegions(), bank.NodeCount, Parallel);
-                refs = new float[bank.NodeCount * 3];
-                int[] domain = bank.SimulatedSourceVertexIds();
+                refs = new float[bank.NodeCount * 3]; largeBank = bank;
+                int[] domain = domainIds = bank.SimulatedSourceVertexIds();
                 skinNodes = bank.SimulatedSourceVertexNodes(domain);
                 PrepareRenderRows(domain, skinNodes);
                 lock (gate) if (!disposed) simulatedSourceVertexIds = domain;
@@ -235,6 +237,63 @@ namespace StudioSoftBody
             finally { if (solver != null) solver.Dispose(); }
         }
 
+        // Once, when a character starts (or is reset): which volume fits the size of the breasts.
+        void ChooseVolume(float[] body)
+        {
+            sizeKnown = true; smallWanted = settings.On(SB.SmallVolume);
+            float[] large = new float[largeBank.NodeCount * 3];
+            if (!largeBank.TryBindNodesInto(body, large)) { sizeKnown = false; return; }
+            float litres = largeBank.Litres(large); Litres = litres;
+            bool use = smallWanted && !smallFailed && litres < (small ? C2PreparedNativeBank.LargeAbove : C2PreparedNativeBank.SmallBelow);
+            if (use == small) return;
+            C2PreparedNativeBank next = largeBank; int[] of = null, to = null;
+            if (use)
+                try
+                {
+                    if (smallBank == null)
+                    {
+                        C2PreparedNativeBank loaded = C2PreparedNativeBank.LoadSmall(C2NativeRuntime.ReadResource(C2PreparedNativeBank.SmallResource, 4 << 20));
+                        if (definition.BindVertices.Length != loaded.SourceVertexCount * 3 || C2PreparedNativeBank.SourceIdentity(definition) != loaded.SourceGeometryHash)
+                        {
+                            string why; loaded = loaded.RemapToSource(definition, out why);
+                            if (loaded == null) throw new InvalidOperationException(why);
+                        }
+                        int[] ids = loaded.SimulatedSourceVertexIds(); bool same = ids.Length == domainIds.Length;
+                        for (int i = 0; same && i < ids.Length; ++i) same = ids[i] == domainIds[i];
+                        if (!same) throw new InvalidOperationException("it covers other skin");
+                        smallBank = loaded;
+                    }
+                    next = smallBank; float[] mine = new float[next.NodeCount * 3];
+                    if (!next.TryBindNodesInto(body, mine)) throw new InvalidOperationException("it does not fit this pose");
+                    of = next.Nearest(mine, largeBank, large); to = largeBank.Nearest(large, next, mine);
+                }
+                catch (Exception error) { smallFailed = true; SBPlugin.LogWarning("Small breast volume off: " + error.Message); if (!small) return; use = false; next = largeBank; of = to = null; }
+            C2FastSoftSolver made = new C2FastSoftSolver(next.SolverRegions(), next.NodeCount, Parallel), old = solver;
+            int[] nodes = next.SimulatedSourceVertexNodes(domainIds);
+            bank = next; solver = made; small = Small = use; paintOf = of; paintTo = to; refs = new float[next.NodeCount * 3]; lastMutation = -1; lastTime = double.NaN;
+            parameters.ElasticityWeights = parameters.DampingWeights = null;
+            skinNodes = nodes; PrepareRowNodes(domainIds, nodes);
+            for (int i = 0; i < debugNodes.Length; ++i) debugNodes[i] = debugRefs[i] = null;
+            old.Dispose();
+            SBPlugin.LogInfo(string.Format("{0}: breasts of {1:F2} l, {2} volume ({3} points)", definition.SourceName, litres, use ? "small" : "large", next.NodeCount));
+        }
+        // The painted map for the volume in use: the character's own or the shared one, both with
+        // one value per point of the large volume. target is this worker's own array.
+        float[] Painted(bool elastic, ref float[] map, float[] target)
+        {
+            int count = bank.NodeCount; float[] own = elastic ? settings.ElasticityMap : settings.DampingMap;
+            if (own != null && own.Length != largeBank.NodeCount) own = null;
+            if (own == null)
+            {
+                if (paintOf == null) return C2MaterialProfile.CopyWeightsInto(elastic, target, count);
+                own = C2MaterialProfile.CopyWeightsInto(elastic, map, largeBank.NodeCount); if (own == null) return null;
+                map = own;
+            }
+            if (target == null || target.Length != count) target = new float[count];
+            for (int i = 0; i < count; ++i) target[i] = own[paintOf == null ? i : paintOf[i]];
+            return target;
+        }
+
         C2DeformationOutput Process(C2DeformationInput input, bool reset, bool paused, bool diag)
         {
             string setupFailure; lock (gate) setupFailure = failure;
@@ -242,9 +301,11 @@ namespace StudioSoftBody
                 return new C2DeformationOutput(input.Instance, input.Generation, input.Sequence, C2DeformationCoordinates.SubmittedWorldPositions,
                     null, false, setupFailure.Length != 0 ? "fast solver unavailable: " + setupFailure : "fast solver loading", 0);
             long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            settings = input.Settings;
             try
             {
-                if (reset) { solver.Reset(); lastTime = double.NaN; }
+                if (reset) { solver.Reset(); lastTime = double.NaN; sizeKnown = false; }
+                if (!sizeKnown || smallWanted != settings.On(SB.SmallVolume)) ChooseVolume(input.NativeWorldPositions);
                 if (!bank.TryBindNodesInto(input.NativeWorldPositions, refs))
                     return Fail(input, "native pose could not drive the breast nodes");
                 float dt = double.IsNaN(lastTime) ? input.Dt : (float)(input.Time - lastTime);
@@ -280,6 +341,7 @@ namespace StudioSoftBody
                 }
                 if (!bank.TryTransferInto(input.NativeWorldPositions, refs, solver.Positions, sourceOut))
                 { solver.Reset(); return Fail(input, "solver produced an invalid shape; reset to the animated pose"); }
+                if (SmoothEdge && skinEdge != null) skinEdge.Apply(input.NativeWorldPositions, sourceOut);
                 if (colliders.SdfCount > 0 && !paused) ProjectSkin(sourceOut);
                 // Hands and bodies: no skin vertex inside or just over a capsule.
                 if (colliders.CapsuleCount > 0 && !paused && C2FastSoftSolver.CapsuleOneSided)
@@ -291,7 +353,7 @@ namespace StudioSoftBody
                 }
                 if (!paused) FinishSkin(output, renderNative);
                 else if (layout != null) C2BreastSubdivision.Expand(layout, renderNative, output);
-                double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency; Milliseconds = (float)ms;
                 if (diag)
                 {
                     // Three rotating node buffers: the main thread reads the newest frame;
@@ -304,7 +366,7 @@ namespace StudioSoftBody
                     Array.Copy(solver.Positions, nodes, nodes.Length);
                     C2DeformationDebugFrame frame = new C2DeformationDebugFrame(nodes, bank.DiagnosticTriangles, bank.DiagnosticPins,
                         input.CollisionSnapshot, paused ? "fast solver paused" : "fast solver", !paused, input.Time, 0, input.Sequence);
-                    frame.ReferenceNodes = nodeRefs;
+                    frame.ReferenceNodes = nodeRefs; frame.PaintOf = paintOf; frame.PaintTo = paintTo;
                     frame.SolverCapsuleCount = colliders.CapsuleCount; frame.SolverCapsules = Copy(colliders.Capsules, colliders.CapsuleCount * 7);
                     frame.SolverSphereCount = colliders.SphereCount; frame.SolverSpheres = Copy(colliders.Spheres, colliders.SphereCount * 4);
                     frame.SolverMouthCount = colliders.MouthCount; frame.SolverMouths = Copy(colliders.Mouths, colliders.MouthCount * 7);
@@ -353,23 +415,23 @@ namespace StudioSoftBody
         void ReadParameters()
         {
             C2FastSoftParams p = parameters;
-            p.GoalFrequency = C2MaterialProfile.WiggleFrequency;
-            p.GoalDampingRatio = C2MaterialProfile.WiggleDamping;
-            p.Support = C2MaterialProfile.SupportStrength;
-            p.CoreSupport = C2MaterialProfile.CoreSupport;
-            p.Elasticity = C2MaterialProfile.Elasticity;
-            p.DampingRate = C2MaterialProfile.DampingRate;
-            p.GravityScale = C2MaterialProfile.GravityScale;
-            p.MaxDeviation = Math.Max(.03f, 2f * C2MaterialProfile.DeformationLimit);
-            p.DeformationOnly = ContactOnly; p.Separation = BreastCollision && C2MaterialProfile.SeparationEnabled;
-            p.SeparationGap = C2MaterialProfile.SeparationGap; p.SeparationStrength = C2MaterialProfile.SeparationStrength;
-            p.BulkFreedom = BulkFreedom; p.SubstepHz = SubstepHz; p.Friction = Friction; p.SkinMargin = SkinMargin; p.VolumeStiffness = VolumeStiffness;
+            SBSettings c = settings;
+            p.GoalFrequency = c[SB.Frequency]; p.GoalDampingRatio = c[SB.Settling];
+            p.Support = c[SB.Support]; p.CoreSupport = c[SB.Core];
+            p.Elasticity = c[SB.Elasticity]; p.DampingRate = c[SB.Damping]; p.GravityScale = c[SB.Gravity];
+            p.MaxDeviation = Math.Max(.03f, 2f * c[SB.Limit]);
+            p.DeformationOnly = c.On(SB.ContactOnly); p.Separation = c.On(SB.Separation);
+            p.SeparationGap = c[SB.SeparationGap]; p.SeparationStrength = c[SB.SeparationStrength];
+            p.PropGrip = c[SB.PropGrip]; p.SmoothFolds = c.On(SB.SmoothDents);
+            p.BulkFreedom = c[SB.Bulk]; p.SubstepHz = SubstepHz; p.Friction = Friction; p.SkinMargin = SkinMargin; p.VolumeStiffness = VolumeStiffness;
+            if (small) { p.GoalFrequency *= SmallFrequency; p.BulkFreedom *= SmallFreedom; p.Elasticity *= p.DeformationOnly ? SmallContact : SmallElasticity; }
+            p.MouthScale = small ? SmallPull : 1f; p.HeldElasticity = small && !p.DeformationOnly ? SmallContact / SmallElasticity : 1f;
             long mutation = C2MaterialProfile.Mutation;
-            if (mutation != lastMutation || ++weightAge > 30)
+            if (mutation != lastMutation || !ReferenceEquals(c.ElasticityMap, lastElasticityMap) || !ReferenceEquals(c.DampingMap, lastDampingMap) || ++weightAge > 30)
             {
-                lastMutation = mutation; weightAge = 0;
-                p.ElasticityWeights = C2MaterialProfile.CopyWeightsInto(true, p.ElasticityWeights, bank.NodeCount);
-                p.DampingWeights = C2MaterialProfile.CopyWeightsInto(false, p.DampingWeights, bank.NodeCount);
+                lastMutation = mutation; lastElasticityMap = c.ElasticityMap; lastDampingMap = c.DampingMap; weightAge = 0;
+                p.ElasticityWeights = Painted(true, ref paintElasticity, p.ElasticityWeights);
+                p.DampingWeights = Painted(false, ref paintDamping, p.DampingWeights);
             }
         }
 
@@ -506,18 +568,18 @@ namespace StudioSoftBody
         // Render rows: with breast skin detail (definition.RenderLayout) the output has the
         // subdivided rows after the body's own. addedIds/addedNodes: the new skin rows and the
         // solver node standing in for each; rowNodes: node of every render row (-1: not skin).
-        internal static bool SmoothDents = true;
         C2RefinedRenderLayout layout; int renderRows;
         int[] addedIds, addedNodes, rowNodes;
-        int[] movableRows;      // render rows the solve can change: breast skin and the added detail rows
+        int[] movableRows;      // render rows the solve can change: breast skin, the band past its edge and the added detail rows
+        int[] skinRows;         // the same without that band
+        internal static bool SmoothEdge = true;
+        C2SkinEdge skinEdge;
         C2SkinSmooth smoother;
         float[] sourceScratch;
 
-        void PrepareRenderRows(int[] ids, int[] nodes)
+        void PrepareRowNodes(int[] ids, int[] nodes)
         {
-            layout = definition.RenderLayout as C2RefinedRenderLayout;
             int sourceRows = definition.BindVertices.Length / 3;
-            renderRows = layout != null ? layout.RenderCount : sourceRows;
             rowNodes = new int[renderRows]; for (int i = 0; i < renderRows; ++i) rowNodes[i] = -1;
             for (int q = 0; q < ids.Length; ++q) if (ids[q] >= 0 && ids[q] < sourceRows) rowNodes[ids[q]] = nodes[q];
             var ai = new System.Collections.Generic.List<int>(); var an = new System.Collections.Generic.List<int>();
@@ -531,13 +593,28 @@ namespace StudioSoftBody
                 }
             }
             addedIds = ai.ToArray(); addedNodes = an.ToArray();
+        }
+        void PrepareRenderRows(int[] ids, int[] nodes)
+        {
+            layout = definition.RenderLayout as C2RefinedRenderLayout;
+            int sourceRows = definition.BindVertices.Length / 3;
+            renderRows = layout != null ? layout.RenderCount : sourceRows;
+            PrepareRowNodes(ids, nodes);
             {
                 bool[] movable = new bool[renderRows];
                 for (int q = 0; q < ids.Length; ++q) if (ids[q] >= 0 && ids[q] < renderRows) movable[ids[q]] = true;
                 for (int r = sourceRows; r < renderRows; ++r) movable[r] = true;
                 var list = new System.Collections.Generic.List<int>();
                 for (int r = 0; r < renderRows; ++r) if (movable[r]) list.Add(r);
-                movableRows = list.ToArray();
+                movableRows = skinRows = list.ToArray();
+                try { skinEdge = definition.Body ? C2SkinEdge.Build(definition.BindVertices, definition.Triangles, ids) : null; }
+                catch (Exception error) { skinEdge = null; SBPlugin.LogWarning("Breast edge smoothing off: " + error.Message); }
+                if (skinEdge != null)
+                {
+                    foreach (int r in skinEdge.OuterRows) movable[r] = true;
+                    list.Clear(); for (int r = 0; r < renderRows; ++r) if (movable[r]) list.Add(r);
+                    movableRows = list.ToArray();
+                }
             }
             bool[] skin = new bool[renderRows]; for (int i = 0; i < renderRows; ++i) skin[i] = rowNodes[i] >= 0;
             float[] bind = definition.BindVertices;
@@ -555,6 +632,7 @@ namespace StudioSoftBody
         // A crushed areola can face any way: the nipple turns with it at most this far (radians),
         // and pressed flat it keeps at least this share of its height above the areola.
         internal static float NippleMaxTurn = .45f, NippleMinHeight = .3f;
+        int[] nipMixed; float[] nipPart, nipBefore; // mixed rows with their three corners; each corner's nipple share; corners before the step
         int[][] nipRows, nipRing, nipPatch; // nipple rows; rows around its base; areola triangles next to it
         void PrepareNipples(int sourceRows)
         {
@@ -604,6 +682,22 @@ namespace StudioSoftBody
                 rows.Add(nip.ToArray()); rings.Add(rr); patches.Add(patch.ToArray());
             }
             if (rows.Count > 0) { nipRows = rows.ToArray(); nipRing = rings.ToArray(); nipPatch = patches.ToArray(); }
+            // Subdivided rows on a face between nipple and areola: part nipple, part areola.
+            nipMixed = null; nipPart = null;
+            if (nipRows != null && layout != null)
+            {
+                var mixed = new System.Collections.Generic.List<int>(); var part = new System.Collections.Generic.List<float>();
+                int[] tri = layout.SourceTriangles; float[] bary = layout.SourceBarycentric;
+                for (int r = sourceRows; r < renderRows; ++r)
+                {
+                    if (side[r] != 0) continue;
+                    int at = (r - sourceRows) * 3; float w0 = 0, w1 = 0, w2 = 0;
+                    if (sides[tri[at]] != 0) w0 = bary[at]; if (sides[tri[at + 1]] != 0) w1 = bary[at + 1]; if (sides[tri[at + 2]] != 0) w2 = bary[at + 2];
+                    if (w0 + w1 + w2 <= 1e-6f) continue;
+                    mixed.Add(r); mixed.Add(tri[at]); mixed.Add(tri[at + 1]); mixed.Add(tri[at + 2]); part.Add(w0); part.Add(w1); part.Add(w2);
+                }
+                if (part.Count > 0) { nipMixed = mixed.ToArray(); nipPart = part.ToArray(); nipBefore = new float[part.Count * 3]; }
+            }
             // Check that only the nipple itself is firm: its width against the ring around it.
             for (int k = 0; k < rows.Count; ++k)
             {
@@ -775,14 +869,27 @@ namespace StudioSoftBody
                 if (colliders.CapsuleCount > 0 && C2FastSoftSolver.CapsuleOneSided)
                     solver.ProjectSkinOnCapsules(output, addedIds, addedNodes, colliders, Math.Max(0f, SkinMargin) * .5f, addedIds.Length);
             }
-            if (SmoothDents && smoother != null && (colliders.CapsuleCount > 0 || colliders.SdfCount > 0))
-                smoother.Apply(output, renderNative, rowNodes, delegate(float[] o, int[] pi, int[] pn, int pc)
+            bool pressed = colliders.CapsuleCount > 0 || colliders.SdfCount > 0;
+            if (settings.On(SB.SmoothDents) && smoother != null && (small || pressed))
+            {
+                C2SkinSmooth.Projector push = delegate(float[] o, int[] pi, int[] pn, int pc)
                 {
                     if (colliders.SdfCount > 0) ProjectSkin(o, pi, pn, pc);
                     if (colliders.CapsuleCount > 0 && C2FastSoftSolver.CapsuleOneSided) solver.ProjectSkinOnCapsules(o, pi, pn, colliders, Math.Max(0f, SkinMargin) * .5f, pc);
-                });
-            solver.ProjectOnPeer(output, movableRows);
+                };
+                if (small) smoother.ApplyWide(output, renderNative, rowNodes, pressed ? push : null, SmallPasses);
+                else smoother.Apply(output, renderNative, rowNodes, push);
+            }
+            solver.ProjectOnPeer(output, skinRows);
+            if (nipMixed != null) for (int k = 0; k < nipPart.Length; ++k) { int c = nipMixed[k / 3 * 4 + 1 + k % 3] * 3; nipBefore[k * 3] = output[c]; nipBefore[k * 3 + 1] = output[c + 1]; nipBefore[k * 3 + 2] = output[c + 2]; }
             FirmNipples(output, renderNative);
+            // Rows between nipple and areola follow the nipple by their share of it.
+            if (nipMixed != null) for (int k = 0; k < nipPart.Length; ++k)
+            {
+                float w = nipPart[k]; if (w == 0) continue;
+                int r = nipMixed[k / 3 * 4] * 3, c = nipMixed[k / 3 * 4 + 1 + k % 3] * 3;
+                output[r] += w * (output[c] - nipBefore[k * 3]); output[r + 1] += w * (output[c + 1] - nipBefore[k * 3 + 1]); output[r + 2] += w * (output[c + 2] - nipBefore[k * 3 + 2]);
+            }
         }
 
         void ProjectSkin(float[] output)

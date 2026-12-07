@@ -6,6 +6,7 @@ using BepInEx;
 using BepInEx.Bootstrap;
 using BepInEx.Configuration;
 using KKAPI.Studio;
+using KKAPI.Studio.SaveLoad;
 using Studio;
 using UnityEngine;
 
@@ -14,28 +15,27 @@ namespace StudioSoftBody
     [BepInPlugin(Guid,"Studio Soft Body",Version)]
     [BepInProcess("CharaStudio")]
     [BepInDependency("marco.kkapi")]
+    [BepInDependency("com.bepis.bepinex.extendedsave")]
     [DefaultExecutionOrder(21000)]
     public sealed class SBPlugin : BaseUnityPlugin
     {
-        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.4.8";
+        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.4.9";
         internal static SBPlugin Instance;
         // Main thread only.
         internal static void LogInfo(string message){SBPlugin p=Instance;if(p!=null){p.Logger.LogInfo(message);p.Note(message);}}
         internal static void LogWarning(string message){SBPlugin p=Instance;if(p!=null){p.Logger.LogWarning(message);p.Note(message);}}
         ConfigEntry<KeyboardShortcut> shortcut;
         ConfigEntry<bool> diagnosticMode,diagnosticMesh,diagnosticPins,diagnosticColliders;
-        ConfigEntry<float> liveDamping,liveElasticity,liveGravity,liveSupport,liveCoreSupport,liveBulkFreedom;
-        ConfigEntry<float> liveWiggleFrequency,liveWiggleDamping,liveDeformationLimit;
-        ConfigEntry<bool> gentleSeparation,softVolume;
+        ConfigEntry<bool> softVolume;
+        // Global settings are config entries; a character's own ones are kept here and in the scene.
+        internal readonly SBStore Store=new SBStore();
+        readonly Action<float>[] setGlobal=new Action<float>[(int)SB.Count];
         // Read by the panel, which shows them as plain options.
-        internal ConfigEntry<float> propGrip; internal ConfigEntry<bool> contactOnly, characterCapsules, breastCollision, garmentsFollow, handsReachBreasts, smoothDents, ownArms, mouthContact, mouthSuctionOn;
-        internal ConfigEntry<float> mouthSuction;
-        internal ConfigEntry<int> skinDetail;
+        internal ConfigEntry<bool> characterCapsules,mouthContact;
         internal ConfigEntry<bool> panelDescriptions;
         internal ConfigEntry<float> panelOpacity;
         // Not saved: every Studio session starts with the panel closed.
         bool panelVisible;
-        ConfigEntry<float> separationGap,separationStrength;
         SBPanel panel;
         C2SkinContact contact;
         C2Environment world;
@@ -46,7 +46,7 @@ namespace StudioSoftBody
         {
             internal OCIChar Actor;
             internal Transform Root;
-            internal int ActorId,Slot;
+            internal int ActorId,Slot,Detail;
             internal C2Environment World;
             internal C2SkinContact Contact;
             internal C2BustColliderFilter BustColliders;
@@ -92,19 +92,36 @@ namespace StudioSoftBody
         internal bool DiagnosticShowMesh {get{return diagnosticMesh.Value;}set{diagnosticMesh.Value=value;}}
         internal bool DiagnosticShowPins {get{return diagnosticPins.Value;}set{diagnosticPins.Value=value;}}
         internal bool DiagnosticShowColliders {get{return diagnosticColliders.Value;}set{diagnosticColliders.Value=value;}}
-        internal bool ContactOnly {get{return contactOnly.Value;}set{contactOnly.Value=value;}}
-        internal float LiveDamping {get{return C2MaterialProfile.DampingRate;}set{C2MaterialProfile.DampingRate=value;liveDamping.Value=C2MaterialProfile.DampingRate;}}
-        internal float LiveElasticity {get{return C2MaterialProfile.Elasticity;}set{C2MaterialProfile.Elasticity=value;liveElasticity.Value=C2MaterialProfile.Elasticity;}}
-        internal float LiveGravity {get{return C2MaterialProfile.GravityScale;}set{C2MaterialProfile.GravityScale=value;liveGravity.Value=C2MaterialProfile.GravityScale;}}
-        internal float LiveSupport {get{return C2MaterialProfile.SupportStrength;}set{C2MaterialProfile.SupportStrength=value;liveSupport.Value=C2MaterialProfile.SupportStrength;}}
-        internal float LiveBulkFreedom {get{return C2FastSoftBackend.BulkFreedom;}set{C2FastSoftBackend.BulkFreedom=Mathf.Clamp(value,0f,.95f);liveBulkFreedom.Value=C2FastSoftBackend.BulkFreedom;}}
-        internal float LiveCoreSupport {get{return C2MaterialProfile.CoreSupport;}set{C2MaterialProfile.CoreSupport=value;liveCoreSupport.Value=C2MaterialProfile.CoreSupport;}}
-        internal float LiveWiggleFrequency {get{return C2MaterialProfile.WiggleFrequency;}set{C2MaterialProfile.WiggleFrequency=value;liveWiggleFrequency.Value=C2MaterialProfile.WiggleFrequency;}}
-        internal float LiveWiggleDamping {get{return C2MaterialProfile.WiggleDamping;}set{C2MaterialProfile.WiggleDamping=value;liveWiggleDamping.Value=C2MaterialProfile.WiggleDamping;}}
-        internal float LiveDeformationLimit {get{return C2MaterialProfile.DeformationLimit*1000f;}set{C2MaterialProfile.DeformationLimit=value*.001f;liveDeformationLimit.Value=C2MaterialProfile.DeformationLimit;}}
-        internal bool GentleSeparation {get{return C2MaterialProfile.SeparationEnabled;}set{C2MaterialProfile.SeparationEnabled=value;gentleSeparation.Value=value;}}
-        internal float SeparationGap {get{return C2MaterialProfile.SeparationGap*1000f;}set{C2MaterialProfile.SeparationGap=value*.001f;separationGap.Value=C2MaterialProfile.SeparationGap;}}
-        internal float SeparationStrength {get{return C2MaterialProfile.SeparationStrength;}set{C2MaterialProfile.SeparationStrength=value;separationStrength.Value=C2MaterialProfile.SeparationStrength;}}
+        // actor null: the global setting.
+        internal float Get(OCIChar of,SB setting){return Store.Get(of,setting);}
+        internal void Set(OCIChar of,SB setting,float value)
+        {
+            if(of!=null){Store.Edit(of).Set(setting,value);return;}
+            setGlobal[(int)setting](SBField.All[(int)setting].Clamp(value));
+        }
+        void Global(SB setting,ConfigEntry<float> entry)
+        {
+            setGlobal[(int)setting]=delegate(float v){entry.Value=v;};Action apply=delegate{Store.SetGlobal(setting,entry.Value);Mirror();};
+            Store.SetGlobal(setting,entry.Value);entry.SettingChanged+=delegate{apply();};
+        }
+        void Global(SB setting,ConfigEntry<bool> entry)
+        {
+            setGlobal[(int)setting]=delegate(float v){entry.Value=v>.5f;};
+            Store.SetGlobal(setting,entry.Value?1f:0f);entry.SettingChanged+=delegate{Store.SetGlobal(setting,entry.Value?1f:0f);Mirror();};
+        }
+        void Global(SB setting,ConfigEntry<int> entry)
+        {
+            setGlobal[(int)setting]=delegate(float v){entry.Value=Mathf.RoundToInt(v);};
+            Store.SetGlobal(setting,entry.Value);entry.SettingChanged+=delegate{Store.SetGlobal(setting,entry.Value);};
+        }
+        // The shared paint file also carries the global sliders, for older versions of the plugin.
+        void Mirror()
+        {
+            C2MaterialProfile.DampingRate=Store.Global(SB.Damping);C2MaterialProfile.Elasticity=Store.Global(SB.Elasticity);
+            C2MaterialProfile.GravityScale=Store.Global(SB.Gravity);C2MaterialProfile.SupportStrength=Store.Global(SB.Support);C2MaterialProfile.CoreSupport=Store.Global(SB.Core);
+            C2MaterialProfile.WiggleFrequency=Store.Global(SB.Frequency);C2MaterialProfile.WiggleDamping=Store.Global(SB.Settling);C2MaterialProfile.DeformationLimit=Store.Global(SB.Limit);
+            C2MaterialProfile.SeparationEnabled=Store.Global(SB.Separation)>.5f;C2MaterialProfile.SeparationGap=Store.Global(SB.SeparationGap);C2MaterialProfile.SeparationStrength=Store.Global(SB.SeparationStrength);
+        }
         internal bool PaintMode
         {
             get{return paintMode;}
@@ -112,19 +129,22 @@ namespace StudioSoftBody
             {
                 paintMode=value&&IsActive&&SBInputGuard.Ready;
                 if(paintMode){DiagnosticMode=true;DiagnosticShowMesh=true;}
-                else if(materialBrush!=null)materialBrush.Tick(null,false,false,paintRadius,paintTarget,paintStrength,true);
+                else if(materialBrush!=null)materialBrush.Tick(null,false,false,paintRadius,paintTarget,paintStrength,true,null);
             }
         }
         internal bool PaintElasticity {get{return paintElasticity;}set{paintElasticity=value;paintTarget=value?1f:.5f;}}
         internal float PaintRadius {get{return paintRadius;}set{paintRadius=Mathf.Clamp(value,.005f,.15f);}}
         internal float PaintTarget {get{return paintTarget;}set{paintTarget=Mathf.Clamp(value,paintElasticity?.1f:0f,paintElasticity?2f:1f);}}
         internal float PaintStrength {get{return paintStrength;}set{paintStrength=Mathf.Clamp(value,.1f,8f);}}
-        internal string MaterialLine {get{return "Shared material / both actors: "+C2MaterialProfile.Status+(String.IsNullOrEmpty(authoringStatus)?"":"; "+authoringStatus);}}
+        internal string MaterialLine {get{return C2MaterialProfile.Status+(String.IsNullOrEmpty(authoringStatus)?"":"; "+authoringStatus);}}
         internal string PaintLine {get{return (IsActive&&materialBrush!=null?materialBrush.Status:"Enable a character before painting.")+
             (String.IsNullOrEmpty(authoringStatus)?"":" "+authoringStatus);}}
         internal string DiagnosticLine {get{return (contact==null?"Enable a character to inspect the simulation.":contact.DiagnosticLine);}}
         internal string SkinSummary {get{return contact==null?"Prepared bank coverage: breasts. Other body regions are not validated.":contact.Summary;}}
-        internal void FillPaint(){if(IsActive)C2MaterialProfile.Fill(paintTarget,paintElasticity);}
+        // The character the brush paints for (its own map), or null for the shared map.
+        internal OCIChar PaintFor;
+        internal void FillPaint()
+        {if(!IsActive)return;if(PaintFor!=null)C2MaterialProfile.Fill(Store.Edit(PaintFor),paintTarget,paintElasticity);else C2MaterialProfile.Fill(paintTarget,paintElasticity);}
         internal void SavePaint(){C2MaterialProfile.Save();}
         internal void DiagnosticStep(){if(DiagnosticMode&&diagnosticPaused&&diagnosticStepRequest<int.MaxValue)diagnosticStepRequest++;}
         internal void RestartInspection(){if(IsActive)RebuildCurrent("Scene simulation restarted together.");}
@@ -160,36 +180,16 @@ namespace StudioSoftBody
             mouthContact=Config.Bind("Solver","Mouths",true,"Another character's face, lips and open mouth touch the breasts with their real shape, following every expression (teeth and tongue do not touch): a nipple can go between the lips and into an open mouth. Off: the whole head is one round shape. Applies immediately.");
             C2BoneCapsules.MouthContact=mouthContact.Value;
             mouthContact.SettingChanged+=delegate{C2BoneCapsules.MouthContact=mouthContact.Value;};
-            mouthSuctionOn=Config.Bind("Solver","Mouth suction on",true,"A mouth on the breast gently draws the skin in front of the lips into it (sucking). Off: the mouth only touches. Applies immediately.");
-            mouthSuction=Config.Bind("Solver","Mouth suction strength",.5f,new ConfigDescription("How strongly the mouth draws the skin in, when mouth suction is on. Applies immediately.",new AcceptableValueRange<float>(0f,1f)));
-            System.Action applySuction=delegate{C2BoneCapsules.MouthSuction=mouthSuctionOn.Value?mouthSuction.Value:0f;};
-            applySuction();
-            mouthSuctionOn.SettingChanged+=delegate{applySuction();};
-            mouthSuction.SettingChanged+=delegate{applySuction();};
-            ownArms=Config.Bind("Solver","Her own arms touch her breasts",true,"Her forearms and upper arms (below the shoulder) press her breasts like her hands do: arms squeezing them together, a forearm resting across or under them. Off: only her hands and fingers touch them. Applies immediately.");
-            C2BoneCapsules.OwnArms=ownArms.Value;
-            ownArms.SettingChanged+=delegate{C2BoneCapsules.OwnArms=ownArms.Value;};
-            breastCollision=Config.Bind("Solver","Breasts collide with each other",true,"Where something presses the breasts (hands squeezing, a shaft between them), the left and right breast meet instead of passing into each other. Away from contact their natural shape is left as it is. With two characters simulated it turns off by itself (turning it on there asks first). Applies immediately.");
-            ApplyBreastCollision();
-            breastCollision.SettingChanged+=delegate{ApplyBreastCollision();};
-            garmentsFollow=Config.Bind("Solver","Clothes follow the skin",true,"Her own tops, bras and other clothes over the breasts move with the soft skin: a press dents the top, a squeeze squeezes it. Cloth more than 3.5 cm from the skin is left as it is. Off: clothes keep their native shape. Applies immediately.");
-            C2SoftMeshContact.GarmentsFollow=garmentsFollow.Value;
-            garmentsFollow.SettingChanged+=delegate{C2SoftMeshContact.GarmentsFollow=garmentsFollow.Value;};
-            contactOnly=Config.Bind("Solver","Simulate only on contact",true,"Rest mode: the soft body runs only while something touches the breasts (her hands, another character, an item or a surface). Otherwise nothing is captured or simulated and the native breast (and any bone physics plugin) is shown. While touching it only deforms: no extra sag, sway or jiggle from her own movement. Applies immediately.");
-            C2FastSoftBackend.ContactOnly=contactOnly.Value;
-            contactOnly.SettingChanged+=delegate{C2FastSoftBackend.ContactOnly=contactOnly.Value;};
-            propGrip=Config.Bind("Solver","Prop grip under pressure",.1f,new ConfigDescription("How strongly firmly pressed skin sticks to a Studio item (0 to 1). Higher: a hard push carries the breast along instead of slipping into it, but rubbing drags the skin more. Light touches always slide. Applies immediately.",new AcceptableValueRange<float>(0f,1f)));
-            C2FastSoftSolver.PropGrip=Mathf.Clamp01(propGrip.Value);
-            propGrip.SettingChanged+=delegate{C2FastSoftSolver.PropGrip=Mathf.Clamp01(propGrip.Value);};
-            handsReachBreasts=Config.Bind("Solver","Hands reach the breasts",true,"Takes hand and arm colliders (for example from KK_Colliders) off the breast bones of enabled characters, so hands are not pushed away before they touch the skin. The soft body handles hands like any other contact. Restored when the character is disabled. Applies immediately.");
-            C2BustColliderFilter.Enabled=handsReachBreasts.Value;
-            handsReachBreasts.SettingChanged+=delegate{C2BustColliderFilter.Enabled=handsReachBreasts.Value;};
-            skinDetail=Config.Bind("Solver","Breast skin detail",1,new ConfigDescription("Subdivides the breast skin of enabled characters, once, so fingers leave their own shape instead of a few flat facets. 0: the body's own mesh. 1: each breast triangle split in four (recommended). 2: split in sixteen (sharpest, costs about 15 ms more per frame). The look at rest and clothes are unchanged. Applies to characters enabled after the change.",new AcceptableValueRange<int>(0,2)));
-            C2FastSoftFactory.SkinDetail=Mathf.Clamp(skinDetail.Value,0,2);
-            skinDetail.SettingChanged+=delegate{C2FastSoftFactory.SkinDetail=Mathf.Clamp(skinDetail.Value,0,2);};
-            smoothDents=Config.Bind("Solver","Smooth dents",true,"Evens out the skin around a pressing hand, so it wraps each finger in a rounded dent instead of spikes and sharp facets. Applies immediately.");
-            C2FastSoftBackend.SmoothDents=smoothDents.Value;
-            smoothDents.SettingChanged+=delegate{C2FastSoftBackend.SmoothDents=smoothDents.Value;};
+            Global(SB.SuctionOn,Config.Bind("Solver","Mouth suction on",true,"A mouth on the breast gently draws the skin in front of the lips into it (sucking). Off: the mouth only touches. Applies immediately."));
+            Global(SB.Suction,Config.Bind("Solver","Mouth suction strength",.5f,new ConfigDescription("How strongly the mouth draws the skin in, when mouth suction is on. Applies immediately.",new AcceptableValueRange<float>(0f,1f))));
+            Global(SB.OwnArms,Config.Bind("Solver","Her own arms touch her breasts",true,"The character's forearms and upper arms (below the shoulder) press the breasts like the hands do: arms squeezing them together, a forearm resting across or under them. Off: only hands and fingers touch them. Applies immediately."));
+            Global(SB.Garments,Config.Bind("Solver","Clothes follow the skin",true,"Her own tops, bras and other clothes over the breasts move with the soft skin: a press dents the top, a squeeze squeezes it. Cloth more than 3.5 cm from the skin is left as it is. Off: clothes keep their native shape. Applies immediately."));
+            Global(SB.ContactOnly,Config.Bind("Solver","Simulate only on contact",true,"Rest mode: the soft body runs only while something touches the breasts (her hands, another character, an item or a surface). Otherwise nothing is captured or simulated and the native breast (and any bone physics plugin) is shown. While touching it only deforms: no extra sag, sway or jiggle from her own movement. Applies immediately."));
+            Global(SB.PropGrip,Config.Bind("Solver","Prop grip under pressure",.1f,new ConfigDescription("How strongly firmly pressed skin sticks to a Studio item (0 to 1). Higher: a hard push carries the breast along instead of slipping into it, but rubbing drags the skin more. Light touches always slide. Applies immediately.",new AcceptableValueRange<float>(0f,1f))));
+            Global(SB.HandsReach,Config.Bind("Solver","Hands reach the breasts",true,"Takes hand and arm colliders (for example from KK_Colliders) off the breast bones of enabled characters, so hands are not pushed away before they touch the skin. The soft body handles hands like any other contact. Restored when the character is disabled. Applies immediately."));
+            Global(SB.SkinDetail,Config.Bind("Solver","Breast skin detail",1,new ConfigDescription("Subdivides the breast skin of enabled characters, once, so fingers leave their own shape instead of a few flat facets. 0: the body's own mesh. 1: each breast triangle split in four (recommended). 2: split in sixteen (sharpest, costs about 15 ms more per frame). The look at rest and clothes are unchanged. Applies immediately (the soft body restarts).",new AcceptableValueRange<int>(0,2))));
+            Global(SB.SmallVolume,Config.Bind("Solver","Small breast volume",true,"Characters with small breasts (under about 1.1 litres each) are simulated with a lighter volume made for that size. It keeps its shape better, folds less when bouncing and takes about half the solver time. Their base feel is also firmer to match; the sliders still work on top. Large breasts are not affected. Applies immediately."));
+            Global(SB.SmoothDents,Config.Bind("Solver","Smooth dents",true,"Evens out the skin around a pressing hand, so it wraps each finger in a rounded dent instead of spikes and sharp facets, and keeps a pressed or lifted breast from folding into sharp ridges. Applies immediately."));
             shortcut=Config.Bind("Interface","Panel shortcut",new KeyboardShortcut(KeyCode.F9),"Show or hide the independent Studio Soft Body panel.");
             panelOpacity=Config.Bind("Interface","Panel opacity",1f,new ConfigDescription("How solid the panel's background is: 1 is solid, lower lets the scene show through. Text stays readable.",new AcceptableValueRange<float>(.2f,1f)));
             panelDescriptions=Config.Bind("Interface","Show descriptions",false,"Print each setting's help under it in the panel. Off: hover a setting's name to read it.");
@@ -197,38 +197,50 @@ namespace StudioSoftBody
             diagnosticMesh=Config.Bind("Inspection","Show simulation mesh",false,"Show solved physics and the native reference mesh.");
             diagnosticPins=Config.Bind("Inspection","Show attachments",false,"Draw attachment vertices.");
             diagnosticColliders=Config.Bind("Inspection","Show contact shapes",false,"Draw admitted collision shapes.");
-            liveDamping=Config.Bind("Skin response","Damping rate",4f,"Velocity damping per second.");
-            liveElasticity=Config.Bind("Skin response","Elasticity",.35f,"Elastic stiffness multiplier.");
-            liveGravity=Config.Bind("Skin response","Gravity scale",1f,"Gravity relative to Earth gravity.");
-            liveSupport=Config.Bind("Skin response","Tissue support",.25f,"Internal tissue support multiplier.");
-            liveCoreSupport=Config.Bind("Skin response","Internal support",.5f,"Load-bearing internal support from zero to three.");
-            liveWiggleFrequency=Config.Bind("Wiggle","Spring return",1.8f,"Inertial support spring frequency in hertz.");
-            liveWiggleDamping=Config.Bind("Wiggle","Settling ratio",.55f,"Inertial support spring damping ratio.");
-            liveDeformationLimit=Config.Bind("Wiggle","Surface deformation",.08f,"Maximum deformation relative to the native reference in metres.");
-            gentleSeparation=Config.Bind("Skin response","Gentle breast separation",true,"Left and right breast do not overlap: where their animated shapes overlap they flatten against each other, and where something presses them together they meet.");
-            separationGap=Config.Bind("Skin response","Separation gap",.005f,"Near-contact spacing in metres.");
-            separationStrength=Config.Bind("Skin response","Separation strength",1f,"How much of the left and right breasts' own overlap (in their animated shape) is taken out: 0 = none, 0.5 and above = all of it.");
+            Global(SB.Damping,Config.Bind("Skin response","Damping rate",4f,"Velocity damping per second."));
+            Global(SB.Elasticity,Config.Bind("Skin response","Elasticity",.35f,"Elastic stiffness multiplier."));
+            Global(SB.Gravity,Config.Bind("Skin response","Gravity scale",.67f,"Gravity relative to Earth gravity."));
+            Global(SB.Support,Config.Bind("Skin response","Tissue support",.25f,"Internal tissue support multiplier."));
+            Global(SB.Core,Config.Bind("Skin response","Internal support",.5f,"Load-bearing internal support from zero to three."));
+            Global(SB.Frequency,Config.Bind("Wiggle","Spring return",1.8f,"Inertial support spring frequency in hertz."));
+            Global(SB.Settling,Config.Bind("Wiggle","Settling ratio",.55f,"Inertial support spring damping ratio."));
+            Global(SB.Limit,Config.Bind("Wiggle","Surface deformation",.08f,"Maximum deformation relative to the native reference in metres."));
+            Global(SB.Separation,Config.Bind("Skin response","Gentle breast separation",true,"Left and right breast do not overlap: where their animated shapes overlap they flatten against each other, and where something presses them together they meet."));
+            Global(SB.SeparationGap,Config.Bind("Skin response","Separation gap",.005f,"Near-contact spacing in metres."));
+            Global(SB.SeparationStrength,Config.Bind("Skin response","Separation strength",1f,"How much of the left and right breasts' own overlap (in their animated shape) is taken out: 0 = none, 0.5 and above = all of it."));
             softVolume=Config.Bind("Skin","Soft volume",true,"Enable the prepared native soft-volume response.");
-            liveBulkFreedom=Config.Bind("Skin response","Whole-breast freedom",.95f,"How freely each breast moves as a whole on its attachment: 0 holds every point in place, 0.95 is loose.");
-            C2FastSoftBackend.BulkFreedom=Mathf.Clamp(liveBulkFreedom.Value,0f,.95f);
+            Global(SB.Bulk,Config.Bind("Skin response","Whole-breast freedom",.95f,"How freely each breast moves as a whole on its attachment: 0 holds every point in place, 0.95 is loose."));
             ConfigEntry<int> responseModel=Config.Bind("Solver","Response model",0,"Soft response the skin settings were tuned for. Older settings move to the current defaults once.");
             if(responseModel.Value<C2MaterialProfile.ResponseModel)
             {
-                liveDamping.Value=4f;liveElasticity.Value=.35f;liveSupport.Value=.25f;liveCoreSupport.Value=.5f;
-                liveWiggleFrequency.Value=1.8f;liveWiggleDamping.Value=.55f;
+                foreach(SB setting in new[]{SB.Damping,SB.Elasticity,SB.Support,SB.Core,SB.Frequency,SB.Settling})Set(null,setting,SBField.All[(int)setting].Default);
                 responseModel.Value=C2MaterialProfile.ResponseModel;
                 Note("Skin response moved to model "+C2MaterialProfile.ResponseModel+": softer defaults, whole-breast motion.");
             }
-            C2MaterialProfile.ConfigureDefaults(liveDamping.Value,liveElasticity.Value);
-            C2MaterialProfile.ConfigureWeightDefaults(liveGravity.Value,liveSupport.Value);
-            C2MaterialProfile.ConfigureCoreDefault(liveCoreSupport.Value);
-            C2MaterialProfile.ConfigureWiggleDefaults(liveWiggleFrequency.Value,liveWiggleDamping.Value,liveDeformationLimit.Value);
-            C2MaterialProfile.ConfigureSeparationDefaults(gentleSeparation.Value,separationGap.Value,separationStrength.Value);
+            ConfigEntry<int> settingsModel=Config.Bind("Solver","Settings model",0,"Where the skin settings are kept. Older versions kept them in the shared paint file; they move here once.");
+            if(settingsModel.Value<1)
+            {
+                MoveOldSettings();
+                settingsModel.Value=1;
+            }
+            Mirror();
+            StudioSaveLoadApi.RegisterExtraBehaviour<SBSceneData>(Guid);
             panel=SBPanel.Create(this);
             materialBrush=gameObject.AddComponent<C2MaterialBrush>();
             SBInputGuard.Install(delegate{return BlocksPointer;},delegate{return BlocksKeyboard;},Logger);
             if(!SBInputGuard.Ready)status=SBInputGuard.Status;
             Note(SBInputGuard.Status);
+        }
+        // Up to 0.4.8 the sliders came from the shared paint file, and "Breasts collide with each
+        // other" and "Gentle breast separation" were two switches for the same thing.
+        void MoveOldSettings()
+        {
+            Dictionary<string,float> saved=C2MaterialProfile.SavedSliders();
+            string[] keys={"elasticity","support_strength","core_support","deformation_limit_m","wiggle_frequency_hz","wiggle_damping","damping_rate","gravity_scale","separation_enabled","separation_gap_m","separation_strength"};
+            SB[] to={SB.Elasticity,SB.Support,SB.Core,SB.Limit,SB.Frequency,SB.Settling,SB.Damping,SB.Gravity,SB.Separation,SB.SeparationGap,SB.SeparationStrength};
+            float value;
+            if(saved!=null)for(int i=0;i<keys.Length;i++)if(saved.TryGetValue(keys[i],out value))Set(null,to[i],value);
+            if(!Config.Bind("Solver","Breasts collide with each other",true,"Not used any more: see Gentle breast separation.").Value)Set(null,SB.Separation,0f);
         }
         // After every plugin is loaded.
         void Start(){if(!closed)C2ShapeEditorCompat.Install(Logger);}
@@ -266,23 +278,26 @@ namespace StudioSoftBody
                 body.Contact.SetPeerSurfaces(peerVertexScratch,peerTriangleScratch);
             }
         }
-        // Breasts collide with each other: the setting is for one simulated character. With two
-        // (or more) it is off unless turned on there (after the warning) for as long as they stay.
+        // Left and right breast meeting: each character's setting, but with two simulated
+        // characters it is off unless allowed there (after the warning) for as long as they stay.
         internal bool multiBreastCollision;
         internal int SimulatedCharacters{get{int n=0;foreach(ActiveBody b in bodies)if(!b.Contact.NoBreastBody)n++;return n;}}
-        internal bool BreastCollisionOn{get{return SimulatedCharacters>=2?multiBreastCollision:breastCollision.Value;}}
-        void ApplyBreastCollision()
-        {
-            if(SimulatedCharacters<2)multiBreastCollision=false;
-            C2FastSoftBackend.BreastCollision=BreastCollisionOn;
-        }
+        internal bool SeparationAllowed{get{return SimulatedCharacters<2||multiBreastCollision;}}
         void LateUpdate()
         {
             if(closed||!IsActive)return;
-            ApplyBreastCollision();
+            if(SimulatedCharacters<2)multiBreastCollision=false;
             for(int i=bodies.Count-1;i>=0;i--)
                 if(!CharacterLive(bodies[i].Actor,bodies[i].Root))
                 {DisableCharacter(bodies[i].Actor);return;}
+            bool separation=SeparationAllowed;
+            foreach(ActiveBody body in bodies)
+            {
+                body.Contact.Settings=Store.Resolve(body.Actor,separation);
+                if(body.BustColliders!=null)body.BustColliders.Enabled=body.Contact.Settings.On(SB.HandsReach);
+                // Skin detail is part of the mesh: changing it starts the characters again.
+                if(body.Detail!=Detail(body.Contact.Settings)){RebuildCurrent("Skin detail changed.");return;}
+            }
             long sceneStarted=System.Diagnostics.Stopwatch.GetTimestamp();
             long am=C2AllocProfile.Mark();C2AllocProfile.Frame();
             try
@@ -335,7 +350,7 @@ namespace StudioSoftBody
                     "Displayed complete frame "+lastPublishedCohort;
                 foreach(ActiveBody body in bodies)body.Contact.FinishGlobalFrame();
                 C2AllocProfile.Add(C2AllocProfile.Finish,ref am);
-                if(materialBrush!=null)materialBrush.Tick(contact.InspectionFrame,paintMode,paintElasticity,paintRadius,paintTarget,paintStrength,panel!=null&&panel.PointerBlocked);
+                if(materialBrush!=null)materialBrush.Tick(contact.InspectionFrame,paintMode,paintElasticity,paintRadius,paintTarget,paintStrength,panel!=null&&panel.PointerBlocked,PaintFor==null?null:Store.Edit(PaintFor));
                 if(Time.unscaledTime>=nextLog)
                 {
                     nextLog=Time.unscaledTime+10f;
@@ -368,6 +383,7 @@ namespace StudioSoftBody
             target.Enabled=true;target.SetSoftVolume(softVolume.Value);
             target.SetDiagnosticOptions(DiagnosticMode,diagnosticPaused,diagnosticStepRequest,focused&&DiagnosticShowMesh,focused&&DiagnosticShowPins,focused&&DiagnosticShowColliders);
         }
+        static int Detail(SBSettings settings){return Mathf.Clamp(Mathf.RoundToInt(settings[SB.SkinDetail]),0,2);}
         internal void EnableSelected(){EnableCharacter(Selected());}
         internal bool EnableCharacter(OCIChar selected)
         {
@@ -381,7 +397,7 @@ namespace StudioSoftBody
             {
                 List<OCIChar> requested=new List<OCIChar>();foreach(ActiveBody body in bodies)requested.Add(body.Actor);requested.Add(selected);
                 RebuildBodies(requested,selected);
-                status="Enabled "+bodies.Count+"/2: "+ActiveNames+". Focus: "+Name(actor)+". Shared breast bank and material.";
+                status="Enabled "+bodies.Count+"/2: "+ActiveNames+".";
                 Note(status);nextLog=0f;
                 return true;
             }
@@ -394,7 +410,7 @@ namespace StudioSoftBody
         internal void DisableCharacter(string reason)
         {
             paintMode=false;
-            if(materialBrush!=null)materialBrush.Tick(null,false,false,paintRadius,paintTarget,paintStrength,true);
+            if(materialBrush!=null)materialBrush.Tick(null,false,false,paintRadius,paintTarget,paintStrength,true,null);
             
             contact=null;world=null;actor=null;actorRoot=null;diagnosticPaused=false;diagnosticStepRequest=0;
             DisposeBodies();
@@ -412,9 +428,9 @@ namespace StudioSoftBody
                     {
                         PaintMode=false;actor=body.Actor;actorRoot=body.Root;world=body.World;contact=body.Contact;
                     }
-                    status="Focus: "+Name(actor)+". Shared material affects "+bodies.Count+" active character(s).";return true;
+                    return true;
                 }
-            status="Enable the selected character before focusing its skin controls.";return false;
+            return false;
         }
         internal void FocusSelected(){FocusCharacter(Selected());}
         internal void DisableFocused(){if(actor!=null)DisableCharacter(actor);}
@@ -453,7 +469,8 @@ namespace StudioSoftBody
                 body.World=new C2Environment(value);
                 Transform guide=value.guideObject==null?root:value.guideObject.transformTarget;
                 body.Contact=new C2SkinContact(value,root,guide,null,0f);
-                body.Contact.SetBackendFactory(C2NativeRuntime.CreateFactory());
+                body.Contact.Settings=Store.Resolve(value,requested.Count<2||multiBreastCollision);body.Detail=Detail(body.Contact.Settings);
+                body.Contact.SetBackendFactory(C2NativeRuntime.CreateFactory(body.Detail));
                 body.Contact.SetEnvironment(body.World);ConfigureContact(body.Contact,ReferenceEquals(value,focus));
             }
             if(bodies.Count>0)FocusCharacter(focus??bodies[0].Actor);
@@ -481,6 +498,30 @@ namespace StudioSoftBody
             foreach(var row in objects)if(ReferenceEquals(row.Value,value))return true;
             return false;
         }
+        // For the panel: "0.33 l each, small volume, 5.4 ms", or why there is nothing to show.
+        internal string BodyLine(OCIChar value)
+        {
+            foreach(ActiveBody body in bodies)
+                if(ReferenceEquals(body.Actor,value))
+                {
+                    if(body.Contact.NoBreastBody)return "No supported breasts on this body";
+                    C2FastSoftBackend solver=body.Contact.Solver;
+                    if(solver==null||solver.Litres<=0f)return "On, waiting for a touch to measure";
+                    return solver.Litres.ToString("F2",System.Globalization.CultureInfo.InvariantCulture)+" l per breast, "+(solver.Small?"small":"large")+" volume, "+
+                        (solver.Resting?"resting":solver.Milliseconds.ToString("F1",System.Globalization.CultureInfo.InvariantCulture)+" ms");
+                }
+            return "Soft body is off";
+        }
+        // The characters the panel offers: simulated, selected, or with settings of their own.
+        internal void PanelCharacters(OCIChar selected,OCIChar shown,List<OCIChar> list)
+        {
+            list.Clear();if(!Studio.Studio.IsInstance()||Studio.Studio.Instance.dicObjectCtrl==null)return;
+            foreach(var row in Studio.Studio.Instance.dicObjectCtrl)
+            {
+                OCIChar value=row.Value as OCIChar;
+                if(value!=null&&value.charInfo!=null&&(ReferenceEquals(value,selected)||ReferenceEquals(value,shown)||IsCharacterActive(value)||Store.Find(value).OwnCount>0))list.Add(value);
+            }
+        }
         internal static OCIChar Selected()
         {try{foreach(OCIChar value in StudioAPI.GetSelectedCharacters())return value;}catch{}return null;}
         internal static string Name(OCIChar value)
@@ -494,7 +535,7 @@ namespace StudioSoftBody
             return "{\"available\":true,\"version\":\""+Version+"\",\"active\":"+IsActive.ToString().ToLowerInvariant()+
                 ",\"activeCharacter\":\""+Escape(ActiveName)+"\",\"maxActiveCharacters\":2,\"activeCount\":"+bodies.Count+",\"characters\":["+members+"],\"panelVisible\":"+Visible.ToString().ToLowerInvariant()+
                 ",\"status\":\""+Escape(status)+"\",\"cohort\":\""+Escape(cohortStatus)+"\",\"lastPublishedCohort\":"+lastPublishedCohort+
-                ",\"sharedMaterial\":true,\"physics\":\""+Escape(contact==null?"Inactive":contact.Line)+"\"}";
+                ",\"sharedMaterial\":false,\"physics\":\""+Escape(contact==null?"Inactive":contact.Line)+"\"}";
         }
         internal string PerformanceJson()
         {
@@ -531,6 +572,13 @@ namespace StudioSoftBody
         public static bool EnableCharacter(OCIChar actor){return SBPlugin.Instance!=null&&SBPlugin.Instance.EnableCharacter(actor);}
         public static bool DisableCharacter(OCIChar actor){return SBPlugin.Instance!=null&&SBPlugin.Instance.DisableCharacter(actor);}
         public static bool FocusCharacter(OCIChar actor){return SBPlugin.Instance!=null&&SBPlugin.Instance.FocusCharacter(actor);}
+        // Settings by name (see SBField); actor null is the global setting. Lengths are in metres, switches 0 or 1.
+        public static float GetSetting(OCIChar actor,string key)
+        {int f=SBField.Find(key);return SBPlugin.Instance==null||f<0?Single.NaN:SBPlugin.Instance.Get(actor,(SB)f);}
+        public static bool SetSetting(OCIChar actor,string key,float value)
+        {int f=SBField.Find(key);if(SBPlugin.Instance==null||f<0)return false;SBPlugin.Instance.Set(actor,(SB)f,value);return true;}
+        public static bool UseGlobalSettings(OCIChar actor)
+        {if(SBPlugin.Instance==null||actor==null)return false;SBPlugin.Instance.Store.Remove(actor);return true;}
         public static void OpenPanel(){if(SBPlugin.Instance!=null)SBPlugin.Instance.Visible=true;}
         public static string Status(){return SBPlugin.Instance==null?"{\"available\":false}":SBPlugin.Instance.StatusJson();}
         public static string Performance(){return SBPlugin.Instance==null?"{\"available\":false}":SBPlugin.Instance.PerformanceJson();}

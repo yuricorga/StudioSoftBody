@@ -7,10 +7,9 @@ the skin. The tissue keeps its volume, and her own bra and top dent along with i
 default the simulation sleeps when nothing touches the breasts, and the game's own breast
 physics, or those of a bone-physics plugin, are shown unchanged.
 
-> **Status: prototype test build (0.4.8).** New in this version: works together with
-> KKShapeEditor. New in 0.4.7: much less clipping and flickering where two characters'
-> breasts touch, hands and objects that left no longer pull the breast, firm nipples, and
-> better mouth suction. The history of every version is
+> **Status: prototype test build (0.4.9).** New in this version: settings per character
+> with global ones behind them, a lighter volume for small breasts, a redesigned panel,
+> and fixed shading, seams and folds on moving breasts. The history of every version is
 > in [docs/DEVLOG.md](docs/DEVLOG.md). Bug reports with screenshots and
 > `BepInEx\LogOutput.log` are very welcome, especially with other body, shader and
 > clothing mods.
@@ -24,8 +23,11 @@ physics, or those of a bone-physics plugin, are shown unchanged.
 - **Firm nipples** move with the areola, flatten when pressed and stretch when sucked.
 - **Studio items, penises and penis accessories** press and lift, also between the breasts.
 - **Clothes** over the breasts follow the skin.
+- **Settings per character,** saved with the scene. What you don't change on a character
+  follows the global settings.
+- **Small breasts** use a lighter volume made for their size.
 - **Finer breast skin** for round dents; overlays, shaders and Material Editor still apply.
-- **Always simulated, if you want:** turn off *Simulate only on contact* for weight, sway
+- **Always simulated, if you want:** set *Simulate* to *Always* for weight, sway
   and bounce as well (costs more CPU).
 
 ## Support
@@ -49,18 +51,19 @@ supported bodies, usage and troubleshooting. In short:
 | KKAPI (tested 1.46.1) | |
 | A supported female body: all BP and SAC uncensors, Profundis, KK LO, Moderchan | |
 
-In Studio, press **F9**, select the character, and click **Enable selected**.
+In Studio, press **F9**, select the character, and turn on **Soft body** in the panel.
 
 The panel opens with **F9** or the soft-ball button on Studio's left toolbar; it starts
-closed every time Studio starts. Its tabs are Contact (what touches the breasts), Response,
-Weight, Bounce, Separation, Paint and Inspect. Hover a setting's name for help, or turn on
-**Show descriptions** to read it under each setting. The panel and the main settings are
-explained in [docs/INSTALL.md](docs/INSTALL.md#how-to-use).
+closed every time Studio starts. At its top you choose whose settings you change: Global, or
+one character (selecting a character in the workspace does the same). Its tabs are Feel,
+Contact, Look, Paint and Tools. Hover a setting for help, or click **?** to read the help
+under each one. The panel and the main settings are explained in
+[docs/INSTALL.md](docs/INSTALL.md#how-to-use).
 
 ## How it works
 
 - **Two layers.** The game's breast bones still do the large swing. On top of them, each
-  breast is a tetrahedral volume (1,873 nodes for both breasts) solved with **XPBD**:
+  breast is a tetrahedral volume (1,873 nodes for both breasts, 1,004 for small ones) solved with **XPBD**:
   goal springs to the animated pose, edge and volume constraints, friction contacts, and
   a fixed 480 Hz substep. It runs on two CPU threads, one per breast, inside the game,
   with about one frame of latency.
@@ -95,20 +98,31 @@ explained in [docs/INSTALL.md](docs/INSTALL.md#how-to-use).
   least their original clearance, so a press dents the bra instead of poking through it.
 - **Breast skin detail.** The body mesh is too coarse on the breasts for a
   finger dent, which shows as flat facets. The cloned mesh splits each breast
-  triangle into four (*Breast skin detail* 1; 2 splits twice), about 4,750 more vertices.
+  triangle into four (*Skin detail* x4; x16 splits twice), about 4,750 more vertices.
   New vertices are exact midpoints, so UVs, vertex colours, skin weights and blend shapes
   stay unchanged and every shader, overlay and Material Editor setting still applies.
   The ring at the edge is bisected, so there are no cracks
   (`src/C2BreastSubdivision.cs`). *Smooth dents* then relaxes the skin around a contact
   for three passes and pushes it back out of the fingers, which rounds the crease
   (`src/C2SkinSmooth.cs`).
+- **Small breasts.** The first volume was prepared on very large breasts and fits small
+  ones badly. Breasts under about 1.1 litres each are measured when a character starts and
+  get a second, lighter volume. Only its skin nodes are bound to the skin; the chest wall
+  and the inner nodes are laid between them (`src/C2VolumeFit.cs`).
+- **Edge and shading.** Movement fades out over a band around the simulated skin, so no
+  ledge shows there (`src/C2SkinEdge.cs`). Each vertex keeps the game's normal and turns it
+  as the posed surface turned; both sides of a UV seam always match
+  (`src/C2SurfaceNormals.cs`).
+- **Settings.** The BepInEx config holds the global settings. A character's own ones are
+  kept in the scene file and laid over them; each solver step gets one fixed set
+  (`src/SBSettings.cs`, `src/SBScene.cs`).
 - **Bodies.** The volume ("bank") was prepared on the BP Innie body. Other uncensor
   bodies carry the same breast vertices in the same bind positions, numbered
   differently. The plugin remaps them by position when a character is enabled
   (`src/C2BodyRemap.cs`).
-- **Rest mode.** With *Simulate only on contact* on (the default), nothing is captured or
-  simulated until something comes near the breasts, and then they only deform. Off, they are
-  always simulated, with weight, sway and bounce.
+- **Rest mode.** With *Simulate: Only when touched* (the default), nothing is captured or
+  simulated until something comes near the breasts, and then they only deform. With *Always* they are
+  simulated all the time, with weight, sway and bounce.
 
 The development log with measurements and design decisions is in
 [docs/DEVLOG.md](docs/DEVLOG.md).
@@ -143,18 +157,23 @@ files it uses are its BepInEx config, its saved skin tuning and an optional cust
 | Path | Contents |
 |---|---|
 | `src/` | Plugin source (C# 5, .NET 3.5 profile of the game) |
-| `src/SBPlugin.cs`, `SBPanel.cs` | Plugin entry, settings, F9 / toolbar panel |
+| `src/SBPlugin.cs` | Plugin entry, global settings |
+| `src/SBPanel*.cs` | F9 / toolbar panel: contents, rows, look |
+| `src/SBSettings.cs`, `SBScene.cs` | Settings per character, and saving them in the scene |
 | `src/C2FastSoftSolver.cs`, `C2FastSoftBackend.cs` | XPBD solver and its background thread |
 | `src/C2SoftMeshContact*.cs` | Mesh leases, capture, publication to the skin |
 | `src/C2HostParallel.cs` | Splits the per-vertex host loops across worker threads |
 | `src/C2PreparedNativeBank.cs`, `C2BodyRemap.cs` | Bank loading and remapping to other bodies |
 | `src/C2BreastSubdivision.cs`, `C2SkinSmooth.cs` | Finer breast skin and smooth dents |
+| `src/C2VolumeFit.cs` | Lays the small volume into a breast |
+| `src/C2SkinEdge.cs`, `C2SurfaceNormals.cs` | Skin around the simulated area, shading of the moved skin |
 | `src/C2GarmentFollow.cs` | Clothes following the skin |
 | `src/C2NativeCollisionSnapshot.cs`, `C2BoneCapsules.cs`, `C2CharacterContactMeshes.cs`, `C2FastSdf.cs` | Contact world: items, other characters, mouths |
 | `src/C2BustColliderFilter.cs` | Takes hand and arm bone-physics colliders off her breast bones while enabled |
 | `src/C2ShapeEditorCompat.cs` | Keeps KKShapeEditor on the original mesh while the soft body shows its own |
 | `src/breast-source-reference.txt` | Bind positions of the bank's source vertices (embedded in the DLL) |
 | `assets/isotropic10-native-bank.bin` | Prepared breast volume, a checksummed binary data file (embedded in the DLL) |
+| `assets/small-breast-volume.bin` | The lighter volume for small breasts, in the same format |
 | `assets/default.materials.json` | Tested skin tuning (embedded in the DLL) |
 | `StudioSoftBody.csproj` | Build project |
 | `tests/` | Offline harnesses that run the solver on the real bank without Unity |
@@ -172,7 +191,7 @@ The `tests/` harnesses are small console programs. Compile one together with
 Command Prompt in the repository folder):
 
 ```
-C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe /nologo /langversion:5 /nowarn:675 /out:tests\RemapHarness.exe /reference:"C:\Games\Koikatsu\CharaStudio_Data\Managed\UnityEngine.dll" /resource:src\breast-source-reference.txt,StudioSoftBody.breast-source-reference.txt tests\RemapHarness.cs tests\HarnessStubs.cs src\C2PreparedNativeBank.cs src\C2BodyRemap.cs
+C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe /nologo /langversion:5 /nowarn:675 /out:tests\RemapHarness.exe /reference:"C:\Games\Koikatsu\CharaStudio_Data\Managed\UnityEngine.dll" /resource:src\breast-source-reference.txt,StudioSoftBody.breast-source-reference.txt tests\RemapHarness.cs tests\HarnessStubs.cs src\C2PreparedNativeBank.cs src\C2BodyRemap.cs src\C2VolumeFit.cs
 tests\RemapHarness.exe assets\isotropic10-native-bank.bin <innie.mesh> <other.mesh>...
 ```
 
@@ -181,7 +200,7 @@ The hand check, `tests/FingerHarness.cs`, presses a four-finger hand into the br
 if skin covers any finger or any skin vertex sits inside one. It also reports the physics
 time per frame, and how much the skin still moves while the hand holds still (a settled
 dent should not twitch). Compile it with `tests\HarnessStubs.cs`,
-`src\C2PreparedNativeBank.cs`, `src\C2BodyRemap.cs`, `src\C2FastSoftSolver.cs` and
+`src\C2PreparedNativeBank.cs`, `src\C2BodyRemap.cs`, `src\C2VolumeFit.cs`, `src\C2FastSoftSolver.cs` and
 `src\C2FastSdf.cs` (same options as above), then run:
 
 ```
@@ -194,8 +213,9 @@ The `.mesh` files are a body's bind vertices and triangles exported from the gam
 ## Compatibility notes
 
 - Studio only. It doesn't run in the main game or in Maker.
-- Enabling is per character and is not saved in scenes or cards.
-- Bone-physics plugins can stay installed; with *Simulate only on contact* on, the soft
+- Turning the soft body on is per character and is not saved in scenes or cards. A
+  character's own settings are saved in the scene.
+- Bone-physics plugins can stay installed; with *Simulate: Only when touched*, the soft
   body replaces them only while something touches the breasts.
 - KKShapeEditor (tested 2.0.8): layer weights change live on the soft body. While you sculpt,
   select faces or subdivide, the soft body pauses, and it returns with the new shape.
@@ -207,6 +227,8 @@ The `.mesh` files are a body's bind vertices and triangles exported from the gam
 
 - Fast movement between two characters can still clip briefly.
 - Nipples sliding directly over each other can still jump slightly.
+- Very fast slides over the breast can still make small spots of skin jump.
+- Four fingers pressed over the nipple of a small breast can crease the skin.
 - Cloth more than 3.5 cm from the skin keeps its own shape.
 - Very hard presses on a tight bra can show small specks of skin between cloth vertices.
 

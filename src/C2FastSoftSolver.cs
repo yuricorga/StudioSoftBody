@@ -17,6 +17,10 @@ namespace StudioSoftBody
         internal float MaxDeviation = .09f;      // hard safety clamp from the animated shape
         internal float Friction = .35f;
         internal float BulkFreedom = 0f;         // 0..0.95: share of the goal spring that follows the breast's own bulk motion
+        internal float MouthScale = 1f;          // suction rate multiplier (the small volume gives way less at the same rate)
+        internal float PropGrip = .25f;          // 0..1: grip of firmly pressed skin on a Studio item (friction coefficient up to GripMaxMu)
+        internal bool SmoothFolds = true;        // keep pressed or lifted skin from folding into sharp ridges
+        internal float HeldElasticity = 1f;      // elasticity multiplier while something touches the breast
         internal float SkinMargin = .0025f;
         internal int SubstepHz = 480;
         // Deformation only: no gravity sag, no damping against the world and no inertia from the
@@ -212,6 +216,8 @@ namespace StudioSoftBody
             internal int[] Pins, Edges, Tets, Surface, SurfaceIndex;
             internal bool[] IsPin, IsInterior;
             internal bool[] Pressed;
+            internal float Held;                  // 0..1: something touches this breast (eased)
+            internal float[] LeftAlone;           // per node: seconds it still counts as just let go (EaseBack)
             internal bool[] Sucked;             // drawn by a mouth this frame: gets the pressed deviation limit
             internal float[] MouthLevel = new float[32]; // per mouth, 0..1: eases suction in and out (no on/off snaps)
             internal bool[] InMouth;            // behind a face surface (inside a mouth): face triangles ignored until it is in front again
@@ -249,6 +255,9 @@ namespace StudioSoftBody
             internal bool[] NearExternal;       // node within reach of a sphere, capsule, prop or mesh this frame
             // One-sided contacts: outward direction of the tissue at every node (animated shape).
             internal int[] OuterFaces;          // boundary faces off the chest wall, oriented outward
+            internal int[] RingNode, RingStart, RingItems; // skin nodes, and their near and wide rings of neighbours (SmoothSkin)
+            internal float[] RingSize, RingHeight, RingFree, RingShare; internal bool[] RingSkip; internal bool Folded;
+            internal int[] RingAt, RingLive; internal int LiveCount; // their places in the node array; the folded ones
             internal int[] NormalSource;        // interior node -> nearest surface node (itself for surface nodes)
             internal float[] Outward;           // per node, unit outward direction this frame
             internal float[] AnimOutward;       // per node, unit outward direction of the animated shape (hands, bodies)
@@ -334,7 +343,7 @@ namespace StudioSoftBody
             g.Mu = source.Mu; g.Lambda = source.Lambda;
             int n = g.N; float[] rest = source.Rest;
             g.IsPin = new bool[n]; foreach (int p in g.Pins) g.IsPin[p] = true;
-            g.Pressed = new bool[n]; g.PushAcc = new float[n]; g.InMouth = new bool[n]; g.Sucked = new bool[n];
+            g.Pressed = new bool[n]; g.LeftAlone = new float[n]; g.PushAcc = new float[n]; g.InMouth = new bool[n]; g.Sucked = new bool[n];
             // Unique edges from tetrahedra.
             var seen = new System.Collections.Generic.HashSet<long>();
             var edges = new System.Collections.Generic.List<int>();
@@ -429,6 +438,7 @@ namespace StudioSoftBody
             g.EdgeRest0 = new float[g.Edges.Length / 2]; g.EdgeLen = new float[g.Edges.Length / 2];
             for (int e = 0; e < g.Edges.Length; e += 2)
                 g.EdgeRest0[e / 2] = Dist(rest, g.Edges[e], g.Edges[e + 1]);
+            BuildRings(g, rest);
             // Graph distance from the pins: 0 at the chest wall, 1 at the farthest tip.
             float[] d = new float[n]; bool[] done = new bool[n];
             for (int i = 0; i < n; ++i) d[i] = float.MaxValue;
@@ -1209,7 +1219,7 @@ namespace StudioSoftBody
         // are not affected (as in 0.3.5).
         internal static bool OneSided = true;
         internal static bool PropFriction = true; // friction relative to the moving prop surface (0.3.6)
-        internal static float PropGrip = .25f;       // 0..1: grip of firmly pressed skin on a Studio item (friction coefficient up to GripMaxMu)
+        float propGrip = .25f;                       // C2FastSoftParams.PropGrip of this step
         internal static float GripMaxMu = 2f;
         internal static float GripFrom = .015f, GripFull = .045f; // pressed this far from the animated shape: grip starts / is full
         internal static float PressedDeviation = .30f; // deviation limit for tissue a collider is pressing (safety cap only)
@@ -1221,7 +1231,7 @@ namespace StudioSoftBody
 
         internal void Step(float[] targets, float dt, C2FastSoftParams p, C2FastColliders colliders, bool paused)
         {
-            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            long started = System.Diagnostics.Stopwatch.GetTimestamp(); propGrip = p.PropGrip;
             Array.Copy(targets, tCur, nodeCount * 3);
             bool fresh = !initialized;
             if (!initialized || TeleportDetected())
@@ -1262,6 +1272,7 @@ namespace StudioSoftBody
             PeerShares(dt);
             PreparePeerSeparation(p, colliders, fresh);
             if (colliders != null) MatchCapsules(colliders);
+            handSpeed = HandSpeed(colliders, inv);
             separationGap = Math.Max(0f, p.SeparationGap);
             if (helper != null)
             {
@@ -1335,6 +1346,7 @@ namespace StudioSoftBody
                 for (int t = 0; t < tets.Length; t += 4)
                     g.TetVol[t / 4] = Volume(tCur, o, tets[t], tets[t + 1], tets[t + 2], tets[t + 3]);
             }
+            if (p.SmoothFolds && SkinBend > 0f) PrepareRings(g);
             ComputeGravity(g, p);
             if (p.DeformationOnly) { g.Gx = g.Gy = g.Gz = 0; }
             if (colliders != null) PrepareMeshCandidates(g, colliders);
@@ -1343,8 +1355,16 @@ namespace StudioSoftBody
             if (colliders != null) PrepareOneSided(g, colliders, steps);
             // Material constants.
             float nu = g.Lambda / (2f * (g.Lambda + g.Mu));
-            float young = 2f * g.Mu * (1f + nu) * Math.Max(.05f, p.Elasticity);
-            float lambda = g.Lambda * Math.Max(.05f, p.Elasticity) * Math.Max(.05f, p.VolumeStiffness);
+            float elasticity = Math.Max(.05f, p.Elasticity);
+            if (p.HeldElasticity != 1f)
+            {
+                bool held = false;
+                for (int i = 0; i < g.N && !held; ++i) held = g.Pressed[i] || g.Sucked[i] || g.PeerPressed[i] || g.TouchMask[i] != 0;
+                g.Held = held ? Math.Min(1f, g.Held + dt / HeldIn) : Math.Max(0f, g.Held - dt / HeldOut);
+                elasticity = Math.Max(.05f, p.Elasticity * (1f + (p.HeldElasticity - 1f) * g.Held));
+            }
+            float young = 2f * g.Mu * (1f + nu) * elasticity;
+            float lambda = g.Lambda * elasticity * Math.Max(.05f, p.VolumeStiffness);
             float omegaTip = (float)(2 * Math.PI) * Math.Max(.2f, p.GoalFrequency);
             float baseRatio = 1f + .5f * Math.Max(0f, p.Support);
             float coreRatio = 1f + .25f * Math.Max(0f, p.CoreSupport);
@@ -1385,6 +1405,10 @@ namespace StudioSoftBody
             float bulkFreedom = Math.Max(0f, Math.Min(.95f, p.BulkFreedom));
             bool bulk = bulkFreedom > 0;
 
+            // Simulated only on contact, nothing swings: what moves on its own is tissue coming back.
+            // Otherwise only skin let go a moment ago, and the tissue round it, is eased.
+            float easeStep = ReturnSpeed > 0f ? (ReturnSpeed + handSpeed) * h : 0f; bool easeAll = p.DeformationOnly;
+            if (easeStep > 0f && !easeAll && !NoteLetGo(g, dt, p.MouthScale != 1f)) easeStep = 0f;
             for (int s = 1; s <= steps; ++s)
             {
                 float alpha = (float)s / steps, beta = 1f - alpha;
@@ -1481,6 +1505,10 @@ namespace StudioSoftBody
                     sx[a2] += w2 * dl * g2x; sx[a2 + 1] += w2 * dl * g2y; sx[a2 + 2] += w2 * dl * g2z;
                     sx[a3] += w3 * dl * g3x; sx[a3 + 1] += w3 * dl * g3y; sx[a3 + 2] += w3 * dl * g3z;
                 }
+                // 3a. Sharp folds in the skin. While there are none, one look per frame is enough.
+                if (p.SmoothFolds && SkinBend > 0f && (g.Folded || s == 1)) g.Folded = SmoothSkin(g, s % Math.Max(1, SkinBendLook) == 1 % Math.Max(1, SkinBendLook)) || g.Folded && s > 1;
+                // 3a2. Skin the hand let go comes back at a speed, not at once.
+                if (easeStep > 0f) EaseBack(g, easeStep, h, easeAll);
                 // 3b. Suction, after the tissue constraints so they cannot undo it. The lips seal on
                 // a circle of skin around the mouth's axis; inside it the skin is drawn into the
                 // mouth along that axis, deepest at the middle (the nipple, toward the back of the
@@ -1491,7 +1519,7 @@ namespace StudioSoftBody
                 if (engagedMouths != 0)
                 {
                     if (s == 1) Array.Clear(g.Sucked, 0, n);
-                    float pull = Math.Max(0f, MouthPull) * suction;
+                    float pull = Math.Max(0f, MouthPull * p.MouthScale) * suction;
                     float seal = Math.Max(.1f, MouthSeal), squeeze = Math.Max(0f, Math.Min(.9f, MouthSqueeze));
                     for (int m = 0; m < mouthCount && m < 32; ++m)
                     {
@@ -1554,6 +1582,12 @@ namespace StudioSoftBody
                     if (sepOn) { int l = i * 3; txs += beta * sc0[l] + alpha * sc1[l]; tys += beta * sc0[l + 1] + alpha * sc1[l + 1]; tzs += beta * sc0[l + 2] + alpha * sc1[l + 2]; }
                     float dx = sx[a] - txs, dy = sx[a + 1] - tys, dz = sx[a + 2] - tzs, d2 = dx * dx + dy * dy + dz * dz;
                     float lim = g.Pressed[i] || g.Sucked[i] || g.PeerPressed[i] ? pressedDev : maxDev;
+                    if (easeStep > 0f && lim < pressedDev && d2 > lim * lim && (easeAll || g.LeftAlone[i] > 0f))
+                    {
+                        // Let go past the free limit: the limit closes in at the same speed.
+                        float ex = sp[a] - txs, ey = sp[a + 1] - tys, ez = sp[a + 2] - tzs; float was = (float)Math.Sqrt(ex * ex + ey * ey + ez * ez) - easeStep;
+                        if (was > lim) lim = Math.Min(was, pressedDev);
+                    }
                     if (!(d2 <= lim * lim))
                     {
                         float scale = d2 > 0 && !float.IsNaN(d2) && !float.IsInfinity(d2) ? lim / (float)Math.Sqrt(d2) : 0f;
@@ -1570,6 +1604,184 @@ namespace StudioSoftBody
                     int a = (o + i) * 3;
                     sv[a] = (sx[a] - sp[a]) * invH; sv[a + 1] = (sx[a + 1] - sp[a + 1]) * invH; sv[a + 2] = (sx[a + 2] - sp[a + 2]) * invH;
                 }
+            }
+        }
+
+        // Skin does not fold sharply. The tissue's edges and volumes alone let a pressed or lifted
+        // breast buckle into ridges one to four nodes wide, or fold flat onto itself. Each skin node
+        // may stand off the mean of its ring of neighbours only as far as it does in the animated
+        // shape, measured along the skin as it is turned now, plus a small free share of their
+        // distance. The rest is taken back, between the node and the ring, so nothing is pushed as a
+        // whole. The wide ring (two edges away) sees ridges that the near one is too narrow for.
+        // Pressed skin takes part like the rest: holding it still made the skin around it jump, and
+        // contacts come after this anyway. At full strength the skin slips out of a hand that drags it.
+        internal static float SkinBend = .5f;      // share of a too sharp bend taken back per substep (0 = off)
+        internal static float SkinBendFree = .05f; // free share of the ring's distance
+        static void BuildRings(Region g, float[] rest)
+        {
+            int n = g.N; int[] f = g.OuterFaces; var next = new System.Collections.Generic.Dictionary<int, int>[n];
+            for (int t = 0; t < f.Length; t += 3)
+                for (int c = 0; c < 3; ++c)
+                {
+                    int i = f[t + c]; if (next[i] == null) next[i] = new System.Collections.Generic.Dictionary<int, int>();
+                    next[i][f[t + (c + 1) % 3]] = f[t + (c + 2) % 3];
+                }
+            var node = new System.Collections.Generic.List<int>(); var items = new System.Collections.Generic.List<int>(); var size = new System.Collections.Generic.List<float>();
+            var start = new System.Collections.Generic.List<int>(); // two per node: near ring, wide ring
+            int[] seen = new int[n]; for (int i = 0; i < n; ++i) seen[i] = -1;
+            for (int i = 0; i < n; ++i)
+            {
+                if (next[i] == null || g.IsPin[i] || next[i].Count < 3) continue;
+                // Near ring, in order round the node (its direction is the skin's).
+                int first = -1; foreach (int k in next[i].Keys) { first = k; break; }
+                int at = items.Count, j = first; float sum = 0; bool closed = true;
+                for (int k = 0; k < next[i].Count; ++k) { items.Add(j); sum += Dist(rest, i, j); if (!next[i].TryGetValue(j, out j)) { closed = false; break; } }
+                if (!closed || j != first) { items.RemoveRange(at, items.Count - at); continue; } // the rim
+                int wide = items.Count; node.Add(i); start.Add(at); size.Add(sum / (wide - at)); start.Add(wide);
+                // Wide ring: their neighbours. None next to the chest wall.
+                bool rim = false; seen[i] = i; for (int k = at; k < wide; ++k) { seen[items[k]] = i; rim |= g.IsPin[items[k]]; }
+                sum = 0;
+                for (int k = at; k < wide && !rim; ++k)
+                    foreach (var pair in next[items[k]])
+                    {
+                        if (seen[pair.Key] != i) { seen[pair.Key] = i; items.Add(pair.Key); sum += Dist(rest, i, pair.Key); }
+                        if (seen[pair.Value] != i) { seen[pair.Value] = i; items.Add(pair.Value); sum += Dist(rest, i, pair.Value); }
+                    }
+                int count = items.Count - wide; if (count < 5) { items.RemoveRange(wide, count); count = 0; }
+                size.Add(count > 0 ? sum / count : 0f);
+            }
+            start.Add(items.Count);
+            g.RingNode = node.ToArray(); g.RingStart = start.ToArray(); g.RingItems = items.ToArray(); g.RingSize = size.ToArray();
+            g.RingHeight = new float[size.Count]; g.RingFree = new float[size.Count]; g.RingSkip = new bool[node.Count];
+            g.RingLive = new int[node.Count]; g.RingShare = new float[size.Count]; g.RingAt = new int[items.Count];
+            for (int k = 0; k < items.Count; ++k) g.RingAt[k] = (g.Offset + items[k]) * 3;
+            for (int q = 0; q < size.Count; ++q)
+            { float w = 0; int c = start[q + 1] - start[q]; for (int k = start[q]; k < start[q + 1]; ++k) w += g.InvMass[items[k]]; g.RingShare[q] = c > 0 ? w / c / c : 0f; }
+        }
+
+        // Offset of node a (index into p) from the mean of ring items s..e.
+        static void RingOffset(float[] p, int o, int[] ring, int s, int e, int a, out float dx, out float dy, out float dz)
+        {
+            float mx = 0, my = 0, mz = 0;
+            for (int k = s; k < e; ++k) { int b = (o + ring[k]) * 3; mx += p[b]; my += p[b + 1]; mz += p[b + 2]; }
+            float m = 1f / (e - s); dx = p[a] - mx * m; dy = p[a + 1] - my * m; dz = p[a + 2] - mz * m;
+        }
+        // Direction of the skin at the node inside an ordered ring.
+        static void RingNormal(float[] p, int o, int[] ring, int s, int e, int a, out float nx, out float ny, out float nz)
+        {
+            float ax = p[a], ay = p[a + 1], az = p[a + 2]; int l = (o + ring[e - 1]) * 3; float lx = p[l] - ax, ly = p[l + 1] - ay, lz = p[l + 2] - az;
+            nx = ny = nz = 0;
+            for (int k = s; k < e; ++k)
+            {
+                int b = (o + ring[k]) * 3; float bx = p[b] - ax, by = p[b + 1] - ay, bz = p[b + 2] - az;
+                nx += ly * bz - lz * by; ny += lz * bx - lx * bz; nz += lx * by - ly * bx; lx = bx; ly = by; lz = bz;
+            }
+            float n2 = nx * nx + ny * ny + nz * nz, n = n2 > 1e-20f ? 1f / (float)Math.Sqrt(n2) : 0f; nx *= n; ny *= n; nz *= n;
+        }
+
+        // Once per frame: how far each node stands off its rings in the animated shape.
+        void PrepareRings(Region g)
+        {
+            int o = g.Offset; int[] ring = g.RingItems, st = g.RingStart;
+            for (int q = 0; q < g.RingNode.Length; ++q)
+            {
+                int a = (o + g.RingNode[q]) * 3; float nx, ny, nz; RingNormal(tCur, o, ring, st[q * 2], st[q * 2 + 1], a, out nx, out ny, out nz);
+                for (int r = q * 2; r < q * 2 + 2; ++r)
+                {
+                    if (st[r + 1] == st[r]) continue;
+                    float dx, dy, dz; RingOffset(tCur, o, ring, st[r], st[r + 1], a, out dx, out dy, out dz);
+                    // Off to the side (an uneven ring) it may stand as far in any direction.
+                    float h = dx * nx + dy * ny + dz * nz, side2 = dx * dx + dy * dy + dz * dz - h * h;
+                    g.RingHeight[r] = h; g.RingFree[r] = SkinBendFree * g.RingSize[r] + (side2 > 0 ? (float)Math.Sqrt(side2) : 0f);
+                }
+                // A mouth draws the nipple in to a teat: skin it sucks, and the skin next to it, is left alone.
+                bool skip = g.Sucked[g.RingNode[q]]; for (int k = st[q * 2]; k < st[q * 2 + 2] && !skip; ++k) skip = g.Sucked[ring[k]];
+                g.RingSkip[q] = skip;
+            }
+        }
+
+        // Returns whether any bend was too sharp. all: look at every point and note the folded ones
+        // (and those close to it); otherwise only at the noted ones.
+        internal static int SkinBendLook = 4; // substeps between looks at all the skin
+        bool SmoothSkin(Region g, bool all)
+        {
+            int o3 = g.Offset * 3; int[] at = g.RingAt, st = g.RingStart, node = g.RingNode, live = g.RingLive; float[] sx = x, inv = g.InvMass, height = g.RingHeight, frees = g.RingFree, share = g.RingShare;
+            bool any = false; int count = all ? node.Length : g.LiveCount, kept = 0; float bend = SkinBend;
+            for (int n = 0; n < count; ++n)
+            {
+                int q = all ? n : live[n], i = node[q];
+                // Skin a Studio item presses keeps its place: evened out, it slipped round the item and let it in.
+                if (g.RingSkip[q] || g.TouchMask[i] != 0) continue;
+                int a = o3 + i * 3, s = st[q * 2], e = st[q * 2 + 1], w = st[q * 2 + 2];
+                float ax = sx[a], ay = sx[a + 1], az = sx[a + 2];
+                // Direction of the skin and mean of the near ring in one go.
+                int b = at[e - 1]; float lx = sx[b] - ax, ly = sx[b + 1] - ay, lz = sx[b + 2] - az, nx = 0, ny = 0, nz = 0, mx = 0, my = 0, mz = 0;
+                for (int k = s; k < e; ++k)
+                {
+                    b = at[k]; float bx = sx[b] - ax, by = sx[b + 1] - ay, bz = sx[b + 2] - az;
+                    nx += ly * bz - lz * by; ny += lz * bx - lx * bz; nz += lx * by - ly * bx; mx += bx; my += by; mz += bz; lx = bx; ly = by; lz = bz;
+                }
+                float n2 = nx * nx + ny * ny + nz * nz, nl = n2 > 1e-20f ? 1f / (float)Math.Sqrt(n2) : 0f; nx *= nl; ny *= nl; nz *= nl;
+                bool near = false;
+                for (int r = q * 2; ; )
+                {
+                    float m = 1f / (e - s), h = height[r], free = frees[r], dx = -mx * m - h * nx, dy = -my * m - h * ny, dz = -mz * m - h * nz, l2 = dx * dx + dy * dy + dz * dz, f2 = free * free;
+                    if (l2 > .5f * f2) near = true;
+                    if (l2 > f2)
+                    {
+                        float l = (float)Math.Sqrt(l2), c = bend * (l - free) / (l * (inv[i] + share[r])), ci = c * inv[i];
+                        sx[a] -= dx * ci; sx[a + 1] -= dy * ci; sx[a + 2] -= dz * ci; c *= m;
+                        int[] ring = g.RingItems;
+                        for (int k = s; k < e; ++k) { b = at[k]; float cj = c * inv[ring[k]]; sx[b] += dx * cj; sx[b + 1] += dy * cj; sx[b + 2] += dz * cj; }
+                        any = true;
+                    }
+                    if ((r & 1) != 0 || w == e) break;
+                    ++r; s = e; e = w; ax = sx[a]; ay = sx[a + 1]; az = sx[a + 2]; mx = my = mz = 0;
+                    for (int k = s; k < e; ++k) { b = at[k]; mx += sx[b]; my += sx[b + 1]; mz += sx[b + 2]; }
+                    float c0 = e - s; mx -= ax * c0; my -= ay * c0; mz -= az * c0;
+                }
+                if (all && near) live[kept++] = q;
+            }
+            if (all) g.LiveCount = kept;
+            return any;
+        }
+
+        // Tissue pressed far out of shape used to spring back within a frame or two when the hand
+        // slid off it: it seemed to teleport. Skin and tissue nothing presses moves, against the
+        // animated body, at most at this speed (world m/s) plus the speed of the hand.
+        internal static float ReturnSpeed = .25f;
+        float handSpeed;
+        float HandSpeed(C2FastColliders c, float inv)
+        {
+            float d2 = 0; if (c == null) return 0f;
+            for (int k = 0; k < c.CapsuleCount * 7; k += 7)
+                for (int j = k; j < k + 6; j += 3)
+                { float ax = c.Capsules[j] - capStart[j], ay = c.Capsules[j + 1] - capStart[j + 1], az = c.Capsules[j + 2] - capStart[j + 2]; d2 = Math.Max(d2, ax * ax + ay * ay + az * az); }
+            for (int k = 0; k < c.SdfCount * 12; k += 12)
+            { float ax = c.SdfPose[k + 9] - c.SdfPose0[k + 9], ay = c.SdfPose[k + 10] - c.SdfPose0[k + 10], az = c.SdfPose[k + 11] - c.SdfPose0[k + 11]; d2 = Math.Max(d2, ax * ax + ay * ay + az * az); }
+            return Math.Min(1.5f, (float)Math.Sqrt(d2) * inv);
+        }
+        internal static float LetGoTime = .35f, HeldIn = .1f, HeldOut = .5f;
+        // Skin pressed now counts as let go for a while after; so does what its edges reach.
+        // mouth: skin held by suction too (small volume, which springs back harder).
+        static bool NoteLetGo(Region g, float dt, bool mouth)
+        {
+            float[] left = g.LeftAlone; bool any = false, touched = false; float t = LetGoTime;
+            for (int i = 0; i < left.Length; ++i)
+            { if (g.Pressed[i] || mouth && g.Sucked[i]) { left[i] = t; any = touched = true; } else if (left[i] > 0f) { left[i] -= dt; any |= left[i] > 0f; } }
+            if (touched) { int[] e = g.Edges; for (int k = 0; k < e.Length; k += 2) { int a = e[k], b = e[k + 1]; if (g.Pressed[a] || mouth && g.Sucked[a]) { if (left[b] < t) left[b] = t; } else if ((g.Pressed[b] || mouth && g.Sucked[b]) && left[a] < t) left[a] = t; } }
+            return any;
+        }
+        void EaseBack(Region g, float step, float h, bool all)
+        {
+            int o = g.Offset, n = g.N; float[] sx = x, sp = pPrev, tv = tVel; float s2 = step * step;
+            for (int i = 0; i < n; ++i)
+            {
+                int a = (o + i) * 3; float ux = tv[a] * h, uy = tv[a + 1] * h, uz = tv[a + 2] * h;
+                float dx = sx[a] - sp[a] - ux, dy = sx[a + 1] - sp[a + 1] - uy, dz = sx[a + 2] - sp[a + 2] - uz, d2 = dx * dx + dy * dy + dz * dz;
+                if (!(d2 > s2) || !all && !(g.LeftAlone[i] > 0f) || g.IsPin[i] || g.Pressed[i] || g.Sucked[i] || g.PeerPressed[i] || g.TouchMask[i] != 0) continue;
+                float k = step / (float)Math.Sqrt(d2);
+                sx[a] = sp[a] + ux + dx * k; sx[a + 1] = sp[a + 1] + uy + dy * k; sx[a + 2] = sp[a + 2] + uz + dz * k;
             }
         }
 
@@ -2126,7 +2338,7 @@ namespace StudioSoftBody
                                 float ex = px - (be * tPrev[a] + al * tCur[a]), ey = py - (be * tPrev[a + 1] + al * tCur[a + 1]), ez = pz - (be * tPrev[a + 2] + al * tCur[a + 2]);
                                 float u = ((float)Math.Sqrt(ex * ex + ey * ey + ez * ez) - GripFrom) / Math.Max(1e-4f, GripFull - GripFrom);
                                 u = u < 0 ? 0 : u > 1 ? 1 : u; u = u * u * (3 - 2 * u);
-                                float mu = friction + (Math.Max(friction, PropGrip * GripMaxMu) - friction) * u;
+                                float mu = friction + (Math.Max(friction, propGrip * GripMaxMu) - friction) * u;
                                 float budget = mu * g.PushAcc[i];
                                 float k = tl <= budget ? 1f : budget / tl;
                                 px -= tx * k; py -= ty * k; pz -= tz * k;

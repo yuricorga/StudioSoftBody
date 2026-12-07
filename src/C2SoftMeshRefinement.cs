@@ -71,6 +71,8 @@ namespace StudioSoftBody
             C2RefinementValidation.Validate(layout,source);
             Mesh authoring=C2RefinedRenderMesh.Create(mesh.Original,layout);mesh.Authoring=authoring;mesh.Refinement=layout;
             int count=layout.RenderCount;
+            mesh.OriginalVertices=authoring.vertices;mesh.OriginalNormals=authoring.normals;
+            AlignSeamCopies(mesh,authoring);
             mesh.OriginalVertices=authoring.vertices;mesh.AuthoredBase=(Vector3[])mesh.OriginalVertices.Clone();mesh.OriginalNormals=authoring.normals;
             mesh.Vertices=(Vector3[])mesh.OriginalVertices.Clone();mesh.UploadedNormals=(Vector3[])mesh.OriginalNormals.Clone();
             mesh.Triangles=authoring.triangles;mesh.Weights=authoring.boneWeights;mesh.Profiles=new C2TissueProfiles.VertexProfile[count];
@@ -93,7 +95,7 @@ namespace StudioSoftBody
             }
             mesh.RefSourceWorld=new float[layout.SourceCount*3];mesh.RefBoneMaps=new float[mesh.Matrices.Length*12];
             mesh.RefAuthored=Pack(mesh.AuthoredBase);mesh.RefBlend=new float[count*3];mesh.RefCorrected=new float[count*3];
-            BuildNormalSeams(mesh);
+            mesh.NormalStageA=new Vector3[count];mesh.NormalStageB=new Vector3[count];
         }
         // 0.02 mm in bind space: far below one texel or shading change.
         internal static float RefinedBaselineTolerance=2e-5f;
@@ -162,8 +164,6 @@ namespace StudioSoftBody
             // stays within the display tolerance of it; error is bounded, never accumulated.
             if(mesh.BaselineRevision>=0&&!ReferenceEquals(current,mesh.AuthoredBase)&&drift<=RefinedBaselineTolerance)
             {
-                if(mesh.NormalBaselineValid&&mesh.NormalBaselineGeometryRevision==mesh.BaselineRevision)
-                    mesh.NormalBaselineGeometryRevision=mesh.PoseRevision;
                 mesh.BaselineRevision=mesh.PoseRevision;refinedBaselineKept++;
                 return true;
             }

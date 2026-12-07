@@ -59,6 +59,8 @@ namespace StudioSoftBody
         internal int SdfCount; internal object[] Sdfs; internal float[] SdfPose, SdfBounds, Output;
         // Fast solver: the animated (reference) node positions this step was solved against.
         internal float[] ReferenceNodes;
+        // Small volume: the paint map belongs to the large one. Its point for each point here, and back.
+        internal int[] PaintOf, PaintTo;
         // Fast solver: the shapes it collided with this step (world): capsules (a, b, r), spheres
         // (c, r), mouths (lips, cavity, reach), prop bounds (min, max), and the other character's
         // breast skin as a vertex count.
@@ -123,6 +125,7 @@ namespace StudioSoftBody
         internal float[] Capsules; internal int CapsuleCount;
         // Mouths drawing the skin in (lips xyz, cavity xyz, reach) and the suction strength.
         internal float[] Mouths; internal int MouthCount; internal float MouthSuction;
+        internal SBSettings Settings=SBSettings.Default; // the character this frame belongs to
         // Other soft-body characters' breast skin as displayed this frame (their soft result):
         // world xyz per vertex and outward triangles. Each side holds its skin outside the other.
         internal float[] PeerVertices; internal int[] PeerTriangles;

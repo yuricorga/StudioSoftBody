@@ -18,7 +18,8 @@ namespace StudioSoftBody
         internal string DiagnosticLine {get{return mesh.DiagnosticLine;}}
         internal string PerformanceJson(){return mesh.PerformanceJson();}
         internal C2DeformationDebugFrame InspectionFrame {get{return mesh.InspectionFrame;}}
-        internal void ReloadBakedMesh(){mesh.SetBackendFactory(C2NativeRuntime.CreateFactory());}
+        internal SBSettings Settings{get{return mesh.Settings;}set{mesh.Settings=value;}}
+        internal C2FastSoftBackend Solver{get{return mesh.Solver;}}
         internal void RestartInspection(){mesh.ResetEnvironment();}
         internal void SetDiagnosticOptions(bool enabled,bool paused,int stepRequest,bool showMesh,bool showPins,bool showColliders)
         {mesh.SetDiagnosticOptions(enabled,paused,stepRequest,showMesh,showPins,showColliders);}

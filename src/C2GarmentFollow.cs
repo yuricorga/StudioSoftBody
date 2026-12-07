@@ -11,7 +11,7 @@ namespace StudioSoftBody
     // while the body is native (rest mode, reset, disabled).
     internal sealed partial class C2SoftMeshContact
     {
-        internal static bool GarmentsFollow = true;
+        bool GarmentsFollow { get { return Settings.On(SB.Garments); } }
         // Cloth within Full of the skin follows it completely; the share fades to zero at Reach.
         internal static float GarmentFull = .015f, GarmentReach = .035f;
         const int MaxGarments = 12, MaxGarmentVertices = 65535, GarmentNeighbours = 4;
@@ -20,7 +20,8 @@ namespace StudioSoftBody
         {
             internal SkinnedMeshRenderer Skin;
             internal Mesh Original, Clone;
-            internal Vector3[] OriginalVertices, OriginalNormals, Vertices, Normals;
+            internal Vector3[] OriginalVertices, OriginalNormals, Vertices, Normals, Posed, Shown;
+            internal Matrix4x4[] Maps; internal int[] PosedPass; internal int Pass;
             internal BoneWeight[] Weights;
             internal Matrix4x4[] Bind;
             internal Transform[] Bones;
@@ -279,19 +280,21 @@ namespace StudioSoftBody
             g.Uploaded = any; g.BodySequence = body.DisplayedSequence; g.BodyLease = body; g.BodyDelta = delta; garmentUploads++;
         }
 
-        // Turns each moved vertex's own normal by how its surrounding faces turned, so the cloth's custom
-        // shading is kept and dents shade like dents.
+        // Turns each moved vertex's own normal by how its surrounding faces turned on the posed cloth
+        // (see C2SurfaceNormals), so its custom shading is kept and dents shade like dents.
         static void RotateGarmentNormals(Garment g)
         {
             int n = g.OriginalVertices.Length;
-            if (g.Before == null || g.Before.Length != n) { g.Before = new Vector3[n]; g.After = new Vector3[n]; }
-            Vector3[] before = g.Before, after = g.After; Array.Clear(before, 0, n); Array.Clear(after, 0, n);
+            if (g.Before == null || g.Before.Length != n)
+            { g.Before = new Vector3[n]; g.After = new Vector3[n]; g.Posed = new Vector3[n]; g.Shown = new Vector3[n]; g.Maps = new Matrix4x4[n]; g.PosedPass = new int[n]; g.Pass = 0; }
+            Vector3[] before = g.Before, after = g.After; Array.Clear(before, 0, n); Array.Clear(after, 0, n); g.Pass++;
             int[] t = g.Triangles;
             for (int a = 0; a < g.AffectedTris.Length; a++)
             {
                 int i = g.AffectedTris[a]; int i0 = t[i], i1 = t[i + 1], i2 = t[i + 2];
-                Vector3 fb = Vector3.Cross(g.OriginalVertices[i1] - g.OriginalVertices[i0], g.OriginalVertices[i2] - g.OriginalVertices[i0]);
-                Vector3 fa = Vector3.Cross(g.Vertices[i1] - g.Vertices[i0], g.Vertices[i2] - g.Vertices[i0]);
+                PoseGarment(g, i0); PoseGarment(g, i1); PoseGarment(g, i2);
+                Vector3 fb = Vector3.Cross(g.Posed[i1] - g.Posed[i0], g.Posed[i2] - g.Posed[i0]);
+                Vector3 fa = Vector3.Cross(g.Shown[i1] - g.Shown[i0], g.Shown[i2] - g.Shown[i0]);
                 int h0 = g.Weld[i0], h1 = g.Weld[i1], h2 = g.Weld[i2];
                 before[h0] += fb; before[h1] += fb; before[h2] += fb; after[h0] += fa; after[h1] += fa; after[h2] += fa;
             }
@@ -299,10 +302,16 @@ namespace StudioSoftBody
             for (int v = 0; v < n; v++)
             {
                 int h = g.Weld[v]; Vector3 b = before[h], a = after[h];
-                if (b.sqrMagnitude < 1e-20f || a.sqrMagnitude < 1e-20f || g.Vertices[v] == g.OriginalVertices[v]) continue;
-                Vector3 r = Quaternion.FromToRotation(b, a) * g.OriginalNormals[v];
-                if (Finite(r)) g.Normals[v] = r;
+                if (g.PosedPass[v] != g.Pass || b.sqrMagnitude < 1e-24f || a.sqrMagnitude < 1e-24f || g.Vertices[v] == g.OriginalVertices[v]) continue;
+                Vector3 shown = g.Maps[v].MultiplyVector(g.OriginalNormals[v]), r; float length = shown.magnitude;
+                if (length > 1e-10f && InverseDisplacement(g.Maps[v], RotateFromTo(b, a, shown) * length, out r)) g.Normals[v] = r;
             }
+        }
+        static void PoseGarment(Garment g, int v)
+        {
+            if (g.PosedPass[v] == g.Pass) return;
+            g.PosedPass[v] = g.Pass; Matrix4x4 m = Weighted(g.Matrices, g.Weights[v]);
+            g.Maps[v] = m; g.Posed[v] = m.MultiplyPoint3x4(g.OriginalVertices[v]); g.Shown[v] = g.Posed[v] + m.MultiplyVector(g.Vertices[v] - g.OriginalVertices[v]);
         }
 
         void RestoreGarment(Garment g)

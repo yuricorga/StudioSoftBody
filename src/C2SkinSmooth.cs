@@ -71,6 +71,54 @@ namespace StudioSoftBody
 
         // output/native: render-layout world positions. rowNodes: solver node of each render row.
         // project runs after every pass, on the smoothed rows only. Returns the rows it smoothed.
+        // Many passes over the whole skin (small volume): the fingers push back only after every
+        // few passes, and not at all when nothing is near.
+        internal static int PushEvery = 4;
+        internal int ApplyWide(float[] output, float[] native, int[] rowNodes, Projector project, int passes)
+        {
+            int n = rows.Length; bool moved = false; float[] d = delta, to = next; float lim = ActiveDelta * ActiveDelta;
+            for (int g = 0; g < n; ++g)
+            {
+                int o = rows[g] * 3, q = g * 3;
+                float dx = output[o] - native[o], dy = output[o + 1] - native[o + 1], dz = output[o + 2] - native[o + 2];
+                d[q] = dx; d[q + 1] = dy; d[q + 2] = dz; moved |= dx * dx + dy * dy + dz * dz >= lim;
+            }
+            if (!moved) return 0;
+            int pc = 0;
+            if (project != null)
+            {
+                if (projIds.Length < n) { projIds = new int[n]; projNodes = new int[n]; }
+                for (int g = 0; g < n; ++g) { int r = rows[g]; if (rowNodes[r] < 0) continue; projIds[pc] = r; projNodes[pc] = rowNodes[r]; ++pc; }
+            }
+            int[] start = adjStart, near = adj; float keep = 1f - Strength;
+            for (int pass = 1; pass <= passes; ++pass)
+            {
+                for (int g = 0, k = 0; g < n; ++g)
+                {
+                    int e = start[g + 1], c = e - k, q = g * 3;
+                    if (c == 0) { to[q] = d[q]; to[q + 1] = d[q + 1]; to[q + 2] = d[q + 2]; continue; }
+                    float mx = 0, my = 0, mz = 0;
+                    for (; k < e; ++k) { int h = near[k] * 3; mx += d[h]; my += d[h + 1]; mz += d[h + 2]; }
+                    float w = Strength / c;
+                    to[q] = keep * d[q] + w * mx; to[q + 1] = keep * d[q + 1] + w * my; to[q + 2] = keep * d[q + 2] + w * mz;
+                }
+                { float[] t = d; d = to; to = t; }
+                if (project == null ? pass < passes : pass % PushEvery != 0 && pass < passes) continue;
+                if (project != null)
+                {
+                    for (int g = 0; g < n; ++g) { int o = rows[g] * 3, q = g * 3; output[o] = native[o] + d[q]; output[o + 1] = native[o + 1] + d[q + 1]; output[o + 2] = native[o + 2] + d[q + 2]; }
+                    project(output, projIds, projNodes, pc);
+                    for (int g = 0; g < n; ++g) { int o = rows[g] * 3, q = g * 3; d[q] = output[o] - native[o]; d[q + 1] = output[o + 1] - native[o + 1]; d[q + 2] = output[o + 2] - native[o + 2]; }
+                }
+            }
+            for (int g = 0; g < n; ++g)
+            {
+                int q = g * 3; float dx = d[q], dy = d[q + 1], dz = d[q + 2];
+                foreach (int r in groupRows[g]) { int o = r * 3; output[o] = native[o] + dx; output[o + 1] = native[o + 1] + dy; output[o + 2] = native[o + 2] + dz; }
+            }
+            return n;
+        }
+
         internal int Apply(float[] output, float[] native, int[] rowNodes, Projector project)
         {
             int n = rows.Length; activeCount = 0;

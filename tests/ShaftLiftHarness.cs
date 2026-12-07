@@ -28,7 +28,6 @@ static class ShaftLiftHarness
         C2FastSoftSolver.PressedDeviation = Env("PRESSDEV", C2FastSoftSolver.PressedDeviation);
         C2FastSoftSolver.CapsuleFriction = Environment.GetEnvironmentVariable("CAPFRIC") != "0";
         C2FastSoftSolver.GripMaxMu = Env("MAXMU", C2FastSoftSolver.GripMaxMu); C2FastSoftSolver.GripFrom = Env("GFROM", C2FastSoftSolver.GripFrom); C2FastSoftSolver.GripFull = Env("GFULL", C2FastSoftSolver.GripFull);
-        C2FastSoftSolver.PropGrip = Env("PROPGRIP", C2FastSoftSolver.PropGrip);
         var left = regions[0];
         int tip = 0; float best = float.MinValue;
         for (int i = 0; i < left.NodeCount; ++i) { float z = refs[(left.Offset + i) * 3 + 2]; if (z > best) { best = z; tip = left.Offset + i; } }
@@ -48,7 +47,7 @@ static class ShaftLiftHarness
         if (Environment.GetEnvironmentVariable("RUB") != null)
         {
             // A hand-like horizontal capsule (r 2.5 cm) pressed 2 cm into the front of the breast, then slid 8 cm up.
-            var p = new C2FastSoftParams { GoalFrequency = 1.8f, GoalDampingRatio = .55f, Support = .25f, CoreSupport = .5f, Elasticity = .35f, DampingRate = 4f,
+            var p = new C2FastSoftParams { PropGrip = Env("PROPGRIP", .25f), GoalFrequency = 1.8f, GoalDampingRatio = .55f, Support = .25f, CoreSupport = .5f, Elasticity = .35f, DampingRate = 4f,
                 GravityScale = .67f, MaxDeviation = .16f, BulkFreedom = .92f, Friction = .35f, SkinMargin = .0025f, DeformationOnly = true, Separation = true };
             var solver = new C2FastSoftSolver(regions, bank.NodeCount, true); var c = new C2FastColliders();
             float cr = .025f, front = tipZ + cr; float maxDrag = 0;
@@ -80,7 +79,7 @@ static class ShaftLiftHarness
         foreach (string ls in lifts)
         {
             float L = float.Parse(ls, ci) * .01f;
-            var p = new C2FastSoftParams { GoalFrequency = Env("FREQ", 1.8f), GoalDampingRatio = .55f, Support = Env("SUPPORT", .25f), CoreSupport = .5f,
+            var p = new C2FastSoftParams { PropGrip = Env("PROPGRIP", .25f), GoalFrequency = Env("FREQ", 1.8f), GoalDampingRatio = .55f, Support = Env("SUPPORT", .25f), CoreSupport = .5f,
                 Elasticity = Env("ELAST", .35f), DampingRate = 4f, GravityScale = .67f, MaxDeviation = Env("MAXDEV", .16f), BulkFreedom = Env("BULK", .92f),
                 Friction = Env("FRIC", .35f), SkinMargin = .0025f, DeformationOnly = true, Separation = true, SubstepHz = (int)Env("SUBHZ", 480f) };
             var solver = new C2FastSoftSolver(regions, bank.NodeCount, true);

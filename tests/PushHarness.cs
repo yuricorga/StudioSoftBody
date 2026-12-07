@@ -20,7 +20,7 @@ static class PushHarness
         CultureInfo ci = CultureInfo.InvariantCulture;
         if (Environment.GetEnvironmentVariable("ONESIDED") == "0") C2FastSoftSolver.OneSided = false;
         if (Environment.GetEnvironmentVariable("PROPFRIC") == "0") C2FastSoftSolver.PropFriction = false;
-        C2FastSoftSolver.PropGrip = Env("GRIP", C2FastSoftSolver.PropGrip); C2FastSoftSolver.GripFrom = Env("GFROM", C2FastSoftSolver.GripFrom); C2FastSoftSolver.GripFull = Env("GFULL", C2FastSoftSolver.GripFull); C2FastSoftSolver.PressedDeviation = Env("PRESSDEV", C2FastSoftSolver.PressedDeviation);
+        C2FastSoftSolver.GripFrom = Env("GFROM", C2FastSoftSolver.GripFrom); C2FastSoftSolver.GripFull = Env("GFULL", C2FastSoftSolver.GripFull); C2FastSoftSolver.PressedDeviation = Env("PRESSDEV", C2FastSoftSolver.PressedDeviation);
         var bank = C2PreparedNativeBank.Load(Path.GetFullPath(args[0]));
         byte[] raw = File.ReadAllBytes(args[1]);
         float[] rest = new float[raw.Length / 4]; Buffer.BlockCopy(raw, 0, rest, 0, raw.Length);
@@ -46,7 +46,7 @@ static class PushHarness
             if (Math.Abs(x - TX) < .015f && Math.Abs(z - az) < .015f) { under = Math.Min(under, y); top = Math.Max(top, y); }
             if (Math.Abs(z - az) < .015f && Math.Abs(y - TY) < .03f) medial = Math.Max(medial, x);
         }
-        var p = new C2FastSoftParams { GoalFrequency = Env("FREQ", 1.8f), GoalDampingRatio = .55f, Support = Env("SUPPORT", .25f), CoreSupport = .5f,
+        var p = new C2FastSoftParams { PropGrip = Env("GRIP", .25f), GoalFrequency = Env("FREQ", 1.8f), GoalDampingRatio = .55f, Support = Env("SUPPORT", .25f), CoreSupport = .5f,
             Elasticity = Env("ELAST", .35f), DampingRate = 4f, GravityScale = .67f, MaxDeviation = Env("MAXDEV", .0935f), BulkFreedom = Env("BULK", .92f) };
         p.DeformationOnly = Environment.GetEnvironmentVariable("DEFONLY") == "1";
         Console.WriteLine(string.Format(ci, "one-sided {0} limit {1:F0}mm bulk {2} freq {3} | push {4:F0}mm; nipple ({5:F3},{6:F3},{7:F3}) under {8:F3} top {9:F3} medial {10:F3}",

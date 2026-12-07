@@ -19,7 +19,7 @@ namespace StudioSoftBody
         Vector3 hit,normal;
         float radius=.04f;
         internal string Status="Paint is off.";
-        internal void Tick(C2DeformationDebugFrame value,bool enabled,bool elasticity,float brushRadius,float target,float strength,bool blocked)
+        internal void Tick(C2DeformationDebugFrame value,bool enabled,bool elasticity,float brushRadius,float target,float strength,bool blocked,SBCharacter own)
         {
             frame=value;active=enabled;elastic=elasticity;radius=Mathf.Clamp(brushRadius,.005f,.2f);
             hasHit=false;if(!enabled){Status="Paint is off.";return;}
@@ -28,7 +28,7 @@ namespace StudioSoftBody
             {Camera camera=Studio.Studio.Instance.cameraCtrl.GetComponent<Camera>();if(camera!=null)view=camera;}
             if(frame==null||frame.WorldNodes==null||frame.Triangles==null||view==null||!C2MaterialProfile.Ready)
             {Status="Waiting for the simulation mesh.";return;}
-            mask=C2MaterialProfile.CopyWeights(elastic);
+            mask=Mask(own);
             boundary.Clear();foreach(int index in frame.Triangles)boundary.Add(index);
             if(blocked||EventSystem.current!=null&&EventSystem.current.IsPointerOverGameObject())
             {Status="Move the brush over the breast mesh.";return;}
@@ -58,17 +58,28 @@ namespace StudioSoftBody
                     float falloff=1f-distance/radius;falloff=falloff*falloff*(3f-2f*falloff);
                     ids.Add(index);weights.Add(falloff);
                 }
+                if(frame.PaintTo!=null)Spread();
                 if(ids.Count>0)
                 {
-                    C2MaterialProfile.Paint(ids.ToArray(),weights.ToArray(),target,
-                        Mathf.Clamp(strength*Time.unscaledDeltaTime,0f,1f),elastic);
-                    mask=C2MaterialProfile.CopyWeights(elastic);
+                    float amount=Mathf.Clamp(strength*Time.unscaledDeltaTime,0f,1f);
+                    if(own!=null)C2MaterialProfile.Paint(own,ids.ToArray(),weights.ToArray(),target,amount,elastic);
+                    else C2MaterialProfile.Paint(ids.ToArray(),weights.ToArray(),target,amount,elastic);
+                    mask=Mask(own);
                 }
-                if(Input.GetMouseButtonUp(0))C2MaterialProfile.Save();
-                Status="Painting "+(elastic?"elasticity":"damping")+"; auto-saved.";
+                Status="Painting "+(elastic?"elasticity":"damping")+(own!=null?" on this character only.":" on the shared map.");
             }
             else Status="Hold left mouse to paint. Blue = low, red = high.";
-            if(Input.GetMouseButtonUp(0))C2MaterialProfile.Save();
+            if(own==null&&Input.GetMouseButtonUp(0))C2MaterialProfile.Save();
+        }
+        // A map of its own, or the shared one.
+        float[] Mask(SBCharacter own){float[] map=own==null?null:own.Map(elastic);return map!=null?map:C2MaterialProfile.CopyWeights(elastic);}
+        // Points of the small volume to the points of the paint map they stand for.
+        void Spread()
+        {
+            Dictionary<int,float> at=new Dictionary<int,float>();
+            for(int i=0;i<ids.Count;i++)at[ids[i]]=weights[i];
+            ids.Clear();weights.Clear();float w;
+            for(int i=0;i<frame.PaintTo.Length;i++)if(at.TryGetValue(frame.PaintTo[i],out w)){ids.Add(i);weights.Add(w);}
         }
         static Vector3 Point(float[] a,int i){int n=i*3;return new Vector3(a[n],a[n+1],a[n+2]);}
         void OnRenderObject()
@@ -86,8 +97,9 @@ namespace StudioSoftBody
             {
                 foreach(int index in boundary)
                 {
-                    if(index<0||index>=mask.Length||index*3+2>=frame.WorldNodes.Length)continue;
-                    float amount=elastic?Mathf.InverseLerp(.1f,2f,mask[index]):mask[index];
+                    if(index<0||index*3+2>=frame.WorldNodes.Length)continue;
+                    int painted=frame.PaintOf!=null?frame.PaintOf[index]:index;if(painted>=mask.Length)continue;
+                    float amount=elastic?Mathf.InverseLerp(.1f,2f,mask[painted]):mask[painted];
                     GL.Color(Color.Lerp(new Color(.1f,.3f,1f),new Color(1f,.15f,.1f),amount));
                     Vector3 p=Point(frame.WorldNodes,index);Vector3 r=view.transform.right*.0025f,u=view.transform.up*.0025f;
                     GL.Vertex(p-r);GL.Vertex(p+r);GL.Vertex(p-u);GL.Vertex(p+u);

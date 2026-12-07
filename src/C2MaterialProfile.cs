@@ -169,16 +169,52 @@ namespace StudioSoftBody
                 if(!ready)return;
                 float[] values=elastic?elasticityWeights:dampingWeights;
                 target=Bound(target,elastic?.1f:0f,elastic?2f:1f,1f);strength=Bound(strength,0f,1f,0f);
-                bool changed=false;
-                for(int i=0;i<ids.Length;i++)
-                {
-                    int id=ids[i];if(id<0||id>=nodeCount)continue;
-                    float amount=strength*Bound(falloff[i],0f,1f,0f);
-                    float value=values[id]+(target-values[id])*amount;
-                    if(value==values[id])continue;values[id]=value;changed=true;
-                }
-                if(changed)Changed();
+                if(Blend(values,ids,falloff,target,strength))Changed();
             }
+        }
+        static bool Blend(float[] values,int[] ids,float[] falloff,float target,float strength)
+        {
+            bool changed=false;
+            for(int i=0;i<ids.Length;i++)
+            {
+                int id=ids[i];if(id<0||id>=values.Length)continue;
+                float amount=strength*Bound(falloff[i],0f,1f,0f);
+                float value=values[id]+(target-values[id])*amount;
+                if(value==values[id])continue;values[id]=value;changed=true;
+            }
+            return changed;
+        }
+        // The same on a character's own map, which starts as a copy of the shared one.
+        internal static void Paint(SBCharacter character,int[] ids,float[] falloff,float target,float strength,bool elastic)
+        {
+            if(!Ready||ids==null||falloff==null||ids.Length!=falloff.Length)return;
+            float[] own=character.Map(elastic),map=own!=null?(float[])own.Clone():CopyWeights(elastic);
+            if(Blend(map,ids,falloff,Bound(target,elastic?.1f:0f,elastic?2f:1f,1f),Bound(strength,0f,1f,0f)))character.SetMap(elastic,map);
+        }
+        internal static void Fill(SBCharacter character,float value,bool elastic)
+        {
+            int count=NodeCount;if(!Ready||count==0)return;
+            float[] map=new float[count];value=Bound(value,elastic?.1f:0f,elastic?2f:1f,1f);
+            for(int i=0;i<count;i++)map[i]=value;character.SetMap(elastic,map);
+        }
+        // The sliders' values saved by 0.4.8 and before (or shipped, when nothing was saved), to
+        // move them into the config once. Null when there are none for the current response.
+        internal static System.Collections.Generic.Dictionary<string,float> SavedSliders()
+        {
+            try
+            {
+                string text=File.Exists(ProfilePath)?File.ReadAllText(ProfilePath):Encoding.UTF8.GetString(C2NativeRuntime.ReadResource(DefaultProfileResource,MaxBytes));
+                int end=text.IndexOf("\"damping_weights\"",StringComparison.Ordinal);if(end>0)text=text.Substring(0,end);
+                System.Collections.Generic.Dictionary<string,float> found=new System.Collections.Generic.Dictionary<string,float>();
+                foreach(System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text,"\"(\\w+)\":(-?[0-9.eE+-]+|true|false)"))
+                {
+                    string raw=m.Groups[2].Value;float v;
+                    if(raw=="true"||raw=="false")found[m.Groups[1].Value]=raw=="true"?1f:0f;
+                    else if(Single.TryParse(raw,NumberStyles.Float,CultureInfo.InvariantCulture,out v))found[m.Groups[1].Value]=v;
+                }
+                float model;return found.TryGetValue("response_model",out model)&&model>=ResponseModel?found:null;
+            }
+            catch(Exception){return null;}
         }
 
         internal static void Fill(float value,bool elastic)
@@ -277,17 +313,12 @@ namespace StudioSoftBody
                 if(saved!=null&&saved.Model<ResponseModel)
                 {
                     dampingWeights=saved.DampingWeights;elasticityWeights=saved.ElasticityWeights;
-                    separationEnabled=saved.SeparationEnabled;separationGap=saved.SeparationGap;separationStrength=saved.SeparationStrength;
                     Changed();status="Profile moved to the softer response; painted maps kept";return;
                 }
+                // The sliders' values in the file are only a copy of the global settings, which
+                // the plugin's config holds (older versions read them from here).
                 if(saved!=null)
                 {
-                    dampingRate=saved.Damping;elasticity=saved.Elasticity;
-                    gravityScale=saved.GravityScale;supportStrength=saved.SupportStrength;
-                    coreSupport=saved.CoreSupport;
-                    wiggleFrequency=saved.WiggleFrequency;wiggleDamping=saved.WiggleDamping;wiggleTravel=saved.WiggleTravel;
-                    wiggleAngle=saved.WiggleAngle;deformationLimit=saved.DeformationLimit;
-                    separationEnabled=saved.SeparationEnabled;separationGap=saved.SeparationGap;separationStrength=saved.SeparationStrength;
                     dampingWeights=saved.DampingWeights;elasticityWeights=saved.ElasticityWeights;
                 }
                 // Republish with an increasing revision, including explicit

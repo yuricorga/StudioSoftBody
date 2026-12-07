@@ -654,3 +654,40 @@ Tester report (Nastro): with KKShapeEditor 2.0.8, repeated "Blend shape index ou
   and the soft body pauses; it takes the edited mesh again 0.4 s after the last change.
 - `CaptureBlend` reads the shapes from our own clone, so no other plugin can remove them.
 - The supported-body check is repeated when a mesh is subdivided in place.
+
+## 0.4.9: settings per character, small breasts, shading
+
+- **Normals** (`C2SurfaceNormals`, tester report by Acezen). The turn of the skin was measured
+  on the bind shape, which the bust and nipple bones stretch unevenly: the skin turned about
+  40 degrees at most, the shading up to 176. It is now measured on the posed body. All copies
+  of a point along a UV seam share one turn and show identical positions and normals, so
+  tessellation opens nothing. On the underside of the breast the game's own normals are wrong
+  (typically 38 degrees on one body); where skin moves, they are put right.
+- **Edge of the simulated skin** (`C2SkinEdge`). The rim was held still and the skin past it
+  only followed the bones, so a breast moving up left a ledge. A band of about 2 cm inside and
+  4.5 cm outside takes the shape of least bending. Its weights are computed once.
+- **Folds** (`SmoothSkin` in the solver). Nothing resisted bending. Each skin node may stand
+  off the mean of its near and wide ring of neighbours only as far as in the animated shape,
+  plus 5% of their distance. All nodes are looked at every fourth substep, folded ones in
+  between. Part of "Smooth dents". Dragging the breast upward by hand holds a bit less than
+  before (about 20 mm of a 40 mm move instead of 26).
+- **Skin let go** (`EaseBack`) returns at a limited speed, plus the speed of the hand, instead
+  of snapping back up to 4 cm in one frame.
+- **Small breasts** (`C2VolumeFit`, `assets/small-breast-volume.bin`: 12 mm, 1,004 nodes).
+  The first volume was built on very large breasts. On small ones its inner nodes sit too
+  deep, cells turn inside out, and it costs as much as on large ones. Used under 1.1 l per
+  breast, back above 1.25 l. Spring x3, elasticity x2 (x0.3 in contact), deformation limits
+  scaled, suction matched to the large volume. Offline: 25 to 35% less physics time, volume
+  kept in a deep palm press 80 -> 93% and 74 -> 87% on two bodies. Worse: creases under four
+  fingers over the nipple.
+- **Settings per character** (`SBSettings`, `SBScene`). The solver's settings were statics and
+  shared fields. Each frame now carries a fixed snapshot: the character's own values over the
+  global ones. Global is the BepInEx config; the copy in `active.materials.json` is only read
+  once, to move older settings over. Own values and maps are saved by KKAPI in the scene.
+  Offline: a character comes out bit-identical alone or next to one with other settings, and
+  with shared settings hand, pinch, suction and bounce are identical to the build before.
+- **Panel.** Still immediate GUI, with its own look (`SBPanelStyle`). It follows the selection
+  in the workspace. "Breasts collide with each other" and "Gentle breast separation" were two
+  switches for one thing and are merged.
+- **API** (`SoftBodyApi`): `GetSetting`, `SetSetting` (character or null for global) and
+  `UseGlobalSettings`.

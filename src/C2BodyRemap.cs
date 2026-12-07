@@ -119,6 +119,7 @@ namespace StudioSoftBody
                 b.Name = a.Name; b.Offset = a.Offset; b.NodeCount = a.NodeCount; b.TetCount = a.TetCount; b.InteriorCount = a.InteriorCount;
                 b.Density = a.Density; b.Mu = a.Mu; b.Lambda = a.Lambda; b.Damping = a.Damping;
                 b.Rest = a.Rest; b.Tets = a.Tets; b.Pins = a.Pins; b.SourceBary = a.SourceBary; b.SourceFrameOffset = a.SourceFrameOffset;
+                if (a.Fit != null && (b.Fit = a.Fit.Remap(match)) == null) { reason = "edge vertex outside the breast reference"; return null; }
                 b.SourceTriangles = new int[a.SourceTriangles.Length];
                 for (int i = 0; i < a.SourceTriangles.Length; ++i)
                 {

@@ -13,7 +13,7 @@ namespace StudioSoftBody
     // colliders, such as the floor, stay. Everything removed is put back on Restore.
     internal sealed class C2BustColliderFilter
     {
-        internal static bool Enabled = true;
+        internal bool Enabled = true;
         static readonly string[] LimbBones = {
             "cf_j_hand_", "cf_j_forearm01_", "cf_j_arm00_", "cf_d_arm", "cf_d_forearm", "cf_s_hand_", "cf_s_arm", "cf_s_forearm",
             "cf_j_thumb", "cf_j_index", "cf_j_middle", "cf_j_ring", "cf_j_little" };

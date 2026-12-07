@@ -41,6 +41,7 @@
     <Reference Include="Assembly-CSharp-firstpass"><HintPath>$(Managed)\Assembly-CSharp-firstpass.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="BepInEx"><HintPath>$(GameRoot)\BepInEx\core\BepInEx.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="0Harmony"><HintPath>$(GameRoot)\BepInEx\core\0Harmony.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="ExtensibleSaveFormat"><HintPath>$(GameRoot)\BepInEx\plugins\KK_BepisPlugins\ExtensibleSaveFormat.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="KKAPI"><HintPath>$(GameRoot)\BepInEx\plugins\KKAPI.dll</HintPath><Private>False</Private></Reference>
   </ItemGroup>
 
@@ -52,6 +53,9 @@
   <ItemGroup>
     <EmbeddedResource Include="assets\isotropic10-native-bank.bin">
       <LogicalName>StudioSoftBody.isotropic10-native-bank.bin</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="assets\small-breast-volume.bin">
+      <LogicalName>StudioSoftBody.small-breast-volume.bin</LogicalName>
     </EmbeddedResource>
     <EmbeddedResource Include="assets\default.materials.json">
       <LogicalName>StudioSoftBody.default.materials.json</LogicalName>

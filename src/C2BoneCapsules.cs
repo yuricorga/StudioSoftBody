@@ -22,9 +22,6 @@ namespace StudioSoftBody
         // C2CharacterContactMeshes.MouthPart), and the head sphere shrinks to the
         // skull behind the mouth so lips and the mouth opening decide contact.
         internal static bool MouthContact = true;
-        // Suction: breast skin in front of a mouth is drawn toward the inside of the
-        // mouth, as a spring this many times the tissue's own hold (0 = off).
-        internal static float MouthSuction = .5f;
         const float MouthReach = .035f;
         // How far the mouth turns toward the opening when the jaw opens: 0 not at all, 1 all the
         // way (its front then points at the middle of the opening).
@@ -61,7 +58,6 @@ namespace StudioSoftBody
         // Her own upper arm starts this far down from the shoulder joint: the shoulder and armpit
         // always sit against the side of the breast, so a capsule there would press it in any pose.
         internal static float OwnShoulderSkip = .35f;
-        internal static bool OwnArms = true;
 
         readonly Dictionary<int, Character> characters = new Dictionary<int, Character>();
         readonly List<int> gone = new List<int>();
@@ -71,7 +67,7 @@ namespace StudioSoftBody
         internal string Note = "character capsules: none";
 
         // World capsules (ax ay az bx by bz r) of every other character near the query box.
-        internal void Update(OCIChar own, Bounds query)
+        internal void Update(OCIChar own, Bounds query, bool ownArms)
         {
             Count = 0; MouthCount = 0;
             if (!Enabled || !Studio.Studio.IsInstance()) return;
@@ -82,7 +78,7 @@ namespace StudioSoftBody
                 if (c.Root == null || !c.Root.gameObject.activeInHierarchy) continue;
                 // Studio's workspace eye hides a character without deactivating it.
                 if (c.Item == null && (c.Actor == null || c.Actor.charInfo == null || !c.Actor.charInfo.visibleAll)) continue;
-                if (c.Own && !OwnArms) continue;
+                if (c.Own && !ownArms) continue;
                 if ((c.Root.position - query.center).sqrMagnitude > Range * Range) continue;
                 if (!c.Measured) Measure(c);
                 if (!c.Measured) continue;
