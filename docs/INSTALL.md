@@ -1,4 +1,4 @@
-# Studio Soft Body 0.4.9 (prototype test build)
+# Studio Soft Body 0.4.10 (prototype test build)
 
 Soft, physically simulated breasts for **Koikatsu CharaStudio**. Hands, other
 characters, Studio items and the other breast press, squeeze and dent the skin, and the
@@ -6,6 +6,16 @@ tissue keeps its volume. Her own bra and top dent along with the skin.
 
 This is a **prototype test build**. Please report what looks wrong (see the end of this
 file), especially together with other body, shader, overlay and clothing mods.
+
+### New in 0.4.10
+
+- Works together with IsvratEverythingJellyPhysic (tested 1.1.0). Switch **Jelly jiggle
+  underneath** (Tools tab, Other plugins, on by default): that plugin keeps jiggling a
+  character (butt, thighs, belly...) while the soft body is on for her, and the soft body's
+  deformation goes on top. Her breasts are the soft body's alone: its breast physics turns
+  off for her and comes back when the soft body lets her go. Off: it pauses on her.
+- Fixed: the soft body did not turn on ("No supported breasts on this body") for a character
+  whose breasts IsvratEverythingJellyPhysic was moving.
 
 ### New in 0.4.9
 
@@ -19,12 +29,6 @@ file), especially together with other body, shader, overlay and clothing mods.
   lifted skin, and skin snapping back when a hand slides off.
 - "Breasts collide with each other" and "Gentle breast separation" are now one switch.
 - Your settings from older versions become the Global settings.
-
-### New in 0.4.8
-
-- Works together with KKShapeEditor (tested 2.0.8): no more errors, stopped soft body or lost
-  shape edits, at any breast skin detail. While you sculpt, select faces or subdivide there,
-  the soft body pauses, and it returns with the new shape.
 
 Older versions: <https://github.com/yuricorga/StudioSoftBody/releases>
 

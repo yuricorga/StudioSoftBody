@@ -19,13 +19,13 @@ namespace StudioSoftBody
     [DefaultExecutionOrder(21000)]
     public sealed class SBPlugin : BaseUnityPlugin
     {
-        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.4.9";
+        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.4.10";
         internal static SBPlugin Instance;
         // Main thread only.
         internal static void LogInfo(string message){SBPlugin p=Instance;if(p!=null){p.Logger.LogInfo(message);p.Note(message);}}
         internal static void LogWarning(string message){SBPlugin p=Instance;if(p!=null){p.Logger.LogWarning(message);p.Note(message);}}
         ConfigEntry<KeyboardShortcut> shortcut;
-        ConfigEntry<bool> diagnosticMode,diagnosticMesh,diagnosticPins,diagnosticColliders;
+        ConfigEntry<bool> diagnosticMode,diagnosticMesh,diagnosticPins,diagnosticColliders,jellyLayer;
         ConfigEntry<bool> softVolume;
         // Global settings are config entries; a character's own ones are kept here and in the scene.
         internal readonly SBStore Store=new SBStore();
@@ -52,6 +52,7 @@ namespace StudioSoftBody
             internal C2BustColliderFilter BustColliders;
         }
         readonly List<ActiveBody> bodies=new List<ActiveBody>(2);
+        readonly List<Transform> heldRoots=new List<Transform>(2);
         readonly List<C2SkinContact> frameContacts=new List<C2SkinContact>(2);
         long nextCohort,lastPublishedCohort;
         long sceneHostFrames,sceneHostTicks,sceneHostPeakTicks;
@@ -92,6 +93,7 @@ namespace StudioSoftBody
         internal bool DiagnosticShowMesh {get{return diagnosticMesh.Value;}set{diagnosticMesh.Value=value;}}
         internal bool DiagnosticShowPins {get{return diagnosticPins.Value;}set{diagnosticPins.Value=value;}}
         internal bool DiagnosticShowColliders {get{return diagnosticColliders.Value;}set{diagnosticColliders.Value=value;}}
+        internal bool JellyLayer {get{return jellyLayer.Value;}set{jellyLayer.Value=value;}}
         // actor null: the global setting.
         internal float Get(OCIChar of,SB setting){return Store.Get(of,setting);}
         internal void Set(OCIChar of,SB setting,float value)
@@ -197,6 +199,8 @@ namespace StudioSoftBody
             diagnosticMesh=Config.Bind("Inspection","Show simulation mesh",false,"Show solved physics and the native reference mesh.");
             diagnosticPins=Config.Bind("Inspection","Show attachments",false,"Draw attachment vertices.");
             diagnosticColliders=Config.Bind("Inspection","Show contact shapes",false,"Draw admitted collision shapes.");
+            jellyLayer=Config.Bind("Compatibility","IsvratEverythingJellyPhysic jiggle under the soft body",true,"With IsvratEverythingJellyPhysic installed: it keeps jiggling a character while the soft body is on for her, and the soft body's deformation goes on top. Its breast physics turns off for her meanwhile (the saved setting is not changed). Off: it pauses on her completely until the soft body lets her go.");
+            C2JellyCompat.Layer=jellyLayer.Value;jellyLayer.SettingChanged+=(s,e)=>C2JellyCompat.Layer=jellyLayer.Value;
             Global(SB.Damping,Config.Bind("Skin response","Damping rate",4f,"Velocity damping per second."));
             Global(SB.Elasticity,Config.Bind("Skin response","Elasticity",.35f,"Elastic stiffness multiplier."));
             Global(SB.Gravity,Config.Bind("Skin response","Gravity scale",.67f,"Gravity relative to Earth gravity."));
@@ -243,7 +247,7 @@ namespace StudioSoftBody
             if(!Config.Bind("Solver","Breasts collide with each other",true,"Not used any more: see Gentle breast separation.").Value)Set(null,SB.Separation,0f);
         }
         // After every plugin is loaded.
-        void Start(){if(!closed)C2ShapeEditorCompat.Install(Logger);}
+        void Start(){if(!closed){C2ShapeEditorCompat.Install(Logger);C2JellyCompat.Install(Logger);}}
         void Update()
         {
             if(closed)return;
@@ -285,6 +289,7 @@ namespace StudioSoftBody
         internal bool SeparationAllowed{get{return SimulatedCharacters<2||multiBreastCollision;}}
         void LateUpdate()
         {
+            if(!closed){heldRoots.Clear();foreach(ActiveBody b in bodies)heldRoots.Add(b.Root);C2JellyCompat.Track(heldRoots);}
             if(closed||!IsActive)return;
             if(SimulatedCharacters<2)multiBreastCollision=false;
             for(int i=bodies.Count-1;i>=0;i--)
@@ -373,6 +378,7 @@ namespace StudioSoftBody
             }
             finally
             {
+                foreach(ActiveBody body in bodies){try{body.Contact.LayerJiggle();}catch(Exception){}}
                 C2AllocProfile.Add(C2AllocProfile.Brush,ref am);
                 long elapsed=System.Diagnostics.Stopwatch.GetTimestamp()-sceneStarted;
                 sceneHostFrames++;sceneHostTicks+=elapsed;sceneHostPeakTicks=Math.Max(sceneHostPeakTicks,elapsed);
@@ -560,7 +566,7 @@ namespace StudioSoftBody
         void OnApplicationFocus(bool focused){if(!focused)PaintMode=false;}
         void OnDestroy()
         {
-            if(closed)return;closed=true;DisableCharacter("Studio Soft Body closed.");SBInputGuard.Dispose();C2ShapeEditorCompat.Dispose();
+            if(closed)return;closed=true;DisableCharacter("Studio Soft Body closed.");SBInputGuard.Dispose();C2ShapeEditorCompat.Dispose();C2JellyCompat.Dispose();
             if(panel!=null){panel.Dispose();panel=null;}if(Instance==this)Instance=null;
             C2MaterialProfile.Save();
             try{if(sessionLog!=null)sessionLog.Dispose();}catch{}sessionLog=null;

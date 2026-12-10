@@ -410,6 +410,14 @@ namespace StudioSoftBody
             if (Act(Part(b, 2, 3), "Restart", "Start the active characters again from their current pose.", false)) owner.RestartInspection();
             GUI.enabled = true; GUILayout.Space(4f);
             Close();
+            if (C2JellyCompat.Present)
+            {
+                Open("OTHER PLUGINS");
+                GUI.enabled = C2JellyCompat.CanLayer;
+                if (Flip("Jelly jiggle underneath", "IsvratEverythingJellyPhysic keeps jiggling a character (butt, thighs, belly...) while the soft body is on for her, and the soft body's deformation goes on top. Her breasts are the soft body's alone: its breast physics turns off for her and comes back when the soft body lets her go (its saved Breasts setting is not changed). Off: it pauses on her completely until the soft body lets her go.", owner.JellyLayer)) owner.JellyLayer = !owner.JellyLayer;
+                GUI.enabled = true;
+                Close();
+            }
             Open("BANK FILE");
             Say("The shared painted map, with a copy of the global settings.", SBStyle.Dim);
             Rect f = Inset(Line(26f));

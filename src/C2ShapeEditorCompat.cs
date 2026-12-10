@@ -53,6 +53,7 @@ namespace StudioSoftBody
             }
             return EditedElsewhere != null && EditedElsewhere(skin);
         }
+        internal static void Swap(SkinnedMeshRenderer skin, Mesh mesh) { SetMesh(skin, mesh); }
         // The clone carries the original's blend shapes in the same order: keep their weights.
         static void SetMesh(SkinnedMeshRenderer skin, Mesh mesh)
         {

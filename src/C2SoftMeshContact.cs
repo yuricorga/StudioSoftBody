@@ -42,6 +42,7 @@ namespace StudioSoftBody
             // Vertices always denotes the complete successfully displayed state.
             internal Vector3[] OriginalVertices, Vertices, OriginalNormals, UploadedNormals;
             internal Vector3[] VertexStageA, VertexStageB;
+            internal Vector3[] JiggleV, JiggleN; internal bool JiggleShown; // C2JellyLayer
             internal Vector3[] World, AxisX, AxisY, AxisZ, BlendOffset, BlendNormalOffset;
             internal Vector3[] BlendWork, BlendNormalWork, ShapeLow, ShapeHigh, NormalLow, NormalHigh;
             internal Vector3[] NormalStageA, NormalStageB;
@@ -547,9 +548,10 @@ namespace StudioSoftBody
                     for(int n=0;n<meshes.Count;n++)if(meshes[n].Skin==skin) { found=true; break; }
                     if(found)continue;
                     if(C2MeshOwnership.Held(skin)) { note="paused: the mesh is being edited in KKShapeEditor"; nextRefresh=Time.realtimeSinceStartup+.2f; continue; }
-                    string why;
-                    if(!BreastBodySupported(skin.sharedMesh,out why)) { unsupported++; note="unsupported body "+skin.sharedMesh.name+": "+why; continue; }
-                    if(meshes.Count>=MaxMeshes||ownedVertices+skin.sharedMesh.vertexCount>MaxOwnedVertices)
+                    // Checked on the mesh we start from: another plugin's working copy carries its jiggle.
+                    string why; Mesh start=C2JellyCompat.Source(skin);
+                    if(!BreastBodySupported(start,out why)) { unsupported++; note="unsupported body "+start.name+": "+why; continue; }
+                    if(meshes.Count>=MaxMeshes||ownedVertices+start.vertexCount>MaxOwnedVertices)
                     { unsupported++; note="unsupported ownership capacity: "+skin.name; continue; }
                     string reason; Lease mesh=Acquire(skin,kind==0,out reason);
                     if(mesh==null) { unsupported++; note="unsupported "+skin.name+": "+reason; }
@@ -574,7 +576,7 @@ namespace StudioSoftBody
             reason="unreadable mesh/skin data"; Lease mesh=null;
             try
             {
-                Mesh source=skin.sharedMesh; Transform[] bones=skin.bones;
+                Mesh source=C2JellyCompat.Source(skin); Transform[] bones=skin.bones;
                 Mesh blocked;
                 if(blockedRefinements.TryGetValue(skin.GetInstanceID(),out blocked)&&blocked==source)
                 {reason="refinement suspended for this source; explicit environment/factory reset required";return null;}

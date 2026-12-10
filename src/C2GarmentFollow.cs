@@ -19,7 +19,7 @@ namespace StudioSoftBody
         sealed class Garment
         {
             internal SkinnedMeshRenderer Skin;
-            internal Mesh Original, Clone;
+            internal Mesh Original, Clone, Found; // Found: what the renderer showed when taken (see C2JellyCompat)
             internal Vector3[] OriginalVertices, OriginalNormals, Vertices, Normals, Posed, Shown;
             internal Matrix4x4[] Maps; internal int[] PosedPass; internal int Pass;
             internal BoneWeight[] Weights;
@@ -27,7 +27,8 @@ namespace StudioSoftBody
             internal Transform[] Bones;
             internal Matrix4x4[] Matrices;
             internal int[] Triangles;
-            internal bool Tried, Uploaded;
+            internal bool Tried, Uploaded, JiggleShown;
+            internal Vector3[] JiggleV, JiggleN; // C2JellyLayer
             // Binding: Ids[k] is the garment vertex; Body[k*4+j], Weight[k*4+j] its skin neighbours.
             internal int[] Ids, Body; internal float[] Weight;
             internal int[] Weld;           // garment vertex -> weld head (same bind position)
@@ -68,9 +69,9 @@ namespace StudioSoftBody
                 bool known = false;
                 for (int i = 0; i < garments.Count; i++) if (garments[i].Skin == skin) { known = true; break; }
                 if (known || C2MeshOwnership.Held(skin)) continue;
-                Mesh source = skin.sharedMesh;
+                Mesh source = C2JellyCompat.Source(skin);
                 if (source.vertexCount < 3 || source.vertexCount > MaxGarmentVertices) continue;
-                garments.Add(new Garment { Skin = skin, Original = source });
+                garments.Add(new Garment { Skin = skin, Original = source, Found = skin.sharedMesh });
             }
         }
 
@@ -219,7 +220,7 @@ namespace StudioSoftBody
             for (int i = garments.Count - 1; i >= 0; i--)
             {
                 Garment g = garments[i];
-                if (g.Skin == null || (g.Clone != null && g.Skin.sharedMesh != g.Clone) || (g.Clone == null && g.Skin.sharedMesh != g.Original))
+                if (g.Skin == null || (g.Clone != null && g.Skin.sharedMesh != g.Clone) || (g.Clone == null && g.Skin.sharedMesh != g.Original && g.Skin.sharedMesh != g.Found))
                 { ReleaseGarment(g); garments.RemoveAt(i); continue; }
                 if (!g.Skin.enabled || !g.Skin.gameObject.activeInHierarchy) continue;
                 if (!showing) { RestoreGarment(g); continue; }

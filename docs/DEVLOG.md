@@ -691,3 +691,23 @@ Tester report (Nastro): with KKShapeEditor 2.0.8, repeated "Blend shape index ou
   switches for one thing and are merged.
 - **API** (`SoftBodyApi`): `GetSetting`, `SetSetting` (character or null for global) and
   `UseGlobalSettings`.
+
+## 0.4.10: IsvratEverythingJellyPhysic
+
+- That plugin shows a working copy of the body and clothes (`<mesh>_SbOwn`) and writes its
+  jiggle into it. We took that copy as the rest shape, so a character switched on while it
+  moved kept up to 0.75 mm of it, and the supported-body check failed outright while its
+  breast group dented her ("No supported breasts on this body", remembered per mesh).
+  `C2JellyCompat.Source` hands over the game's mesh (its `SbSoft._originals` record) for the
+  body, the garments and the check, and that mesh is put back on release.
+- Layering (switch *Jelly jiggle underneath*, Harmony patches on that plugin): it is not
+  paused on a held character. Each write it makes to a renderer we show is recorded as a
+  displacement from its base vertices instead (`ApplyVerticesNormalsTangents`), and when it
+  measures her (`BeginCapture`) it is shown the game's mesh. `C2JellyLayer` adds the
+  displacement after our display is final, fading as 1/(1+(d/2 mm)^2) with our own skin
+  movement d, so a hand keeps what it holds. Refined rows take it from their source face.
+- Its breast group reads as off (`SbGroupSettings.Active`) for a held character: its own poll
+  turns its breast physics off and on, the saved `Enabled` stays. Its breast contact is masked
+  as well. In Studio with a hand on her and her body bobbing 4 cm at 2 Hz: up to 21 mm of its
+  jiggle shown on free skin, 2.5 mm under the hand; our deepest press 137 mm with the layer,
+  141 mm without.

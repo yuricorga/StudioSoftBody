@@ -58,6 +58,7 @@ namespace StudioSoftBody
         internal void HoldGlobalDisplay(string reason){mesh.HoldGlobalDisplay(reason);}
         internal void SubmitGlobalFrame(){mesh.SubmitGlobalFrame();}
         internal void FinishGlobalFrame(){mesh.FinishGlobalFrame();}
+        internal void LayerJiggle(){mesh.LayerJiggle();}
         public void Dispose(){mesh.Dispose();world=null;}
     }
 }

@@ -7,9 +7,9 @@ the skin. The tissue keeps its volume, and her own bra and top dent along with i
 default the simulation sleeps when nothing touches the breasts, and the game's own breast
 physics, or those of a bone-physics plugin, are shown unchanged.
 
-> **Status: prototype test build (0.4.9).** New in this version: settings per character
-> with global ones behind them, a lighter volume for small breasts, a redesigned panel,
-> and fixed shading, seams and folds on moving breasts. The history of every version is
+> **Status: prototype test build (0.4.10).** New in this version: works together with
+> IsvratEverythingJellyPhysic, its jiggle under the soft body's deformation. The history
+> of every version is
 > in [docs/DEVLOG.md](docs/DEVLOG.md). Bug reports with screenshots and
 > `BepInEx\LogOutput.log` are very welcome, especially with other body, shader and
 > clothing mods.
@@ -171,6 +171,8 @@ files it uses are its BepInEx config, its saved skin tuning and an optional cust
 | `src/C2NativeCollisionSnapshot.cs`, `C2BoneCapsules.cs`, `C2CharacterContactMeshes.cs`, `C2FastSdf.cs` | Contact world: items, other characters, mouths |
 | `src/C2BustColliderFilter.cs` | Takes hand and arm bone-physics colliders off her breast bones while enabled |
 | `src/C2ShapeEditorCompat.cs` | Keeps KKShapeEditor on the original mesh while the soft body shows its own |
+| `src/C2JellyCompat.cs` | Starts from the game's mesh, not IsvratEverythingJellyPhysic's working copy; collects its jiggle |
+| `src/C2JellyLayer.cs` | Adds IsvratEverythingJellyPhysic's jiggle under the soft body's deformation |
 | `src/breast-source-reference.txt` | Bind positions of the bank's source vertices (embedded in the DLL) |
 | `assets/isotropic10-native-bank.bin` | Prepared breast volume, a checksummed binary data file (embedded in the DLL) |
 | `assets/small-breast-volume.bin` | The lighter volume for small breasts, in the same format |
@@ -219,6 +221,13 @@ The `.mesh` files are a body's bind vertices and triangles exported from the gam
   body replaces them only while something touches the breasts.
 - KKShapeEditor (tested 2.0.8): layer weights change live on the soft body. While you sculpt,
   select faces or subdivide, the soft body pauses, and it returns with the new shape.
+- IsvratEverythingJellyPhysic (tested 1.1.0): with **Jelly jiggle underneath** on (Tools tab,
+  OTHER PLUGINS; on by default), it keeps jiggling a character while the soft body is on for
+  her, and the soft body's deformation goes on top. Her breasts are the soft body's alone: its
+  breast physics turns off for her and comes back when the soft body lets her go (its saved
+  Breasts setting is not changed). Where the skin is pressed, its jiggle fades out.
+  With the switch off, it pauses on her (breasts, butt, thighs, arms) until the soft body lets
+  her go. Characters without the soft body keep its jiggle either way and still touch hers.
 - Male characters are not simulated, but they touch and press her.
 - Not supported yet: the Default (censored) body, the Outlined Slit bodies and the EV
   bodies.
