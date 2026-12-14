@@ -39,6 +39,8 @@ namespace StudioSoftBody
             internal bool Slab, Sphere;
             internal bool Bust;             // a breast: replaced by the breast skin when she is a soft body too
             internal int Side;              // breast: 1 left, 2 right
+            internal int Kind;              // what it collides as: KindBody, KindHand (palm, wrist) or KindFinger
+            internal int Finger = -1;       // a finger's capsule: side * 5 + finger (thumb 0 .. little 4)
         }
         sealed class Character
         {
@@ -52,6 +54,8 @@ namespace StudioSoftBody
             internal bool Own;              // the soft body's own character: only her arms (hands are C2Environment's)
             internal Transform Lips0, Lips1, Cavity, Head;   // mouth: upper/lower lip joints, mouth cavity
             internal bool Mouth;            // measured with MouthContact on (skull sphere, suction)
+            internal C2FingerMesh Fingers;  // detailed fingers: the finger segments as solids of their own mesh
+            internal SkinnedMeshRenderer FingersBody; internal float FingersRetry;
         }
         internal float[] Mouths = new float[7 * 4];   // lips xyz, cavity xyz, reach
         internal int MouthCount;
@@ -64,12 +68,26 @@ namespace StudioSoftBody
         float nextScan;
         internal float[] Data = new float[7 * 64];
         internal int Count;
+        // Collision types, switched per character (SB.BodyContact etc.): loose items count as environment.
+        internal const int KindBody = 0, KindHand = 1, KindFinger = 2;
+        // Detailed fingers: never her own (a soft body's hands keep their simple shapes).
+        internal bool OwnFingersFitted;
+        // Detailed fingers near the query box this frame: segment solids and their world poses
+        // (row-major rotation, translation). The capsules above are kept for the tissue.
+        internal C2FastSdf[] FingerSdfs = new C2FastSdf[32];
+        internal C2FingerMesh.Segment[] FingerSegments = new C2FingerMesh.Segment[32];
+        internal float[] FingerPoses = new float[12 * 32];
+        internal int FingerCount;
+        // Fingers of the character being collected whose segments are all built: their capsules are left out.
+        readonly bool[] fitted = new bool[10], fingerPending = new bool[10];
         internal string Note = "character capsules: none";
 
         // World capsules (ax ay az bx by bz r) of every other character near the query box.
         internal void Update(OCIChar own, Bounds query, bool ownArms)
+        { Update(own, query, ownArms, true, true, true, false); }
+        internal void Update(OCIChar own, Bounds query, bool ownArms, bool body, bool hands, bool environment, bool detailedFingers)
         {
-            Count = 0; MouthCount = 0;
+            Count = 0; MouthCount = 0; OwnFingersFitted = false; FingerCount = 0;
             if (!Enabled || !Studio.Studio.IsInstance()) return;
             if (Time.realtimeSinceStartup >= nextScan) Rescan(own, query.center);
             int caps = 0, chars = 0;
@@ -78,7 +96,13 @@ namespace StudioSoftBody
                 if (c.Root == null || !c.Root.gameObject.activeInHierarchy) continue;
                 // Studio's workspace eye hides a character without deactivating it.
                 if (c.Item == null && (c.Actor == null || c.Actor.charInfo == null || !c.Actor.charInfo.visibleAll)) continue;
+                // Detailed fingers: the finger segments of a character near the breasts, as solids
+                // of their own mesh. Not for soft-body characters (her own hands included).
+                Array.Clear(fitted, 0, fitted.Length);
+                if (detailedFingers && hands && c.Item == null && !c.Own && c.Actor != null && !SoftPeers.Contains(c.Actor) &&
+                    (c.Root.position - query.center).sqrMagnitude <= Range * Range) AddFingers(c, query);
                 if (c.Own && !ownArms) continue;
+                if (c.Item != null ? !environment : !body && !hands) continue;
                 if ((c.Root.position - query.center).sqrMagnitude > Range * Range) continue;
                 if (!c.Measured) Measure(c);
                 if (!c.Measured) continue;
@@ -86,7 +110,7 @@ namespace StudioSoftBody
                 chars++;
                 // Mouths are listed with suction off too: the solver also uses them to know
                 // where the opening between the lips is (suction itself checks its strength).
-                if (c.Mouth && c.Lips0 != null && c.Lips1 != null && c.Cavity != null && c.Head != null)
+                if (body && c.Mouth && c.Lips0 != null && c.Lips1 != null && c.Cavity != null && c.Head != null)
                 {
                     Vector3 lips = (c.Lips0.position + c.Lips1.position) * .5f, cavity = c.Cavity.position;
                     // Opening the jaw only tilts the mouth: it turns about the back of the mouth
@@ -111,6 +135,8 @@ namespace StudioSoftBody
                 foreach (Cap cap in c.Caps)
                 {
                     if (cap.A == null || (cap.B == null && !cap.Sphere)) continue;
+                    if (c.Item == null && (cap.Kind == KindBody ? !body : !hands)) continue;
+                    if (cap.Finger >= 0 && cap.Finger < 10 && fitted[cap.Finger]) continue; // detailed fingers stand in for it
                     if (cap.Gate != null && !(cap.Gate.enabled && cap.Gate.gameObject.activeInHierarchy)) continue;
                     if (cap.Bust && c.Actor != null && SoftPeers.Contains(c.Actor)) continue;
                     Vector3 a, b;
@@ -319,7 +345,94 @@ namespace StudioSoftBody
                 for (int i = 0; i < crotch.Count; ++i) MeasureGroup(c, Skin(crotch[i], false), CrotchGroup + i, lateral);
             }
             c.Caps.RemoveAll(cap => !(cap.Radius > .002f));
+            foreach (Cap cap in c.Caps) { cap.Kind = CapKind(cap); cap.Finger = FingerOf(cap.A != null ? cap.A.name : null); }
             c.Measured = c.Caps.Count > 0;
+        }
+
+        // Palm (wrist to middle knuckle) is the hand; every finger bone, the thumb's too, is a finger.
+        static int CapKind(Cap cap)
+        {
+            string n = cap.A != null ? cap.A.name : "";
+            if (n.StartsWith("cf_j_hand_", StringComparison.Ordinal)) return KindHand;
+            foreach (string f in FingerNames) if (n.StartsWith("cf_j_" + f + "0", StringComparison.Ordinal)) return KindFinger;
+            return KindBody;
+        }
+        internal static readonly string[] FingerNames = { "thumb", "index", "middle", "ring", "little" };
+        // side * 5 + finger for a finger bone (cf_j_ or cf_s_, then the finger's name, its
+        // number and _L / _R), else -1.
+        internal static int FingerOf(string n)
+        {
+            if (n == null || n.Length < 10 || !(n.StartsWith("cf_j_", StringComparison.Ordinal) || n.StartsWith("cf_s_", StringComparison.Ordinal))) return -1;
+            int side = n.EndsWith("_L", StringComparison.Ordinal) ? 0 : n.EndsWith("_R", StringComparison.Ordinal) ? 1 : -1;
+            if (side < 0) return -1;
+            for (int f = 0; f < FingerNames.Length; ++f)
+                if (string.CompareOrdinal(n, 5, FingerNames[f] + "0", 0, FingerNames[f].Length + 1) == 0) return side * 5 + f;
+            return -1;
+        }
+
+        // Adds the finger segments of this character near the query box (their solids once
+        // built; the first time they are measured from its body mesh, then built on a worker).
+        void AddFingers(Character c, Bounds query)
+        {
+            SkinnedMeshRenderer body = FindSkinCached(c);
+            if (body == null || body.sharedMesh == null) { Trace(c, body == null ? "no body mesh with finger bones" : "body has no mesh"); return; }
+            if (c.Fingers == null || !c.Fingers.Valid(body, c.Root))
+            {
+                if (Time.realtimeSinceStartup < c.FingersRetry && ReferenceEquals(c.FingersBody, body)) return;
+                c.FingersBody = body; c.FingersRetry = Time.realtimeSinceStartup + 5f; string why;
+                try { c.Fingers = C2FingerMesh.Build(body, c.Root, out why); }
+                catch (Exception error) { c.Fingers = null; why = error.GetType().Name + ": " + error.Message; }
+                if (c.Fingers == null) { Trace(c, "off: " + why); return; }
+                int verts = 0, tris = 0; foreach (C2FingerMesh.Segment s in c.Fingers.Segments) { verts += s.Local.Length / 3; tris += s.Triangles.Length / 3; }
+                SBPlugin.LogInfo("Detailed fingers for " + c.Root.name + " (" + body.name + "): " + c.Fingers.Segments.Count + " finger segments, " + verts + " vertices, " + tris + " triangles");
+            }
+            Bounds near = query; near.Expand(.03f);
+            int inRange = 0, added = 0;
+            foreach (C2FingerMesh.Segment s in c.Fingers.Segments)
+            {
+                if (s.Joint == null) continue;
+                Vector3 centre = s.Joint.position + s.Joint.rotation * s.Centre;
+                if (near.SqrDistance(centre) > s.Reach * s.Reach) continue;
+                inRange++;
+                C2FastSdf sdf = s.Sdf; if (sdf == null) continue;
+                if (FingerCount == FingerSdfs.Length)
+                {
+                    Array.Resize(ref FingerSdfs, FingerCount * 2); Array.Resize(ref FingerSegments, FingerCount * 2); Array.Resize(ref FingerPoses, FingerCount * 24);
+                }
+                FingerSdfs[FingerCount] = sdf; FingerSegments[FingerCount] = s; C2FingerMesh.Pose(s, FingerPoses, FingerCount * 12);
+                FingerCount++; added++;
+            }
+            // A finger's capsules give way to its segments once all of them are built.
+            for (int f = 0; f < 10; ++f) fitted[f] = false;
+            bool[] pending = fingerPending; Array.Clear(pending, 0, 10);
+            foreach (C2FingerMesh.Segment s in c.Fingers.Segments) if (s.Finger >= 0 && s.Finger < 10) { if (s.Sdf == null) pending[s.Finger] = true; else fitted[s.Finger] = true; }
+            for (int f = 0; f < 10; ++f) if (pending[f]) fitted[f] = false;
+            int ready = c.Fingers.Ready, failed = c.Fingers.Failures, all = c.Fingers.Segments.Count;
+            Trace(c, inRange + " segments near, " + added + " in contact use" + (ready < all ? " (" + (all - ready - failed) + " still building" + (failed > 0 ? ", " + failed + " failed" : "") + ")" : ""));
+        }
+        // Detailed fingers diagnostics: one line per character every 3 s while it changes.
+        readonly Dictionary<int, string> traced = new Dictionary<int, string>(); float traceAt;
+        void Trace(Character c, string what)
+        {
+            int id = c.Root != null ? c.Root.GetInstanceID() : 0; string last;
+            if (traced.TryGetValue(id, out last) && last == what && Time.realtimeSinceStartup < traceAt) return;
+            traced[id] = what; traceAt = Time.realtimeSinceStartup + 3f;
+            SBPlugin.LogInfo("Detailed fingers, " + (c.Root != null ? c.Root.name : "?") + (c.Own ? " (own)" : "") + ": " + what);
+        }
+        static SkinnedMeshRenderer FindSkinCached(Character c)
+        {
+            if (c.FingersBody != null && c.FingersBody.transform.IsChildOf(c.Root)) return c.FingersBody;
+            SkinnedMeshRenderer body = FindSkin(c.Root, "o_body_a");
+            if (body != null) return body;
+            // Otherwise the skinned mesh with the most finger bones (a male or modded body).
+            int best = 0;
+            foreach (SkinnedMeshRenderer r in c.Root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                Transform[] bones = r.bones; if (bones == null) continue;
+                int fingers = 0; foreach (Transform t in bones) if (t != null && FingerOf(t.name) >= 0) fingers++;
+                if (fingers > best) { best = fingers; body = r; }
+            }
+            return best >= 10 ? body : null;
         }
 
         // Penis accessories (SoS Cock and similar) attached at the crotch carry

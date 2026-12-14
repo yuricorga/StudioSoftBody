@@ -27,8 +27,6 @@ namespace StudioSoftBody
         internal readonly int NodeCount, SourceVertexCount, SourceTriangleIndexCount, Substeps, Iterations;
         internal readonly string SourceGeometryHash;
         internal readonly bool Experimental = true;
-        internal readonly string CoverageStatus = "experimental two breast regions; untouched source remains native; no full-body/self-contact proof";
-        internal readonly string BindingStatus = "fixed experimental nearest-native triangle barycentric/orthonormal-frame bindings, including interior nodes; animation and FEM validity unqualified";
 
         // Shared bank-lifetime caches in the complete native node layout.
         // Consumers must never modify either array.
@@ -253,6 +251,10 @@ namespace StudioSoftBody
             return result;
         }
 
+        // First node of each breast, and the end of the last.
+        internal int[] RegionOffsets()
+        { int[] o = new int[regions.Length + 1]; for (int r = 0; r < regions.Length; ++r) { o[r] = regions[r].Offset; o[r + 1] = regions[r].Offset + regions[r].NodeCount; } return o; }
+
         // Allocation-free variants for the per-frame in-process path.
         internal bool TryBindNodesInto(float[] sourceNativeWorld, float[] output)
         {
@@ -311,104 +313,6 @@ namespace StudioSoftBody
             int[] result=new int[ids.Count];ids.CopyTo(result);Array.Sort(result);return result;
         }
 
-        // Off-thread only. Duplicate immutable region views while keeping three
-        // domains distinct: local coarse IDs, joint wire IDs and merged source
-        // render IDs. Original arrays are never modified or reauthored.
-        internal static C2PreparedNativeBank CreateJointSameBank(C2PreparedNativeBank original,
-            C2DeformationDefinition[] actorSources,C2DeformationDefinition mergedDefinition)
-        {
-            if(original==null||actorSources==null||actorSources.Length!=2||mergedDefinition==null)
-                throw new ArgumentException("Joint bank requires two original sources and one merged numeric definition.");
-            if(original.NodeCount!=C2JointLayout.OriginalBankNodes||original.regions.Length!=2)
-                throw new InvalidOperationException("Joint mode requires the stock two-region 1873-row bank.");
-            int sourceVertices=0,sourceIndices=0;
-            for(int slot=0;slot<actorSources.Length;slot++)
-            {
-                C2DeformationDefinition source=actorSources[slot];
-                if(source==null||!source.Body||source.RenderLayout!=null||source.BindVertices==null||
-                    source.BindVertices.Length!=original.SourceVertexCount*3||SourceIdentity(source)!=original.SourceGeometryHash)
-                    throw new InvalidOperationException("Joint actor does not match the exact original bank source identity.");
-                sourceVertices=checked(sourceVertices+original.SourceVertexCount);
-                sourceIndices=checked(sourceIndices+original.SourceTriangleIndexCount);
-            }
-            if(sourceVertices>MaxSourceVertices||!mergedDefinition.Body||mergedDefinition.RenderLayout!=null||
-                mergedDefinition.BindVertices==null||mergedDefinition.BindVertices.Length!=sourceVertices*3||
-                mergedDefinition.Triangles==null||mergedDefinition.Triangles.Length!=sourceIndices)
-                throw new InvalidOperationException("Merged joint source layout does not match both original domains.");
-            int sourceOffset=0,triangleOffset=0;
-            Region[] joint=new Region[original.regions.Length*actorSources.Length];
-            for(int slot=0;slot<actorSources.Length;slot++)
-            {
-                C2DeformationDefinition source=actorSources[slot];
-                for(int i=0;i<source.BindVertices.Length;i++)
-                    if(source.BindVertices[i]!=mergedDefinition.BindVertices[sourceOffset*3+i])
-                        throw new InvalidOperationException("Merged joint bind vertices changed an original source domain.");
-                for(int i=0;i<source.Triangles.Length;i++)
-                    if(mergedDefinition.Triangles[triangleOffset+i]!=source.Triangles[i]+sourceOffset)
-                        throw new InvalidOperationException("Merged joint triangles do not retain exact per-actor source offsets.");
-                foreach(Region region in original.regions)
-                {
-                    Region copy=new Region();
-                    copy.Name=region.Name;copy.Offset=checked(region.Offset+slot*original.NodeCount);
-                    copy.NodeCount=region.NodeCount;copy.TetCount=region.TetCount;copy.FineCount=region.FineCount;copy.InteriorCount=region.InteriorCount;
-                    copy.Density=region.Density;copy.Mu=region.Mu;copy.Lambda=region.Lambda;copy.Damping=region.Damping;
-                    copy.Rest=region.Rest;copy.Tets=region.Tets;copy.Pins=region.Pins;
-                    copy.SourceBary=region.SourceBary;copy.SourceFrameOffset=region.SourceFrameOffset;
-                    copy.FineBary=region.FineBary;copy.FineFrameOffset=region.FineFrameOffset;copy.FineTriangles=region.FineTriangles;
-                    copy.SourceTriangles=OffsetIds(region.SourceTriangles,sourceOffset);
-                    copy.FineIds=OffsetIds(region.FineIds,sourceOffset);
-                    joint[slot*original.regions.Length+Array.IndexOf(original.regions,region)]=copy;
-                }
-                sourceOffset+=original.SourceVertexCount;triangleOffset+=original.SourceTriangleIndexCount;
-            }
-            return new C2PreparedNativeBank(checked(original.NodeCount*2),sourceVertices,sourceIndices,
-                original.Substeps,original.Iterations,SourceIdentity(mergedDefinition),joint);
-        }
-
-        private static int[] OffsetIds(int[] original,int offset)
-        {
-            int[] result=new int[original.Length];
-            for(int i=0;i<result.Length;i++)result[i]=checked(original[i]+offset);
-            return result;
-        }
-
-        // Appends the COMPLETE JSON array, including [ and ]. Intended for the
-        // background definition builder, never for Submit/TryConsume hot paths.
-        internal void AppendRegionsJson(StringBuilder text)
-        {
-            if (text == null) throw new ArgumentNullException("text");
-            text.Append('[');
-            for (int r = 0; r < regions.Length; ++r)
-            {
-                Region region = regions[r]; if (r != 0) text.Append(',');
-                text.Append("{\"name\":\"").Append(region.Name).Append("\",\"vertices\":");
-                AppendRows(text, region.Rest, 3); text.Append(",\"tetrahedra\":"); AppendRows(text, region.Tets, 4);
-                text.Append(",\"pins\":[");
-                for (int i = 0; i < region.Pins.Length; ++i) { if (i != 0) text.Append(','); text.Append(region.Pins[i].ToString(CultureInfo.InvariantCulture)); }
-                text.Append("],\"density\":").Append(Float(region.Density)).Append(",\"mu\":").Append(Float(region.Mu));
-                text.Append(",\"lambda\":").Append(Float(region.Lambda)).Append(",\"damping\":").Append(Float(region.Damping)).Append('}');
-            }
-            text.Append(']');
-        }
-
-        internal bool TryBindNodes(float[] sourceNativeWorld, out float[] nodeRefs, out string reason)
-        {
-            nodeRefs = null;
-            if (!Valid(sourceNativeWorld, SourceVertexCount * 3)) { reason = "source native render layout/nonfinite mismatch"; return false; }
-            float[] output = new float[NodeCount * 3];
-            foreach (Region region in regions)
-                for (int i = 0; i < region.NodeCount; ++i)
-                {
-                    double x, y, z;
-                    if (!Evaluate(sourceNativeWorld, 0, region.SourceTriangles, region.SourceBary, region.SourceFrameOffset, i, out x, out y, out z))
-                    { reason = "source native binding triangle is degenerate/nonfinite in " + region.Name; return false; }
-                    int at = (region.Offset + i) * 3;
-                    output[at] = (float)x; output[at + 1] = (float)y; output[at + 2] = (float)z;
-                }
-            if (!Valid(output, output.Length)) { reason = "source-node reference overflow"; return false; }
-            nodeRefs = output; reason = null; return true;
-        }
-
         internal bool TryTransfer(float[] sourceNativeWorld, float[] referenceNodes, float[] simulatedNodes,
             out float[] sourceWholeWorld, out string reason)
         { return TryTransfer(sourceNativeWorld, referenceNodes, simulatedNodes, referenceNodes, out sourceWholeWorld, out reason); }
@@ -444,35 +348,6 @@ namespace StudioSoftBody
                 }
             if (!Valid(output, output.Length)) { reason = "fine transfer overflow"; return false; }
             sourceWholeWorld = output; reason = null; return true;
-        }
-
-        // Presentation only: move retained displacement into the current animated
-        // reference without advancing physical state or the simulation clock.
-        // Every boundary node uses a fixed incident bank triangle; rigid actor
-        // motion is reproduced exactly in that triangle's orthonormal frame.
-        internal bool TryPresentNodes(float[] previousReference, float[] simulatedNodes, float[] currentReference,
-            out float[] presentedNodes)
-        {
-            presentedNodes = null;
-            if (!Valid(previousReference, NodeCount * 3) || !Valid(simulatedNodes, NodeCount * 3) ||
-                !Valid(currentReference, NodeCount * 3)) return false;
-            float[] output = (float[])currentReference.Clone();
-            for (int node = 0; node < NodeCount; ++node)
-            {
-                int at = node * 3;
-                double dx = (double)simulatedNodes[at] - previousReference[at];
-                double dy = (double)simulatedNodes[at + 1] - previousReference[at + 1];
-                double dz = (double)simulatedNodes[at + 2] - previousReference[at + 2];
-                if (dx == 0.0 && dy == 0.0 && dz == 0.0) continue;
-                int face = diagnosticNodeTriangle[node];
-                if (face < 0 || !TransportDelta(previousReference, currentReference, 0, diagnosticTriangles, face, ref dx, ref dy, ref dz))
-                    return false;
-                output[at] = (float)(currentReference[at] + dx);
-                output[at + 1] = (float)(currentReference[at + 1] + dy);
-                output[at + 2] = (float)(currentReference[at + 2] + dz);
-            }
-            if (!Valid(output, output.Length)) return false;
-            presentedNodes = output; return true;
         }
 
         private static bool TransportDelta(float[] previous,float[] current,int offset,int[] triangles,int row,

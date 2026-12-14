@@ -65,7 +65,10 @@ namespace StudioSoftBody
         // (c, r), mouths (lips, cavity, reach), prop bounds (min, max), and the other character's
         // breast skin as a vertex count.
         internal float[] SolverCapsules, SolverSpheres, SolverMouths, SolverBounds;
+        internal bool[] SolverBoundsFinger;   // per prop bounds: a detailed finger segment
         internal int SolverCapsuleCount, SolverSphereCount, SolverMouthCount, SolverBoundsCount, SolverTriangleCount, SolverPeerVertices;
+        // Detailed fingers the skin was fitted to: segments (C2FingerMesh.Segment) and world poses.
+        internal object[] FingerSegments; internal float[] FingerPoses; internal int FingerCount;
         internal C2DeformationDebugFrame(float[] nodes,int[] triangles,int[] pins,
             C2NativeCollisionSnapshot collisions,string status,bool simulated,double seconds,double lag,long sequence)
         {WorldNodes=nodes;Triangles=triangles;Pins=pins;Collisions=collisions;Status=status;Simulated=simulated;SimulationSeconds=seconds;LagSeconds=lag;Sequence=sequence;}
@@ -88,8 +91,6 @@ namespace StudioSoftBody
         internal readonly C2RefinedRenderLayout RenderLayout;
         // Per source vertex: 0, or 1/2 for a vertex of the left/right nipple (null: unknown).
         internal int[] NippleSides;
-        // Unity world: metres, +Y up, +Z forward, source triangle order unchanged.
-        internal const string UnitsAndBasis = "Unity world metres; +Y up; +Z forward; exact source winding";
         internal C2DeformationDefinition(long instance, int generation, bool body, string name,
             float[] bindVertices, int[] triangles, int[] boneIndices, float[] boneWeights, int[] regions)
             : this(instance,generation,body,name,bindVertices,triangles,boneIndices,boneWeights,regions,null) { }
@@ -123,6 +124,12 @@ namespace StudioSoftBody
         internal readonly C2NativeCollisionSnapshot CollisionSnapshot;
         // Other characters as bone capsules (ax ay az bx by bz r), replacing their meshes.
         internal float[] Capsules; internal int CapsuleCount;
+        // Detailed fingers: her own fingers are among Capsules, fitted to her skin (her own
+        // finger primitives in the snapshot are then left out). Never set at present.
+        internal bool OwnFingersFitted;
+        // Detailed fingers: finger segments as solids of their own mesh (C2FastSdf), their world
+        // poses (12 floats each: row-major rotation, translation) and segments (C2FingerMesh.Segment).
+        internal object[] FingerSdfs, FingerSegments; internal float[] FingerPoses; internal int FingerCount;
         // Mouths drawing the skin in (lips xyz, cavity xyz, reach) and the suction strength.
         internal float[] Mouths; internal int MouthCount; internal float MouthSuction;
         internal SBSettings Settings=SBSettings.Default; // the character this frame belongs to

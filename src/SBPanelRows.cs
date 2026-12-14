@@ -25,6 +25,7 @@ namespace StudioSoftBody
             rows[(int)SB.Frequency] = new Row("Spring return", "How fast the breast springs back, in bounces per second. Low: slow and heavy. High: quick jiggle. With \"Only when touched\" it sets how a dent springs back.", 2, "Hz", 1f);
             rows[(int)SB.Settling] = new Row("Settling", "How quickly the bounce stops. Under 1 it overshoots and wobbles a few times; from 1 it settles without wobbling.", 2, "", 1f);
             rows[(int)SB.Bulk] = new Row("Breast freedom", "How freely each breast moves as one piece on the chest. 0 holds every point to its pose; 0.95 is loose.", 2, "", 1f);
+            rows[(int)SB.OnePiece] = new Row("Lift as one piece", "A breast lifted or pulled by a hand comes along whole. 0: normal. 1: twice as strong, it keeps its round shape more and dents less. Breasts that use the small volume are not affected.", 2, "", 1f);
             rows[(int)SB.Damping] = new Row("Damping", "How fast movement dies out. Low: the breasts keep moving after a push or a pose change. High: they settle almost at once.", 1, "/s", 1f);
             rows[(int)SB.Gravity] = new Row("Gravity", "How heavy the tissue is. 1 is normal gravity, 0 is weightless, 2 is twice as heavy.", 2, "g", 1f);
             rows[(int)SB.ContactOnly] = new Row("Simulate", "Only when touched: the breasts are simulated only while something touches them, and then only deform. Costs the least. Always: they also have weight, sway and bounce of their own.", 0, "", 1f);
@@ -39,7 +40,12 @@ namespace StudioSoftBody
             rows[(int)SB.Garments] = new Row("Clothes follow the skin", "Tops, bras and other clothes over the breasts move with the soft skin. Cloth more than 3.5 cm away is left as it is.", 0, "", 1f);
             rows[(int)SB.SmoothDents] = new Row("Smooth dents", "Evens out the skin around a pressing hand, so it wraps each finger in a rounded dent instead of spikes and sharp ridges.", 0, "", 1f);
             rows[(int)SB.SmallVolume] = new Row("Small breast volume", "Breasts under about 1.1 litres each use a lighter volume made for that size: they keep their shape better and cost less. Large breasts are not affected.", 0, "", 1f);
-            rows[(int)SB.SkinDetail] = new Row("Skin detail", "Splits the breast skin into smaller triangles so fingers leave their own shape. x4 is recommended; x16 is sharpest and costs about 15 ms more per frame. Changing it restarts the soft body.", 0, "", 1f);
+            rows[(int)SB.SkinDetail] = new Row("Skin detail", "Splits the breast skin into smaller triangles so fingers leave their own shape. Body mesh is the normal look. x2 and x4 give sharper finger edges and cost more. Changing it restarts the soft body.", 0, "", 1f);
+            rows[(int)SB.NippleHardness] = new Row("Nipple hardness", "How firm the nipples are under a finger. 0: they flatten to about 60% of their height. 1: they hardly flatten and press into the breast instead. The areola stays as soft as the breast. Studio's own Nipple Stiffness still sets how erect they are.", 2, "", 1f);
+            rows[(int)SB.BodyContact] = new Row("Body collisions", "Other characters' bodies touch this character's breasts: torso, arms, legs, head, face and mouth, penis, and another character's breasts. Also her own arms. Off: they pass through.", 0, "", 1f);
+            rows[(int)SB.HandContact] = new Row("Hand collisions", "Hands and fingers touch this character's breasts: her own and other characters'. Off: they pass through.", 0, "", 1f);
+            rows[(int)SB.EnvironmentContact] = new Row("Environment collisions", "Studio items and scenery touch this character's breasts. Off: they pass through.", 0, "", 1f);
+            rows[(int)SB.DetailedFingers] = new Row("Detailed fingers", "Fingers touch with their real mesh shape instead of simple capsules, and the skin comes up between and around them. Works on the plain body mesh; Skin detail x2 or x4 makes the edges sharper. Other characters' hands only; palms stay simple. Costs more.", 0, "", 1f);
             return rows;
         }
 
@@ -59,8 +65,8 @@ namespace StudioSoftBody
             float v = scope != null ? owner.Get(null, s) : SBField.All[(int)s].Default; Row row = Rows[(int)s];
             string value;
             if (s == SB.ContactOnly) value = v > .5f ? "only when touched" : "always";
-            else if (s == SB.SkinDetail) value = v < .5f ? "body mesh" : v < 1.5f ? "x4" : "x16";
-            else if (s == SB.Separation || s == SB.OwnArms || s == SB.HandsReach || s == SB.SuctionOn || s == SB.Garments || s == SB.SmoothDents || s == SB.SmallVolume) value = v > .5f ? "on" : "off";
+            else if (s == SB.SkinDetail) { int parts = SBPlugin.Parts(v); value = parts == 0 ? "body mesh" : "x" + parts; }
+            else if (s == SB.Separation || s == SB.OwnArms || s == SB.HandsReach || s == SB.SuctionOn || s == SB.Garments || s == SB.SmoothDents || s == SB.SmallVolume || s == SB.BodyContact || s == SB.HandContact || s == SB.EnvironmentContact || s == SB.DetailedFingers) value = v > .5f ? "on" : "off";
             else value = (v * row.Scale).ToString("F" + row.Decimals, Invariant) + (row.Unit.Length > 0 ? " " + row.Unit : "");
             return (scope != null ? "Use the global setting (" : "Back to the default (") + value + ").";
         }

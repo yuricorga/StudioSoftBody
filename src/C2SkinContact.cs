@@ -31,7 +31,6 @@ namespace StudioSoftBody
             world=environment;
         }
         internal void SetSoftVolume(bool enabled){mesh.SetSoftVolume(enabled);}
-        internal void ApplySoftPose(float dt){mesh.Apply(Enabled?world:null,dt);}
         internal bool PrepareGlobalFrame(float dt,long cohort,double time,int slot,int actorId)
         {
             return mesh.PrepareGlobalFrame(Enabled?world:null,dt,cohort,time,slot,actorId);

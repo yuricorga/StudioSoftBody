@@ -711,3 +711,180 @@ Tester report (Nastro): with KKShapeEditor 2.0.8, repeated "Blend shape index ou
   as well. In Studio with a hand on her and her body bobbing 4 cm at 2 Hz: up to 21 mm of its
   jiggle shown on free skin, 2.5 mm under the hand; our deepest press 137 mm with the layer,
   141 mm without.
+
+## 0.4.11: nipple hardness
+
+Report: under a finger the nipple flattened and squashed, the tip crumpled into small folds,
+even at its softest. Cause: the nipple is not in the solve (the volume's points are 12 mm
+apart; it rides on breast tissue). Its 255 vertices (`Nipple 1: 255 source vertices firm`)
+were each pushed out of the finger on their own (`ProjectSkinOnCapsules`, along the breast's
+normal), then `FirmNipples` kept 60% of each vertex's own push and at least 30% of its
+height, vertex by vertex: neighbours ended at different heights (the folds).
+
+- **One piece** (`C2NippleShape`). The nipple is still rebuilt from its areola as before, then
+  meets fingers, bodies, spheres and items as one shape with three numbers: compression
+  (shorter and a little wider), bend from its base (only a push high on it bends it; one at
+  its base shifts it), and a shift of its base. What it cannot take itself sinks it into the
+  breast or slides it with the areola: `SinkNipples` moves the nipple and the skin around it,
+  fully to its base ring, fading out over 1.2 ring radii (at least 1 cm). Of the solve's own
+  per-vertex shape only a pull outward is kept (suction, as before).
+- **"Nipple hardness"** per character (Feel tab, NIPPLES; config "Skin response"), 0 to 1,
+  default 0.5. Most height lost: 40% at 0, 25% at 0.5, 10% at 1 (0.4.10: 70%). Share of a
+  push taken by compression 0.7 to 0.25, the rest sinks. Bend at most 52 to 29 degrees.
+  Studio's Nipple Stiffness (the erect shape) is unchanged and independent.
+- `tests/NippleHarness.cs` (results `tests/nipple-results.txt`): a 255-vertex nipple pressed by
+  a 7 mm finger, down, with the tip, off-centre and from the side, 1 to 8 mm deep. Pressed
+  from above, the largest fold was up to 2.6 mm before and is at most 0.23 mm now; skin left
+  inside the finger up to 6.6 mm before, none now (the side case of the old way is only
+  roughly emulated).
+- Not covered: lips and room meshes (triangle colliders) do not press the nipple as one piece
+  (suction still stretches it). No grip yet (Step 3). The breast under a hard nipple is dented
+  by moving the skin after the solve; the solver itself does not feel the nipple (Step 2).
+
+## 0.4.11: collision switches, detailed fingers, lifts, rib cage, inspection
+
+- **Collision switches** per character, with a global value (panel Contact tab, COLLIDE WITH;
+  config section "Collisions"): Body, Hands, Environment, all on by default.
+  - Body: other characters' bone capsules except hands and fingers (torso, arms, legs, head,
+    penis, a partner's breasts), their faces and mouths (suction too), other soft characters'
+    breast skin, her own arms.
+  - Hands: other characters' palm and finger capsules, her own hand primitives.
+  - Environment: Studio items (rigid props, skinned items' rig capsules) and scenery.
+  - Capsules are filtered where they are made (`C2BoneCapsules.Update`, each tagged body,
+    hand or finger by its bone); the snapshot's shapes in `BuildColliders`, by their
+    provenance (own hand, own finger, other character, fingers, everything else environment).
+- **Detailed fingers** (Hands and items, off by default, per character).
+  - First try (finger triangles of the body mesh as colliders) failed in Studio: capsules
+    gone, no finger triangles in the solver (log: 0 face/skin triangles most frames), fingers
+    sank in. Even when captured, triangles would hold poorly: a finger is thinner than the
+    12 mm node spacing, and a node pushed past its middle leaves through the far side.
+  - Second try (`C2FingerFit`, capsules fitted to slices of the finger skin) never switched
+    on in Studio: the male body has 101 bones and 100 bind poses, and the fit skinned the
+    vertices itself. Dropped: the user wants the finger's own vertices, not capsules.
+  - Now (`C2FingerMesh`): each finger segment (3 per finger) is a solid of the finger's own
+    mesh triangles, read once from the posed body (BakeMesh, so any rig works), kept in its
+    finger joint's frame and moved rigidly with it; open rims (knuckles, finger base) are
+    capped so the winding number tells inside from outside. Each segment is a distance grid
+    (6 mm pad, 1.2 mm cells), built on a worker thread. Not for soft-body characters.
+  - First version fitted only the drawn skin to them (the tissue kept the finger capsules).
+    Studio test: it worked, but the user wants no capsules, and the real fingers to pinch the
+    nipple (to pull it in a later update). Now the segments replace the finger capsules in the
+    solver itself: added as solids (`C2FastColliders.AddSdf(..., hand: true)`, swept from last
+    frame's pose like props); a finger's capsules are left out once all its segments are built
+    (palms keep theirs). The drawn skin (ProjectSkin) and the nipple (NippleProbe) already meet
+    every solid, so a thumb and finger on both sides of the nipple squeeze it.
+  - Hand solids behave like the finger capsules, not like props: no inside/outside history
+    (a finger is always outside the tissue), and a node a finger would push outward over itself
+    goes through to its inner side instead, a little per pass (`ExitAlong`, as OneSidedPush).
+    Grip as for capsules and props (the shared friction path).
+  - Fine contact sheet (`C2FingerSkin`): the user asked for contact far beyond the capsules,
+    the best possible even if heavy. The visible skin within 2.5 cm of a finger segment is
+    solved as its own sheet on the tissue's result, at the drawn mesh's resolution (2.5 mm rows
+    at Breast skin detail 2), 24 passes per frame of: bending (displacement relaxed toward the
+    neighbours'), stretch (edges keep their length on the tissue, so the dent pulls the skin
+    around into a funnel), volume (half of what the fingers push in comes up as a ring around
+    them, fading over 1.2 cm), contact with the real finger shapes (never outward over a
+    finger) and grip: a row in contact remembers where on the finger it is and follows it until
+    the pull exceeds mu times how hard it is pressed (mu = Item grip x 2, at least 0.6), then
+    slips and holds again there. Its edge is pinned to the tissue's result; seams are welded.
+    It runs after the dent smoothing, before the nipples (which still meet the fingers through
+    NippleProbe). The fine sheet's state (its own displacement, its holds) carries over frames.
+  - `tests/FingerSkinHarness.cs` (flat skin, 2.5 mm rows; finger segment 8 mm radius; the
+    tissue left flat so all of it is the sheet's): nothing left inside the finger at 2, 5 and
+    8 mm presses; dent = press + margin; bulge 0.4 / 1.05 / 1.5 mm about 2.5 cm out; dragged
+    6 mm across, the skin it held follows 2.6 mm (it holds, then slips); about 4 ms per frame
+    for 1,584 rows.
+  - First Studio numbers (Ran, two hands near, Skin detail 0): 24 steps/s; solve 25 ms, fine sheet
+    12.7 ms for 1,204 rows (the game's Mono runs it several times slower than the harness).
+    Substeps follow the step's length (480 per second), so the sheet's cost feeds back into the
+    solve. And at Skin detail 0 the skin's triangles are as wide as a finger: nothing finer can
+    show. Changes: 12 passes; a row is not tested against the fingers again until it has moved as
+    far as the room it had; the sheet ends 2.5 cm from the contact along the skin (nothing for a
+    hovering hand); only its own edges are visited. The harness's new whole-hand case (12
+    segments, 5 mm) also showed the ring rising 8 to 16 mm between fingers: it took the whole
+    volume instead of its share. It now takes its share, at most 4 mm or 30% of the dent.
+  - Inspection shows the segments' mesh edges in green.
+  - Replaced (`C2FingerSkin` rewritten, not tested in Studio yet): the user wants it good on the
+    plain body mesh. A hand captured in Studio (pressed 3 cm deep, `softbody-video/hand_dump.py`)
+    showed the drawn skin as one smooth curve under all the fingers, nothing between them: the
+    tissue's nodes are as far apart as a finger is wide, and the sheet only ever pushed down.
+    Filling the gaps inside the old sheet worked but rows flipped between two places under a
+    still hand. Now each row's height along the breast's outward direction is found directly: it
+    rises 35% of its pressed depth (at most 8 mm, fading from 9 to 24 mm from the contact) until
+    it meets the finger, or goes in until clear of it. Edges are checked too (`Uncover`), or
+    rows on both sides of a finger close over it on 1 cm triangles. Heights are eased over
+    frames, also after the finger leaves. Rows that rose are kept out of the palm's capsules.
+    The sheet's own stretch and grip are gone; grip is the tissue's, as for capsules.
+  - `tests/HandReplayHarness.cs` on that capture: body mesh 521 rows 1.0 ms, x4 1,403 rows
+    3.0 ms; still hand: nothing moves; hand sliding 0.3 mm per frame over frozen tissue: p99
+    1.3 mm, at most 4 mm per frame. The index and little finger are covered a little more than before.
+  - Studio test of the above (Skin detail 0): fingers feel like touching; 34 to 42 steps/s (23 to
+    25 before), fine skin 3.7 ms for 527 rows. But its edges were serrated: 1 cm triangles cannot
+    follow a finger's wall. `EvenOut`: the pressed shape (offset from the animated skin) is evened
+    out in rounds, each followed by letting the skin down, softly, where that lifted it over what
+    the fingers allow (`LetDown`). Rows end a little inside the fingers, unseen. On the capture:
+    folds over 40 degrees between neighbouring faces 89 -> 26 (15 unpressed).
+  - Speed (user: smooth, but slow, and lagging with both breasts touched). Studio log at Skin
+    detail x4: one breast 24 steps/s, both 17 (solve 33 ms, skin finish 24 ms of which fine
+    skin 17). The finish is paid twice: a longer step needs more substeps, and past 50 ms per
+    step the simulation runs in slow motion. `tests/SpeedHarness.cs` runs a captured two-hand pose
+    in the game's own Mono (`tests/mono/MonoHost.cs`, `sh tests/speed.sh`); its times match Studio's.
+    All changes below leave its checksums (positions, every frame) unchanged:
+    - fine skin: rows look for fingers three segments at a time, by plain comparisons (that scan
+      was half its time: Math.Max is a real call in this Mono), and its loops are spread over up to
+      four threads (`C2WorkerPool`; helpers spin .3 ms between loops, waking one costs 0.2 ms);
+    - skin against fingers and capsules after the solve: the same;
+    - solve: each node tests only the solids it can meet this frame (`SdfNear`), not all 30.
+    Mono, ms: fine skin 3.9 -> 1.3 (body mesh), 11.7 -> 3.3 (x4); solve at 24 substeps 39 -> 34.
+    Tried and dropped: raw pointers (no gain), double instead of float locals (2 ms, other
+    results), skipping contact tests by each node's room (2 ms, other results). What is left of the
+    solve is spread evenly: contacts 10, edges 6, volumes 6, folds 4 ms.
+  - Lifted breast went up only where the hand was, the underside hung in an S (user's drawing). Cause:
+    tissue equally firm all through, so the base at the chest held back all that was not touched; the
+    pull to the animated shape had no part in it. `LooseBase` (setting "Loose at the chest", 0..1,
+    default .7): edges are down to 1 - .9 x it of their firmness at the chest, whole again half way to
+    the tip. In "Always" only while touched; off for the small volume. From half loose on sharp folds are
+    also taken out harder (`LooseBend`). 0 gives the old result bit for bit.
+    One lift says little: the fingers slip at other moments, the same setting gave 57 and 71 mm. Mean of
+    10 (`sh tests/liftset.sh`), hand up 12 cm, lowest part: 44 mm before, 49 at .7, 59 at 1; folds over
+    35 degrees on the upper skin 24 -> 3. Item grip .5 with 1 gave 70 (not changed: strength).
+    Price: an item rubbed 8 cm up drags the skin 65 mm instead of 38; at 1 an item inside moved sideways
+    can keep the breast with it. Firmer outer tissue and firmer skin: the hand slips off, dropped.
+  - That was not it (user: the whole breast must go up with the hand; a "pyramid" under it). Captured the
+    user's real pose (`softbody-video/lift_dump.py`, hanging breast lifted 15 cm) and replay it in
+    `tests/CarryHarness.cs`. Two causes:
+    - The pyramid was belly skin, not breast: `C2SkinEdge` blends the rim into the body by least bending,
+      and carried the steep slope of a high lift 7 cm out into the belly. A point now goes at most ~12 mm
+      (`Most`, soft) from where breast or body would have it; small movements are as before.
+    - Nothing kept the breast's whole shape: `HoldTogether` draws tissue more than 4 cm away from where the
+      breast, moved as one body (BulkFrame, weighted to its outer part), would have it; not the root,
+      which stretches, and not what something presses (an 8 cm push from the front sank into the skin else).
+      Driven by contact only: untouched, nothing moves.
+    Setting "Loose at the chest" became "Lift as one piece" (0..1, default 1; LooseBase = .7 x it).
+    Not solved: a scene loaded with the hand already lifted starts with the hand inside the breast.
+  - "Lift as one piece" moved (user): 0 is now what 1 was, the default; 1 is twice as strong (pull x2, starts at
+    2 cm instead of 4, base fully loose). New keys (`one_piece_more`), so a 1 saved by the test build is not taken as twice.
+  - Skin detail (user): Body mesh is the default, x2 and x4 to choose from, x16 gone. New keys (`skin_parts`, config
+    "Breast skin split"); a scene's own x4 or x16 is read as x4. x2 cuts whole strips of the body's quads straight
+    across, from chest to nipple (`C2BreastSubdivision.Strips`), then turns each quad's old diagonal (`Straighten`):
+    +1,899 vertices (x4 +4,754), no cracks over UV seams, same surface at rest. Split over the diagonals instead, finger
+    ridges came out as teeth. Fine skin, Mono: body mesh 1.3 ms, x2 2.6, x4 3.4; after it 0.7 / 1.3 / 1.9.
+    `tests/HalveHarness.cs`. Dents of fingers that point at the nipple gain less, the new lines run around it.
+  - Rib cage (user: hands and items pressed small breasts 4 cm into the chest). Nothing but a few pinned points stood
+    behind the tissue, and fingers push skin inward as far as they go. `C2RibCage`: a thin plate through the body skin
+    round each breast (three rings, not the breast itself), i.e. the chest as it would be without it, laid anew when
+    that skin changes shape (1 ms; 0.02 ms otherwise). After the contacts, tissue goes back to at most 6 mm under it
+    (`HoldOffRibs`), with friction, or skin pinched between hand and ribs trembles; the drawn skin to 3 mm, softly
+    (`Hold`). Skin that lies lower by itself is measured from there. Both volumes. The user's pose (`ribs_dump.py`,
+    `CarryHarness` with the small volume): 35 mm past the ribs -> 3; over 48 hand places 47 -> 3, trembling ones 4 -> 2.
+    Large lifts and untouched breasts unchanged. A hand posed deeper than the ribs now disappears into the chest.
+    Tried: fitting through the breast's own triangles (spikes at the nipple); leaving out a finger's inward push for
+    tissue on the ribs (trembled more); damping it there (no gain).
+  - Mouth suction "not working" (user): Mouth shapes was off for the scene, which also stops suction; the pull itself is
+    the same as in 0.4.10 (`MouthHarness`). The panel now says so as a warning, with a button that turns it on.
+  - Inspection: the face mesh was missing because her own finger shapes used up the outline budget (2772 of 2800 lines).
+    Faces are drawn first, those shapes not at all; no boxes around fingers drawn with their real mesh.
+  - Inspection: "Hide what is behind" (user; off by default). The lines are depth tested, each pulled 10 mm toward the
+    camera (finger and face meshes 3 mm), or the solved mesh is hidden by the skin it lies under (median 1 mm).
+  - Dead code removed, about 1,600 lines: what was left of a walking controller, camera checks and old contact queries
+    (`C2Environment`), a joint two-character layout, unused bank functions. Same checksums.

@@ -468,7 +468,7 @@ namespace StudioSoftBody
                 if(collisionRegionUsed[region])
                 {
                     Bounds bounds=collisionRegions[region];
-                    if(region==0){Bounds q=bounds;q.Expand(.4f);boneCapsules.Update(actor,q,Settings.On(SB.OwnArms));}
+                    if(region==0){Bounds q=bounds;q.Expand(.4f);UpdateCapsules(q);}
                     // The host accepts up to 0.5m Euclidean displacement. This
                     // per-axis envelope covers that entire admitted movement.
                     bounds.Expand(2f*MaximumWorldDelta);collisionRegions[count++]=bounds;
@@ -480,6 +480,12 @@ namespace StudioSoftBody
             if(collisionExporter==null)collisionExporter=new C2NativeCollisionSnapshotExporter();
             C2NativeCollisionSnapshot snapshot=collisionExporter.Capture(world,collisionRegions,count,true);
             collisionStatus=snapshot.Status;return snapshot;
+        }
+        // Other characters as capsules, by this character's collision switches.
+        void UpdateCapsules(Bounds query)
+        {
+            boneCapsules.Update(actor,query,Settings.On(SB.OwnArms),Settings.On(SB.BodyContact),Settings.On(SB.HandContact),
+                Settings.On(SB.EnvironmentContact),Settings.On(SB.DetailedFingers));
         }
         // The soft region's rows are fixed per profile array: keep their list and take the
         // box with plain floats (same box as encapsulating every soft row).
@@ -780,7 +786,14 @@ namespace StudioSoftBody
             {
                 float[] caps=new float[boneCapsules.Count*7];
                 Array.Copy(boneCapsules.Data,caps,caps.Length);
-                input.Capsules=caps; input.CapsuleCount=boneCapsules.Count;
+                input.Capsules=caps; input.CapsuleCount=boneCapsules.Count; input.OwnFingersFitted=boneCapsules.OwnFingersFitted;
+                int fn=boneCapsules.FingerCount;
+                if(fn>0)
+                {
+                    input.FingerCount=fn; input.FingerSdfs=new object[fn]; input.FingerSegments=new object[fn]; input.FingerPoses=new float[fn*12];
+                    Array.Copy(boneCapsules.FingerSdfs,input.FingerSdfs,fn); Array.Copy(boneCapsules.FingerSegments,input.FingerSegments,fn);
+                    Array.Copy(boneCapsules.FingerPoses,input.FingerPoses,fn*12);
+                }
                 if(boneCapsules.MouthCount>0)
                 {
                     float[] mouths=new float[boneCapsules.MouthCount*7];
@@ -789,7 +802,7 @@ namespace StudioSoftBody
                 }
             }
             input.Settings=Settings;
-            if(globalPrepared&&peerVertices!=null){input.PeerVertices=peerVertices;input.PeerTriangles=peerTriangles;}
+            if(globalPrepared&&peerVertices!=null&&Settings.On(SB.BodyContact)){input.PeerVertices=peerVertices;input.PeerTriangles=peerTriangles;}
             try { mesh.Backend.Submit(input); }
             catch(Exception error)
             { mesh.Submitted.Remove(submission.Sequence); mesh.Status="unsupported Submit: "+error.GetType().Name; if(globalPrepared)globalInvalid=true;else Restore(mesh); InvalidateBackend(mesh); }
@@ -1416,7 +1429,7 @@ namespace StudioSoftBody
             finally{collisionTiming.Add(started);}
             if(Near(probe,breastCentre,breastRadius,breastCount,WakeMargin))return true;
             Bounds all=probeRegions[0]; for(int i=1;i<breastCount;i++)all.Encapsulate(probeRegions[i]);
-            boneCapsules.Update(actor,all,Settings.On(SB.OwnArms));
+            UpdateCapsules(all);
             return NearCapsules(boneCapsules,breastCentre,breastRadius,breastCount,WakeMargin);
         }
         static bool NearCapsules(C2BoneCapsules caps,Vector3[] centres,float[] radii,int count,float margin)

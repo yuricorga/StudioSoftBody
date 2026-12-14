@@ -9,10 +9,11 @@ namespace StudioSoftBody
     // the config file name the settings (SBField.Key, the config entries).
     internal enum SB
     {
-        Elasticity, Support, Core, Limit, Frequency, Settling, Bulk, Damping, Gravity,
+        Elasticity, Support, Core, Limit, Frequency, Settling, Bulk, OnePiece, Damping, Gravity,
         ContactOnly, Separation, SeparationGap, SeparationStrength,
         OwnArms, HandsReach, SuctionOn, Suction, PropGrip,
         Garments, SmoothDents, SmallVolume, SkinDetail,
+        NippleHardness, BodyContact, HandContact, EnvironmentContact, DetailedFingers,
         Count
     }
 
@@ -22,14 +23,17 @@ namespace StudioSoftBody
         SBField(string key, float min, float max, float value) { Key = key; Min = min; Max = max; Default = value; }
         internal float Clamp(float v) { return float.IsNaN(v) || float.IsInfinity(v) ? Default : Math.Max(Min, Math.Min(Max, v)); }
 
+        // skin_parts: 0 body mesh, 2 or 4 parts per triangle (was skin_detail to 0.4.10: 0, 1 x4, 2 x16; see Read).
         // Indexed by SB. Lengths in metres.
         internal static readonly SBField[] All = {
             new SBField("elasticity", .1f, 2f, .35f), new SBField("support", .25f, 4f, .25f), new SBField("core", 0f, 3f, .5f),
             new SBField("limit", .005f, .08f, .08f), new SBField("frequency", 1f, 8f, 1.8f), new SBField("settling", .25f, 2f, .55f),
-            new SBField("bulk", 0f, .95f, .95f), new SBField("damping", 0f, 40f, 4f), new SBField("gravity", 0f, 2f, .67f),
+            new SBField("bulk", 0f, .95f, .95f), new SBField("one_piece_more", 0f, 1f, 0f), new SBField("damping", 0f, 40f, 4f), new SBField("gravity", 0f, 2f, .67f),
             new SBField("contact_only", 0f, 1f, 1f), new SBField("separation", 0f, 1f, 1f), new SBField("separation_gap", .0005f, .005f, .005f), new SBField("separation_strength", 0f, 1f, 1f),
             new SBField("own_arms", 0f, 1f, 1f), new SBField("hands_reach", 0f, 1f, 1f), new SBField("suction_on", 0f, 1f, 1f), new SBField("suction", 0f, 1f, .5f), new SBField("prop_grip", 0f, 1f, .1f),
-            new SBField("garments", 0f, 1f, 1f), new SBField("smooth_dents", 0f, 1f, 1f), new SBField("small_volume", 0f, 1f, 1f), new SBField("skin_detail", 0f, 2f, 1f)
+            new SBField("garments", 0f, 1f, 1f), new SBField("smooth_dents", 0f, 1f, 1f), new SBField("small_volume", 0f, 1f, 1f), new SBField("skin_parts", 0f, 4f, 0f),
+            new SBField("nipple_hardness", 0f, 1f, .5f),
+            new SBField("body_contact", 0f, 1f, 1f), new SBField("hand_contact", 0f, 1f, 1f), new SBField("environment_contact", 0f, 1f, 1f), new SBField("detailed_fingers", 0f, 1f, 0f)
         };
         internal static int Find(string key) { for (int i = 0; i < All.Length; ++i) if (All[i].Key == key) return i; return -1; }
     }
@@ -110,8 +114,8 @@ namespace StudioSoftBody
                 else if (key == "map_damping") c.dampingMap = ReadMap(value);
                 else
                 {
-                    int f = SBField.Find(key); float v;
-                    if (f >= 0 && float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) c.Set((SB)f, v);
+                    bool old = key == "skin_detail"; int f = SBField.Find(old ? "skin_parts" : key); float v;
+                    if (f >= 0 && float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) c.Set((SB)f, old && v > .5f ? 4f : v);
                 }
             }
             return c;

@@ -316,7 +316,8 @@ namespace StudioSoftBody
             if (picked >= 0) owner.Set(scope, SB.ContactOnly, picked == 0 ? 1f : 0f);
             Close();
             Open("SKIN"); Slide(SB.Elasticity); Slide(SB.Support); Slide(SB.Core); Slide(SB.Limit); Close();
-            Open("MOVEMENT"); Slide(SB.Frequency); Slide(SB.Settling); Slide(SB.Bulk); Close();
+            Open("NIPPLES"); Slide(SB.NippleHardness); Close();
+            Open("MOVEMENT"); Slide(SB.Frequency); Slide(SB.Settling); Slide(SB.Bulk); Slide(SB.OnePiece); Close();
             Open("WEIGHT");
             if (contact) Say("Gravity and damping act only with Simulate: Always.", SBStyle.Dim);
             GUI.enabled = !contact; Slide(SB.Gravity); Slide(SB.Damping); GUI.enabled = true;
@@ -325,9 +326,15 @@ namespace StudioSoftBody
 
         void DrawContact()
         {
-            Open("HANDS AND ITEMS"); Switch(SB.OwnArms); Switch(SB.HandsReach); Slide(SB.PropGrip); Close();
+            Open("COLLIDE WITH"); Switch(SB.BodyContact); Switch(SB.HandContact); Switch(SB.EnvironmentContact); Close();
+            Open("HANDS AND ITEMS"); Switch(SB.OwnArms); Switch(SB.HandsReach); Switch(SB.DetailedFingers); Slide(SB.PropGrip); Close();
             Open("MOUTH");
-            if (!owner.mouthContact.Value) Say(scope == null ? "Suction needs Mouth shapes, which is off (Whole scene, below)." : "Suction needs Mouth shapes, which is off for the whole scene (Global, Contact).", SBStyle.Dim);
+            if (!owner.mouthContact.Value)
+            {
+                Say("Suction does nothing now: it needs Mouth shapes, which is off for the whole scene.", SBStyle.Warn);
+                if (Act(Inset(Line(26f)), "Turn on Mouth shapes", "Lips and open mouths of other characters touch with their real shape, in the whole scene.", false)) owner.mouthContact.Value = true;
+                GUILayout.Space(4f);
+            }
             Switch(SB.SuctionOn); Slide(SB.Suction);
             Close();
             Open("LEFT AND RIGHT BREAST");
@@ -352,8 +359,8 @@ namespace StudioSoftBody
         void DrawLook()
         {
             Open("SKIN DETAIL");
-            int picked = Choice(SB.SkinDetail, Mathf.Clamp(Mathf.RoundToInt(owner.Get(scope, SB.SkinDetail)), 0, 2), "Body mesh", "x4", "x16");
-            if (picked >= 0) owner.Set(scope, SB.SkinDetail, picked);
+            int picked = Choice(SB.SkinDetail, SBPlugin.Parts(owner.Get(scope, SB.SkinDetail)) / 2, "Body mesh", "x2", "x4");
+            if (picked >= 0) owner.Set(scope, SB.SkinDetail, picked * 2f);
             Close();
             Open("SHAPE"); Switch(SB.SmoothDents); Switch(SB.Garments); Switch(SB.SmallVolume); Close();
         }
@@ -400,6 +407,7 @@ namespace StudioSoftBody
             if (Flip("Wireframe", "Draw the solved skin over the native mesh.", owner.DiagnosticShowMesh)) owner.DiagnosticShowMesh = !owner.DiagnosticShowMesh;
             if (Flip("Pins", "Draw the points that hold the skin to the body.", owner.DiagnosticShowPins)) owner.DiagnosticShowPins = !owner.DiagnosticShowPins;
             if (Flip("Contact shapes", "Draw the hands, arms, bodies and items the skin collides with.", owner.DiagnosticShowColliders)) owner.DiagnosticShowColliders = !owner.DiagnosticShowColliders;
+            if (Flip("Hide what is behind", "Draw only the lines you could see: not those behind the body, a hand or an item, or on the far side of a breast. Off: they show through everything.", owner.DiagnosticHideBehind)) owner.DiagnosticHideBehind = !owner.DiagnosticHideBehind;
             GUILayout.Space(4f);
             Rect b = Inset(Line(26f));
             GUI.enabled = owner.BodyDeformation && owner.DiagnosticMode;

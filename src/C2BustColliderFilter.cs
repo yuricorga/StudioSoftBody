@@ -25,8 +25,6 @@ namespace StudioSoftBody
         readonly Dictionary<int, bool> limbCache = new Dictionary<int, bool>();
         float nextScan;
 
-        internal int RemovedCount { get { return removed.Count; } }
-
         internal C2BustColliderFilter(Transform characterRoot) { root = characterRoot; }
 
         // Cheap per frame: a few list entries per breast. Re-applies if another plugin

@@ -32,8 +32,6 @@ namespace StudioSoftBody
         static string bankPath,bankHash,sourceHash,status="Waiting for the skin mesh";
         static long generation,mutation,revision,writeDueTicks;
 
-        internal static string DataFolder { get { return dataFolder; } }
-        internal static string DirectoryPath { get { return dataFolder; } }
         internal static string CustomBankPath { get { return Path.Combine(dataFolder,"active.c2bank"); } }
         internal static string ProfilePath { get { return Path.Combine(dataFolder,"active.materials.json"); } }
         internal static bool Ready { get { lock(gate)return ready; } }
@@ -44,9 +42,6 @@ namespace StudioSoftBody
         internal static bool SeparationEnabled {get{lock(gate)return separationEnabled;}set{lock(gate){if(value==separationEnabled)return;separationEnabled=value;if(!ready)defaultSeparationEnabled=value;Changed();}}}
         internal static float SeparationGap {get{lock(gate)return separationGap;}set{lock(gate){float v=Bound(value,.0005f,.005f,separationGap);if(v==separationGap)return;separationGap=v;if(!ready)defaultSeparationGap=v;Changed();}}}
         internal static float SeparationStrength {get{lock(gate)return separationStrength;}set{lock(gate){float v=Bound(value,0f,1f,separationStrength);if(v==separationStrength)return;separationStrength=v;if(!ready)defaultSeparationStrength=v;Changed();}}}
-        internal static void ConfigureSeparationDefaults(bool enabled,float gap,float strength)
-        {lock(gate){defaultSeparationEnabled=enabled;defaultSeparationGap=Bound(gap,.0005f,.005f,.002f);defaultSeparationStrength=Bound(strength,0f,1f,.15f);
-            if(!ready){separationEnabled=enabled;separationGap=defaultSeparationGap;separationStrength=defaultSeparationStrength;}}}
         internal static float DampingRate
         {
             get { lock(gate)return dampingRate; }
@@ -86,44 +81,6 @@ namespace StudioSoftBody
         {
             get { lock(gate)return deformationLimit; }
             set { lock(gate){float v=Bound(value,.005f,.08f,deformationLimit);if(v==deformationLimit)return;deformationLimit=v;if(!ready)defaultDeformationLimit=v;Changed();} }
-        }
-
-        internal static void ConfigureWiggleDefaults(float frequency,float damping,float deformation)
-        {
-            lock(gate)
-            {
-                defaultWiggleFrequency=Bound(frequency,1f,8f,4f);defaultWiggleDamping=Bound(damping,.25f,2f,.9f);
-                defaultDeformationLimit=Bound(deformation,.005f,.08f,.03f);
-                if(!ready){wiggleFrequency=defaultWiggleFrequency;wiggleDamping=defaultWiggleDamping;wiggleTravel=defaultWiggleTravel;
-                    wiggleAngle=defaultWiggleAngle;deformationLimit=defaultDeformationLimit;}
-            }
-        }
-
-        internal static void ConfigureCoreDefault(float support)
-        {
-            lock(gate)
-            {
-                defaultCoreSupport=Bound(support,0f,3f,1f);
-                if(!ready)coreSupport=defaultCoreSupport;
-            }
-        }
-
-        internal static void ConfigureWeightDefaults(float gravity,float support)
-        {
-            lock(gate)
-            {
-                defaultGravityScale=Bound(gravity,0f,2f,1f);defaultSupportStrength=Bound(support,.25f,4f,1f);
-                if(!ready){gravityScale=defaultGravityScale;supportStrength=defaultSupportStrength;}
-            }
-        }
-
-        internal static void ConfigureDefaults(float damping,float stiffness)
-        {
-            lock(gate)
-            {
-                defaultDamping=Bound(damping,0f,40f,18f);defaultElasticity=Bound(stiffness,.1f,2f,1f);
-                if(!ready){dampingRate=defaultDamping;elasticity=defaultElasticity;}
-            }
         }
 
         // Called by the prepared-bank backend, after checksum/source validation.

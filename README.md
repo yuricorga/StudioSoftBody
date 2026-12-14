@@ -7,9 +7,9 @@ the skin. The tissue keeps its volume, and her own bra and top dent along with i
 default the simulation sleeps when nothing touches the breasts, and the game's own breast
 physics, or those of a bone-physics plugin, are shown unchanged.
 
-> **Status: prototype test build (0.4.10).** New in this version: works together with
-> IsvratEverythingJellyPhysic, its jiggle under the soft body's deformation. The history
-> of every version is
+> **Status: prototype test build (0.4.11).** New in this version: fingers can touch with
+> their real shape, a lifted breast comes up whole, firmer nipples, and the rib cage stops
+> hands and items. The history of every version is
 > in [docs/DEVLOG.md](docs/DEVLOG.md). Bug reports with screenshots and
 > `BepInEx\LogOutput.log` are very welcome, especially with other body, shader and
 > clothing mods.
@@ -20,7 +20,9 @@ physics, or those of a bone-physics plugin, are shown unchanged.
   another character's.
 - **Two soft characters** press breast to breast, and both sides dent.
 - **Mouths** touch with their real shape, following the expression, and can suck the skin in.
-- **Firm nipples** move with the areola, flatten when pressed and stretch when sucked.
+- **Firm nipples** press, bend and sink as one piece, as firm as you set them, and stretch
+  when sucked.
+- **The rib cage** stops hands and items from pushing a breast into the chest.
 - **Studio items, penises and penis accessories** press and lift, also between the breasts.
 - **Clothes** over the breasts follow the skin.
 - **Settings per character,** saved with the scene. What you don't change on a character
@@ -97,8 +99,8 @@ under each one. The panel and the main settings are explained in
   3.5 cm of the skin are bound to the nearest skin vertices and follow them. They keep at
   least their original clearance, so a press dents the bra instead of poking through it.
 - **Breast skin detail.** The body mesh is too coarse on the breasts for a
-  finger dent, which shows as flat facets. The cloned mesh splits each breast
-  triangle into four (*Skin detail* x4; x16 splits twice), about 4,750 more vertices.
+  finger dent, which shows as flat facets. The cloned mesh can split each breast
+  triangle in two or four (*Skin detail* x2, x4; off by default).
   New vertices are exact midpoints, so UVs, vertex colours, skin weights and blend shapes
   stay unchanged and every shader, overlay and Material Editor setting still applies.
   The ring at the edge is bisected, so there are no cracks

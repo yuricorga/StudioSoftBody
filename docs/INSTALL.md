@@ -1,4 +1,4 @@
-# Studio Soft Body 0.4.10 (prototype test build)
+# Studio Soft Body 0.4.11 (prototype test build)
 
 Soft, physically simulated breasts for **Koikatsu CharaStudio**. Hands, other
 characters, Studio items and the other breast press, squeeze and dent the skin, and the
@@ -6,6 +6,20 @@ tissue keeps its volume. Her own bra and top dent along with the skin.
 
 This is a **prototype test build**. Please report what looks wrong (see the end of this
 file), especially together with other body, shader, overlay and clothing mods.
+
+### New in 0.4.11
+
+- **Detailed fingers** (Contact tab, off by default): other characters' fingers touch with
+  their real shape, and the skin rises between and around them. Works on the normal body mesh.
+- **A lifted breast comes up whole** and keeps its round shape. **Lift as one piece** (Feel
+  tab) makes it stronger.
+- **Nipple hardness** (Feel tab), and nipples now press, bend and sink as one piece.
+- **Collision switches** for bodies, hands and environment (Contact tab), per character.
+- **Hide what is behind** (Tools tab, Inspection): draws only the lines you could see.
+- **Skin detail** is now Body mesh, x2 or x4. The global setting starts at Body mesh again; a
+  scene's own x4 or x16 is read as x4.
+- Fixed: hands and items pushing a breast through the chest, folds on a pressed nipple, and
+  belly skin pulled up under a lifted breast.
 
 ### New in 0.4.10
 
@@ -16,19 +30,6 @@ file), especially together with other body, shader, overlay and clothing mods.
   off for her and comes back when the soft body lets her go. Off: it pauses on her.
 - Fixed: the soft body did not turn on ("No supported breasts on this body") for a character
   whose breasts IsvratEverythingJellyPhysic was moving.
-
-### New in 0.4.9
-
-- **Settings per character.** Select a character and change what you want: only that
-  character changes. The rest follows the Global settings. Own settings and painted maps are
-  saved in the scene.
-- **Small breasts** (under about 1.1 litres each) use a lighter volume made for their size.
-- **Redesigned panel** with five tabs.
-- Fixed: broken shading on moving breasts, lines and cracks along UV seams, flat facets with
-  finer skin detail, a ledge at the lower edge of the breast, sharp ridges in pressed or
-  lifted skin, and skin snapping back when a hand slides off.
-- "Breasts collide with each other" and "Gentle breast separation" are now one switch.
-- Your settings from older versions become the Global settings.
 
 Older versions: <https://github.com/yuricorga/StudioSoftBody/releases>
 
@@ -143,7 +144,8 @@ Not needed: Python, CUDA, Blender, VNGE.
 ### The panel
 
 - **Feel:** only when touched or always, softness, movement and weight.
-- **Contact:** hands, items, mouth suction, left and right breast; on Global also what counts
+- **Contact:** what can touch the breasts, hands, items, mouth suction, left and
+  right breast; on Global also what counts
   for the whole scene (mouth shapes, characters as simple shapes).
 - **Look:** skin detail, smooth dents, clothes, small breast volume.
 - **Paint:** paint damping or elasticity on the skin, for one character or (on Global) the map
@@ -158,13 +160,17 @@ Not needed: Python, CUDA, Blender, VNGE.
 | Setting | Default | Meaning |
 |---|---|---|
 | Simulate | Only when touched | The breasts are simulated only while something touches them, and then they only deform. Always: also weight, sway and bounce (costs more) |
+| Nipple hardness | 0.5 | How firm the nipples are under a finger. 0: they flatten to about 60% of their height. 1: they hardly flatten and press into the breast instead |
+| Lift as one piece | 0 | How strongly a lifted or pulled breast comes along whole. 0 is the normal lift, 1 is twice as strong. Not for the small breast volume |
+| Body / Hand / Environment collisions | on | What touches this character's breasts: other bodies and her own arms; hands and fingers; Studio items and scenery |
+| Detailed fingers | off | Other characters' fingers touch with their real mesh shape; palms stay simple. Costs more |
 | Clothes follow the skin | on | Bra and top dent with the skin; off leaves clothes native |
 | Press against each other | on | Left and right breast meet instead of overlapping. Paused while two characters are on, because it costs performance and can make the breasts shake; the panel lets you use it anyway |
 | Item grip | 0.1 | How much firmly pressed skin sticks to an item |
 | Hands reach the breasts | on | Removes hand and arm bone-physics colliders (KK_Colliders) from the breast bones while the soft body is on, so hands touch the skin instead of pushing the breast away |
 | Own arms touch | on | The character's forearms and upper arms press the breasts like the hands do |
 | Mouth suction / strength | on / 0.5 | A mouth on the breast gently draws the skin in front of the lips into it |
-| Skin detail | x4 | Body mesh uses it as it is. x4 splits each breast triangle in four (about 4,750 more vertices). x16 is sharpest, but costs about 15 ms more per frame |
+| Skin detail | Body mesh | Body mesh uses it as it is. x2 and x4 split each breast triangle in two or four: sharper finger edges, at more cost |
 | Smooth dents | on | Rounds the skin around a pressing hand, and keeps pressed or lifted skin from folding into sharp ridges |
 | Small breast volume | on | Breasts under about 1.1 litres each use the lighter volume |
 | Mouth shapes (Global) | on | Another character's lips and open mouth touch with their real shape (teeth and tongue do not touch); off: the head is one round shape |

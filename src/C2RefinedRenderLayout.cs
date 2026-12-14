@@ -8,6 +8,7 @@ namespace StudioSoftBody
     {
         internal readonly int SourceCount, RenderCount;
         internal readonly int[] SourceTriangles, RefinedTriangles, ParentFaces;
+        internal System.Collections.Generic.HashSet<long> Diagonals; internal bool Turned; // see C2BreastSubdivision.Straighten
         internal readonly float[] SourceBarycentric;
         internal readonly string SourceGeometryHash;
         internal readonly string PreparedPayloadHash;
@@ -90,50 +91,6 @@ namespace StudioSoftBody
                 for(int slot=0;slot<4;slot++)weights[output+slot]/=(float)kept;
             }
             return maximumDiscarded;
-        }
-        // Exact target = barycentric interpolation of ORIGINAL posed vertices.
-        // Compensate the clone GPU's interpolated four-weight map in bind space.
-        // Original source rows remain bit-identical; only appended baselines change.
-        internal bool TryNativeBaseline(float[] originalNativeWorld,float[] boneMaps,int[] ids,float[] weights,
-            float[] authoredBase,float[] blendOffset,float[] correctedBase,out string reason)
-        {
-            reason=null;
-            if(originalNativeWorld==null||originalNativeWorld.Length!=SourceCount*3||boneMaps==null||boneMaps.Length%12!=0||
-                ids==null||weights==null||ids.Length!=RenderCount*4||weights.Length!=ids.Length||authoredBase==null||
-                authoredBase.Length!=RenderCount*3||blendOffset==null||blendOffset.Length!=authoredBase.Length||
-                correctedBase==null||correctedBase.Length!=authoredBase.Length)
-            {reason="Native refinement layout mismatch";return false;}
-            Array.Copy(authoredBase,correctedBase,authoredBase.Length);double[] m=new double[12];
-            for(int row=SourceCount;row<RenderCount;row++)
-            {
-                int recipe=(row-SourceCount)*3;double tx=0,ty=0,tz=0;
-                for(int j=0;j<3;j++)
-                {int at=SourceTriangles[recipe+j]*3;double w=SourceBarycentric[recipe+j];tx+=originalNativeWorld[at]*w;ty+=originalNativeWorld[at+1]*w;tz+=originalNativeWorld[at+2]*w;}
-                Array.Clear(m,0,12);
-                for(int slot=0;slot<4;slot++)
-                {
-                    int at=row*4+slot;double w=weights[at];int b=ids[at]*12;
-                    if(!Finite(w)||w<0){reason="Invalid weighted clone weight";return false;}
-                    if(w==0)continue;
-                    if(b<0||b+11>=boneMaps.Length){reason="Invalid weighted clone map";return false;}
-                    for(int j=0;j<12;j++)m[j]+=w*boneMaps[b+j];
-                }
-                int p=row*3;double x=authoredBase[p]+blendOffset[p],y=authoredBase[p+1]+blendOffset[p+1],z=authoredBase[p+2]+blendOffset[p+2];
-                double dx=tx-(m[0]*x+m[1]*y+m[2]*z+m[3]),dy=ty-(m[4]*x+m[5]*y+m[6]*z+m[7]),dz=tz-(m[8]*x+m[9]*y+m[10]*z+m[11]);
-                double c00=m[5]*m[10]-m[6]*m[9],c01=m[2]*m[9]-m[1]*m[10],c02=m[1]*m[6]-m[2]*m[5];
-                double c10=m[6]*m[8]-m[4]*m[10],c11=m[0]*m[10]-m[2]*m[8],c12=m[2]*m[4]-m[0]*m[6];
-                double c20=m[4]*m[9]-m[5]*m[8],c21=m[1]*m[8]-m[0]*m[9],c22=m[0]*m[5]-m[1]*m[4];
-                double det=m[0]*c00+m[1]*c10+m[2]*c20,scale=0;
-                for(int r=0;r<3;r++)for(int column=0;column<3;column++)scale=Math.Max(scale,Math.Abs(m[r*4+column]));
-                if(!Finite(det)||scale<=0||Math.Abs(det)<=scale*scale*scale*1e-8){reason="Singular refined native skin map";return false;}
-                double a=authoredBase[p]+(c00*dx+c01*dy+c02*dz)/det;
-                double b0=authoredBase[p+1]+(c10*dx+c11*dy+c12*dz)/det;
-                double c=authoredBase[p+2]+(c20*dx+c21*dy+c22*dz)/det;
-                if(!Finite(a)||!Finite(b0)||!Finite(c)||Math.Abs(a)>1e6||Math.Abs(b0)>1e6||Math.Abs(c)>1e6)
-                {reason="Refinement native compensation overflow";return false;}
-                correctedBase[p]=(float)a;correctedBase[p+1]=(float)b0;correctedBase[p+2]=(float)c;
-            }
-            return true;
         }
     }
 }

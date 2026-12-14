@@ -14,8 +14,11 @@ namespace StudioSoftBody
         // Width of the band, along the skin of the body's bind shape: into the breast and past its edge.
         internal static float Inside = .022f, Outside = .045f;
 
+        // The band takes a point at most about this far from where the breast and the body would have it.
+        // Without it a breast lifted 15 cm drew the belly up 7 cm, as a cone under the hand.
+        internal static float Most = .012f;
+
         internal readonly int[] OuterRows;  // body rows past the simulated skin that now move, ascending
-        internal int BandCount { get { return count; } }
         readonly int count;                 // points of the band (seam copies are one point)
         readonly int[] rowStart, rows;      // body rows of each band point
         readonly int[] start, from; readonly float[] weight; // each band point: driving points and their weights
@@ -38,6 +41,10 @@ namespace StudioSoftBody
                 float x = 0, y = 0, z = 0;
                 for (int i = start[b], e = start[b + 1]; i < e; ++i)
                 { float w = weight[i]; int o = from[i]; x += w * moved[o]; y += w * moved[o + 1]; z += w * moved[o + 2]; }
+                {
+                    int a = rows[rowStart[b]] * 3; float ox = output[a] - native[a], oy = output[a + 1] - native[a + 1], oz = output[a + 2] - native[a + 2];
+                    x -= ox; y -= oy; z -= oz; float s = Most / (float)Math.Sqrt(Most * Most + x * x + y * y + z * z); x = ox + x * s; y = oy + y * s; z = oz + z * s;
+                }
                 for (int i = rowStart[b], e = rowStart[b + 1]; i < e; ++i)
                 { int a = rows[i] * 3; output[a] = native[a] + x; output[a + 1] = native[a + 1] + y; output[a + 2] = native[a + 2] + z; }
             }

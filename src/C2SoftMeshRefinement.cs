@@ -68,7 +68,7 @@ namespace StudioSoftBody
             if(refined==null)return;
             C2DeformationDefinition source=SourceDefinition(mesh,null);C2RefinedRenderLayout layout=refined.PrepareRenderLayout(source);
             if(layout==null)return;
-            C2RefinementValidation.Validate(layout,source);
+            if(!layout.Turned)C2RefinementValidation.Validate(layout,source); // a turned one was validated before
             Mesh authoring=C2RefinedRenderMesh.Create(mesh.Original,layout);mesh.Authoring=authoring;mesh.Refinement=layout;
             int count=layout.RenderCount;
             mesh.OriginalVertices=authoring.vertices;mesh.OriginalNormals=authoring.normals;

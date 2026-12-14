@@ -20,6 +20,8 @@ namespace StudioSoftBody
         internal float MouthScale = 1f;          // suction rate multiplier (the small volume gives way less at the same rate)
         internal float PropGrip = .25f;          // 0..1: grip of firmly pressed skin on a Studio item (friction coefficient up to GripMaxMu)
         internal bool SmoothFolds = true;        // keep pressed or lifted skin from folding into sharp ridges
+        internal float LooseBase = 0f;           // 0..1: how much softer the tissue is where the breast meets the chest, so a lifted breast swings up from there in one piece
+        internal float Together = 0f;            // 0..2: how firmly the breast keeps its whole shape while part of it is carried off (HoldTogether)
         internal float HeldElasticity = 1f;      // elasticity multiplier while something touches the breast
         internal float SkinMargin = .0025f;
         internal int SubstepHz = 480;
@@ -79,9 +81,15 @@ namespace StudioSoftBody
         internal float[] SdfPose0 = new float[12 * 8]; // pose at the start of the frame (equal to SdfPose when it did not move)
         internal void AddSdf(C2FastSdf sdf, float[] rotation, float tx, float ty, float tz) { AddSdf(sdf, rotation, tx, ty, tz, null); }
         // start: the instance's pose last frame (12 values) or null. Substeps sweep it from there.
-        internal void AddSdf(C2FastSdf sdf, float[] rotation, float tx, float ty, float tz, float[] start)
+        internal void AddSdf(C2FastSdf sdf, float[] rotation, float tx, float ty, float tz, float[] start) { AddSdf(sdf, rotation, tx, ty, tz, start, false); }
+        // hand: a finger segment of real mesh (detailed fingers). Always outside the tissue, like
+        // the finger capsules it replaces: no inside/outside history, never pushes skin outward over itself.
+        internal bool[] SdfHand = new bool[8];
+        internal void AddSdf(C2FastSdf sdf, float[] rotation, float tx, float ty, float tz, float[] start, bool hand)
         {
             if (SdfCount == Sdfs.Length) { Array.Resize(ref Sdfs, Sdfs.Length * 2); Array.Resize(ref SdfPose, SdfPose.Length * 2); Array.Resize(ref SdfBounds, SdfBounds.Length * 2); Array.Resize(ref SdfPose0, SdfPose0.Length * 2); }
+            if (SdfHand.Length < Sdfs.Length) Array.Resize(ref SdfHand, Sdfs.Length);
+            SdfHand[SdfCount] = hand;
             int at = SdfCount * 12; Array.Copy(rotation, 0, SdfPose, at, 9); SdfPose[at + 9] = tx; SdfPose[at + 10] = ty; SdfPose[at + 11] = tz;
             if (start != null && start.Length >= 12) Array.Copy(start, 0, SdfPose0, at, 12); else Array.Copy(SdfPose, at, SdfPose0, at, 12);
             // World AABB of the local sampling box at both ends of the sweep.
@@ -213,6 +221,7 @@ namespace StudioSoftBody
         sealed class Region
         {
             internal int Offset, N;
+            internal int RibSide, RibCount; internal int[] RibNodes; internal float[] RibLow; // PrepareRibs
             internal int[] Pins, Edges, Tets, Surface, SurfaceIndex;
             internal bool[] IsPin, IsInterior;
             internal bool[] Pressed;
@@ -225,6 +234,8 @@ namespace StudioSoftBody
             internal float AlphaPrev = 0f;      // blend at the start of the current substep
             internal float Alpha = 1f;          // substep blend between last frame's and this frame's animated shape            // touched by a collider in the last contact pass of this substep
             internal float[] Mass, InvMass, SupportRatio, EdgeRest0, TetRest0, EdgeLen, TetVol;
+            internal float[] Carried, OuterShare, OuterMass; internal float OuterMade; // HoldTogether: how far each node belongs to the body that moves as one
+            internal float[] EdgeFirm; internal float LooseNow = 0f; // EdgeRest0 times the edge's firmness (LoosenBase), and the looseness it was made for
             internal float Mu, Lambda;
             internal float[] PinRest; // bank rest pin positions, for frame rotation
             internal double Qx, Qy, Qz, Qw = 1; // rotation rest->current, warm-started
@@ -264,6 +275,7 @@ namespace StudioSoftBody
             internal uint[] InsideMask;         // per node: bit k = SDF prop k is inside the tissue here (ignored)
             internal float[] Hang;              // per node: how far the breast hangs out of its animated shape by itself (weight; LearnHang)
             internal bool[] LetGo;              // per node: slipped off the hand, body or prop that dragged it away (MarkLetGo)
+            internal uint[] SdfNear; internal float[] SdfNearAt; // per node: the first 32 SDF props it can meet within SdfNearReach of where it was (PrepareOneSided)
             internal uint[] TouchMask;          // per node: bit k = SDF prop k touches here from outside
             internal int[] NbrStart, NbrItems;  // edge neighbours
             internal float[] SdfTravel = new float[8]; // per prop: surface travel per substep this frame
@@ -298,7 +310,7 @@ namespace StudioSoftBody
             x = new float[totalNodes * 3]; v = new float[totalNodes * 3]; pPrev = new float[totalNodes * 3];
             tPrev = new float[totalNodes * 3]; tCur = new float[totalNodes * 3]; tVel = new float[totalNodes * 3];
             regions = new Region[bankRegions.Length];
-            for (int r = 0; r < regions.Length; ++r) regions[r] = Build(bankRegions[r]);
+            for (int r = 0; r < regions.Length; ++r) { regions[r] = Build(bankRegions[r]); regions[r].RibSide = r; }
             if (regions.Length == 2)
                 for (int r = 0; r < 2; ++r)
                 {
@@ -333,7 +345,6 @@ namespace StudioSoftBody
             }
             maxDistance = (float)Math.Sqrt(d2); maxRelativeSpeed = (float)Math.Sqrt(s2);
         }
-        internal bool Initialized { get { return initialized; } }
         internal void Reset() { initialized = false; }
 
         static Region Build(C2PreparedNativeBank.SolverRegion source)
@@ -407,7 +418,7 @@ namespace StudioSoftBody
             g.SurfaceIndex = new int[n]; for (int i = 0; i < n; ++i) g.SurfaceIndex[i] = -1; for (int i = 0; i < g.Surface.Length; ++i) g.SurfaceIndex[g.Surface[i]] = i;
             // Interior nodes take the outward direction of the nearest outer-surface node.
             bool[] outerNode = new bool[n]; foreach (int vi in g.OuterFaces) outerNode[vi] = true;
-            g.NormalSource = new int[n]; g.Outward = new float[n * 3]; g.AnimOutward = new float[n * 3]; g.InsideMask = new uint[n]; g.TouchMask = new uint[n]; g.LetGo = new bool[n]; g.Hang = new float[n * 3];
+            g.NormalSource = new int[n]; g.Outward = new float[n * 3]; g.AnimOutward = new float[n * 3]; g.InsideMask = new uint[n]; g.TouchMask = new uint[n]; g.SdfNear = new uint[n]; g.SdfNearAt = new float[n * 3]; g.LetGo = new bool[n]; g.Hang = new float[n * 3];
             for (int i = 0; i < n; ++i)
             {
                 if (outerNode[i]) { g.NormalSource[i] = i; continue; }
@@ -460,6 +471,7 @@ namespace StudioSoftBody
             float dmax = 0; for (int i = 0; i < n; ++i) if (d[i] < float.MaxValue) dmax = Math.Max(dmax, d[i]);
             g.SupportRatio = new float[n];
             for (int i = 0; i < n; ++i) g.SupportRatio[i] = d[i] == float.MaxValue || dmax <= 0 ? 1f : Math.Min(1f, d[i] / dmax);
+            g.EdgeFirm = (float[])g.EdgeRest0.Clone();
             g.PinRest = new float[g.Pins.Length * 3];
             for (int i = 0; i < g.Pins.Length; ++i) Array.Copy(rest, g.Pins[i] * 3, g.PinRest, i * 3, 3);
             return g;
@@ -697,7 +709,6 @@ namespace StudioSoftBody
         float[] sepNormal = new float[0], sepRef;
         float sepGapUsed = -1, sepShareUsed = -1;
         internal static float NativeSeparationRedo = .0005f; // recompute once the animated shapes moved this far
-        internal static int NativeSeparationPasses = 2;
 
         void PrepareNativeSeparation(C2FastSoftParams p, bool separate, bool fresh)
         {
@@ -1323,6 +1334,42 @@ namespace StudioSoftBody
             }
         }
 
+        // The rib cage behind each breast (null: none), following the body before each step.
+        internal C2RibCage Ribs;
+        internal static float RibGive = .006f;   // tissue may go this far under the chest's skin (the skin itself less: C2RibCage.Give)
+        internal static float RibGrip = 1f;
+        internal static float RibWatch = .03f;   // only tissue this near the ribs at the start of the frame is looked at
+        // Nodes near the ribs, and how low each may go: where it lies by itself, if that is lower.
+        void PrepareRibs(Region g)
+        {
+            g.RibCount = 0; if (Ribs == null) return;
+            if (g.RibNodes == null) { g.RibNodes = new int[g.N]; g.RibLow = new float[g.N]; }
+            for (int i = 0; i < g.N; ++i)
+            {
+                if (g.IsPin[i]) continue;
+                int a = (g.Offset + i) * 3; float d, nx, ny, nz, own;
+                // Where it would be had it only followed the body this frame.
+                if (!Ribs.Above(g.RibSide, x[a] + tCur[a] - tPrev[a], x[a + 1] + tCur[a + 1] - tPrev[a + 1], x[a + 2] + tCur[a + 2] - tPrev[a + 2], out d, out nx, out ny, out nz) || d > RibWatch) continue;
+                float low = -RibGive; if (Ribs.Above(g.RibSide, tCur[a], tCur[a + 1], tCur[a + 2], out own, out nx, out ny, out nz)) low = Math.Min(low, own - RibGive);
+                g.RibNodes[g.RibCount] = i; g.RibLow[g.RibCount++] = low;
+            }
+        }
+        // Last word over contacts: whatever presses, the breast stops at the ribs.
+        void HoldOffRibs(Region g, float beta, float share)
+        {
+            for (int q = 0; q < g.RibCount; ++q)
+            {
+                int a = (g.Offset + g.RibNodes[q]) * 3; float d, nx, ny, nz;
+                if (!Ribs.Above(g.RibSide, x[a] + beta * (tCur[a] - tPrev[a]), x[a + 1] + beta * (tCur[a + 1] - tPrev[a + 1]), x[a + 2] + beta * (tCur[a + 2] - tPrev[a + 2]), out d, out nx, out ny, out nz)) continue;
+                float push = g.RibLow[q] - d; if (!(push > 0f)) continue;
+                x[a] += nx * push; x[a + 1] += ny * push; x[a + 2] += nz * push;
+                // Pinched between hand and ribs it does not slide: friction, up to RibGrip times the push.
+                float sx = x[a] - pPrev[a] - share * (tCur[a] - tPrev[a]), sy = x[a + 1] - pPrev[a + 1] - share * (tCur[a + 1] - tPrev[a + 1]), sz = x[a + 2] - pPrev[a + 2] - share * (tCur[a + 2] - tPrev[a + 2]);
+                float sn = sx * nx + sy * ny + sz * nz; sx -= sn * nx; sy -= sn * ny; sz -= sn * nz; float sl = (float)Math.Sqrt(sx * sx + sy * sy + sz * sz); if (sl < 1e-9f) continue;
+                float k = Math.Min(1f, RibGrip * push / sl); x[a] -= k * sx; x[a + 1] -= k * sy; x[a + 2] -= k * sz;
+            }
+        }
+
         void SolveRegion(Region g, float dt, int steps, C2FastSoftParams p, C2FastColliders colliders)
         {
             int n = g.N, o = g.Offset;
@@ -1347,6 +1394,7 @@ namespace StudioSoftBody
                     g.TetVol[t / 4] = Volume(tCur, o, tets[t], tets[t + 1], tets[t + 2], tets[t + 3]);
             }
             if (p.SmoothFolds && SkinBend > 0f) PrepareRings(g);
+            PrepareRibs(g);
             ComputeGravity(g, p);
             if (p.DeformationOnly) { g.Gx = g.Gy = g.Gz = 0; }
             if (colliders != null) PrepareMeshCandidates(g, colliders);
@@ -1356,13 +1404,15 @@ namespace StudioSoftBody
             // Material constants.
             float nu = g.Lambda / (2f * (g.Lambda + g.Mu));
             float elasticity = Math.Max(.05f, p.Elasticity);
-            if (p.HeldElasticity != 1f)
+            if (p.HeldElasticity != 1f || (p.LooseBase > 0f || p.Together > 0f) && !p.DeformationOnly)
             {
                 bool held = false;
                 for (int i = 0; i < g.N && !held; ++i) held = g.Pressed[i] || g.Sucked[i] || g.PeerPressed[i] || g.TouchMask[i] != 0;
                 g.Held = held ? Math.Min(1f, g.Held + dt / HeldIn) : Math.Max(0f, g.Held - dt / HeldOut);
                 elasticity = Math.Max(.05f, p.Elasticity * (1f + (p.HeldElasticity - 1f) * g.Held));
             }
+            // Swaying by itself the breast is held as before: loose only while something touches it.
+            LoosenBase(g, Math.Max(0f, Math.Min(1f, p.LooseBase)) * (p.DeformationOnly ? 1f : g.Held));
             float young = 2f * g.Mu * (1f + nu) * elasticity;
             float lambda = g.Lambda * elasticity * Math.Max(.05f, p.VolumeStiffness);
             float omegaTip = (float)(2 * Math.PI) * Math.Max(.2f, p.GoalFrequency);
@@ -1403,7 +1453,8 @@ namespace StudioSoftBody
             }
             if (engagedMouths == 0) Array.Clear(g.Sucked, 0, n);
             float bulkFreedom = Math.Max(0f, Math.Min(.95f, p.BulkFreedom));
-            bool bulk = bulkFreedom > 0;
+            float together = Math.Max(0f, Math.Min(2f, p.Together)) * (p.DeformationOnly ? 1f : g.Held); // swaying by itself: as before
+            bool bulk = bulkFreedom > 0 || together > 0f;
 
             // Simulated only on contact, nothing swings: what moves on its own is tissue coming back.
             // Otherwise only skin let go a moment ago, and the tissue round it, is eased.
@@ -1416,7 +1467,7 @@ namespace StudioSoftBody
                 // 0. Bulk frame: the rigid motion that best maps the animated shape onto the current one.
                 // Goals partly ride along with it, so the breast swings and lifts as a whole
                 // (soft attachment) while still resisting changes of its shape at full strength.
-                if (bulk) BulkFrame(g, alpha, beta);
+                if (bulk) { if (together > 0f) WeighOuter(g); else g.Carried = null; BulkFrame(g, alpha, beta); }
                 float[] B = g.Bulk;
                 if (colliders != null && colliders.SdfCount > 0)
                 {
@@ -1457,6 +1508,7 @@ namespace StudioSoftBody
                     px += (gxs - px) * f; py += (gys - py) * f; pz += (gzs - pz) * f;
                     sx[a] = px; sx[a + 1] = py; sx[a + 2] = pz;
                 }
+                if (together > 0f) HoldTogether(g, alpha, beta, together);
                 // 1b. Contacts before the tissue constraints too, so edges and volumes work on
                 // skin that is already outside the props (deep presses stay on the near side).
                 if (colliders != null && ExtraContactPass) Collide(g, colliders, margin, 0f, false);
@@ -1470,7 +1522,7 @@ namespace StudioSoftBody
                     float dx = sx[a] - sx[b], dy = sx[a + 1] - sx[b + 1], dz = sx[a + 2] - sx[b + 2];
                     float len = (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
                     if (len < 1e-9f) continue;
-                    float stiffness = young * g.EdgeRest0[ei] * (ewOk ? .5f * (ew[o + i] + ew[o + j]) : 1f);
+                    float stiffness = young * g.EdgeFirm[ei] * (ewOk ? .5f * (ew[o + i] + ew[o + j]) : 1f);
                     float c = len - g.EdgeLen[ei];
                     float dl = -c / (w + 1f / (stiffness * h2)) / len;
                     sx[a] += wi * dl * dx; sx[a + 1] += wi * dl * dy; sx[a + 2] += wi * dl * dz;
@@ -1596,6 +1648,7 @@ namespace StudioSoftBody
                     }
                 }
                 if (clamped && colliders != null && ContactAfterClamp) Collide(g, colliders, margin, 0f, false, false);
+                if (g.RibCount > 0) HoldOffRibs(g, beta, 1f / steps);
                 // 6. Velocities.
                 float invH = 1f / h;
                 for (int i = 0; i < n; ++i)
@@ -1617,6 +1670,8 @@ namespace StudioSoftBody
         // contacts come after this anyway. At full strength the skin slips out of a hand that drags it.
         internal static float SkinBend = .5f;      // share of a too sharp bend taken back per substep (0 = off)
         internal static float SkinBendFree = .05f; // free share of the ring's distance
+        // The same two for a breast loose at the chest (from half loose on): swinging up, the skin above it is pushed together.
+        internal static float LooseBend = 1f, LooseBendFree = .02f;
         static void BuildRings(Region g, float[] rest)
         {
             int n = g.N; int[] f = g.OuterFaces; var next = new System.Collections.Generic.Dictionary<int, int>[n];
@@ -1682,7 +1737,7 @@ namespace StudioSoftBody
         // Once per frame: how far each node stands off its rings in the animated shape.
         void PrepareRings(Region g)
         {
-            int o = g.Offset; int[] ring = g.RingItems, st = g.RingStart;
+            int o = g.Offset; int[] ring = g.RingItems, st = g.RingStart; float share = SkinBendFree + (LooseBendFree - SkinBendFree) * Math.Min(1f, 2f * g.LooseNow);
             for (int q = 0; q < g.RingNode.Length; ++q)
             {
                 int a = (o + g.RingNode[q]) * 3; float nx, ny, nz; RingNormal(tCur, o, ring, st[q * 2], st[q * 2 + 1], a, out nx, out ny, out nz);
@@ -1692,7 +1747,7 @@ namespace StudioSoftBody
                     float dx, dy, dz; RingOffset(tCur, o, ring, st[r], st[r + 1], a, out dx, out dy, out dz);
                     // Off to the side (an uneven ring) it may stand as far in any direction.
                     float h = dx * nx + dy * ny + dz * nz, side2 = dx * dx + dy * dy + dz * dz - h * h;
-                    g.RingHeight[r] = h; g.RingFree[r] = SkinBendFree * g.RingSize[r] + (side2 > 0 ? (float)Math.Sqrt(side2) : 0f);
+                    g.RingHeight[r] = h; g.RingFree[r] = share * g.RingSize[r] + (side2 > 0 ? (float)Math.Sqrt(side2) : 0f);
                 }
                 // A mouth draws the nipple in to a teat: skin it sucks, and the skin next to it, is left alone.
                 bool skip = g.Sucked[g.RingNode[q]]; for (int k = st[q * 2]; k < st[q * 2 + 2] && !skip; ++k) skip = g.Sucked[ring[k]];
@@ -1706,7 +1761,7 @@ namespace StudioSoftBody
         bool SmoothSkin(Region g, bool all)
         {
             int o3 = g.Offset * 3; int[] at = g.RingAt, st = g.RingStart, node = g.RingNode, live = g.RingLive; float[] sx = x, inv = g.InvMass, height = g.RingHeight, frees = g.RingFree, share = g.RingShare;
-            bool any = false; int count = all ? node.Length : g.LiveCount, kept = 0; float bend = SkinBend;
+            bool any = false; int count = all ? node.Length : g.LiveCount, kept = 0; float bend = SkinBend + (LooseBend - SkinBend) * Math.Min(1f, 2f * g.LooseNow);
             for (int n = 0; n < count; ++n)
             {
                 int q = all ? n : live[n], i = node[q];
@@ -1814,9 +1869,48 @@ namespace StudioSoftBody
             }
         }
 
+        // A real breast is tied loosely to the chest. Equally firm all through, its base held back
+        // everything a hand does not touch: the lifted part went up alone and the underside folded.
+        internal static float BaseSoft = .1f, BaseEnd = .5f; // firmness left at the chest, and how far out (share of the way to the tip) it is whole again
+        static void LoosenBase(Region g, float loose)
+        {
+            if (loose == g.LooseNow) return;
+            g.LooseNow = loose; float soft = 1f - loose * (1f - BaseSoft); int[] edges = g.Edges;
+            for (int e = 0; e < g.EdgeFirm.Length; ++e)
+            {
+                float q = Math.Min(1f, .5f * (g.SupportRatio[edges[e * 2]] + g.SupportRatio[edges[e * 2 + 1]]) / BaseEnd);
+                g.EdgeFirm[e] = g.EdgeRest0[e] * (soft + (1f - soft) * q * q * (3f - 2f * q));
+            }
+        }
+
+        // A hand that carries the front of the breast carries all of it: tissue far from where the breast,
+        // moved as one body (BulkFrame), would have it is drawn there. Dents up to ShapeFree deep are left to the
+        // tissue; at the chest, where it is tied, it stretches instead.
+        internal static float ShapeFree = .04f, ShapePull = .1f, ShapeRoot = .6f; // metres; share taken per substep; share of the way to the tip from which a point belongs to the body
+        static void WeighOuter(Region g)
+        {
+            if (g.Carried != null && g.OuterMade == ShapeRoot) return;
+            int n = g.N; if (g.OuterShare == null) { g.OuterShare = new float[n]; g.OuterMass = new float[n]; }
+            for (int i = 0; i < n; ++i) { float q = g.IsPin[i] ? 0f : Math.Min(1f, g.SupportRatio[i] / ShapeRoot); q = q * q * (3f - 2f * q); g.OuterShare[i] = q; g.OuterMass[i] = g.Mass[i] * q; }
+            g.Carried = g.OuterMass; g.OuterMade = ShapeRoot;
+        }
+        internal static bool HoldSkips = true; // what something presses gives way as before
+        void HoldTogether(Region g, float alpha, float beta, float strength)
+        {
+            int o = g.Offset, n = g.N; float[] B = g.Bulk, sx = x, tp = tPrev, tc = tCur, share = g.OuterShare; float free = ShapeFree / Math.Max(1f, strength), pull = ShapePull * strength; // above 1 it also starts at smaller dents
+            for (int i = 0; i < n; ++i)
+            {
+                float q = share[i]; if (q <= 0f || HoldSkips && (g.TouchMask[i] != 0 || g.Pressed[i])) continue;
+                int a = (o + i) * 3; float tx = beta * tp[a] + alpha * tc[a], ty = beta * tp[a + 1] + alpha * tc[a + 1], tz = beta * tp[a + 2] + alpha * tc[a + 2];
+                float dx = B[0] * tx + B[1] * ty + B[2] * tz + B[9] - sx[a], dy = B[3] * tx + B[4] * ty + B[5] * tz + B[10] - sx[a + 1], dz = B[6] * tx + B[7] * ty + B[8] * tz + B[11] - sx[a + 2];
+                float d2 = dx * dx + dy * dy + dz * dz; if (d2 <= free * free) continue;
+                float f = pull * q * (1f - free / (float)Math.Sqrt(d2)); sx[a] += dx * f; sx[a + 1] += dy * f; sx[a + 2] += dz * f;
+            }
+        }
+
         void BulkFrame(Region g, float alpha, float beta)
         {
-            int o = g.Offset; float[] tp = tPrev, tc = tCur, m = g.Mass;
+            int o = g.Offset; float[] tp = tPrev, tc = tCur, m = g.Carried ?? g.Mass;
             double cx = 0, cy = 0, cz = 0, ux = 0, uy = 0, uz = 0, mt = 0;
             for (int i = 0; i < g.N; ++i)
             {
@@ -1909,6 +2003,9 @@ namespace StudioSoftBody
 
         // Once per frame: outward directions from the animated shape, and forget inside marks
         // of prop slots that now hold a different prop.
+        const float SdfNearReach = .02f;
+        static bool NearHolds(float[] at, int l, float px, float py, float pz)
+        { float dx = px - at[l], dy = py - at[l + 1], dz = pz - at[l + 2]; return dx * dx + dy * dy + dz * dz < .999f * SdfNearReach * SdfNearReach; }
         void PrepareOneSided(Region g, C2FastColliders c, int steps)
         {
             if (g.SdfTravel.Length < c.SdfCount) g.SdfTravel = new float[c.SdfCount];
@@ -1927,6 +2024,17 @@ namespace StudioSoftBody
                 if (ReferenceEquals(g.MaskOwner[k], now)) continue;
                 g.MaskOwner[k] = now; uint keep = ~(1u << k);
                 for (int i = 0; i < g.N; ++i) { g.InsideMask[i] &= keep; g.TouchMask[i] &= keep; }
+            }
+            // Which props each node can meet at all this frame: their bounds cover the whole sweep. A
+            // node that moved farther than the reach since tests them all again (Collide), so the
+            // result is the same, without 30 finger segments tested per node and pass.
+            float[] B = c.SdfBounds, at = g.SdfNearAt; int near = Math.Min(32, c.SdfCount);
+            for (int i = 0; i < g.N && near > 0; ++i)
+            {
+                int a = (g.Offset + i) * 3, l = i * 3; float px = at[l] = x[a], py = at[l + 1] = x[a + 1], pz = at[l + 2] = x[a + 2]; uint bits = 0;
+                for (int k = 0, b = 0; k < near; ++k, b += 6)
+                    if (px >= B[b] - SdfNearReach && px <= B[b + 3] + SdfNearReach && py >= B[b + 1] - SdfNearReach && py <= B[b + 4] + SdfNearReach && pz >= B[b + 2] - SdfNearReach && pz <= B[b + 5] + SdfNearReach) bits |= 1u << k;
+                g.SdfNear[i] = bits;
             }
             if (!OneSided) return;
             // Hands and bodies use the animated shape: a deep dent, or skin already folded over a
@@ -1990,6 +2098,68 @@ namespace StudioSoftBody
             return false;
         }
 
+        // Skin against props and finger segments (solids), after the transfer to the visible mesh: the
+        // first `count` rows of ids (nodes: their solver node) are moved out to `margin` from them.
+        internal C2WorkerPool Pool; // spreads the rows over a few threads (null: all here); each row only depends on itself
+        const int SkinBlock = 3, SkinLeast = 256;
+        float[] skinBlocks = new float[0], skinOut; int[] skinIds, skinNodes; C2FastColliders skinColliders; float skinMargin; int skinMoved;
+        C2WorkerPool.Body sdfBody, capBody;
+        internal void ProjectSkinOnSdfs(float[] output, int[] ids, int[] nodes, C2FastColliders c, float margin, int count)
+        {
+            if (ids == null || c.SdfCount == 0) return;
+            int blocks = (c.SdfCount + SkinBlock - 1) / SkinBlock; if (skinBlocks.Length < blocks * 6) skinBlocks = new float[blocks * 6]; float[] W = skinBlocks, B = c.SdfBounds;
+            for (int w = 0; w < blocks; ++w)
+                for (int a = 0; a < 3; ++a)
+                {
+                    float lo = float.MaxValue, hi = float.MinValue;
+                    for (int k = w * SkinBlock; k < Math.Min(c.SdfCount, (w + 1) * SkinBlock); ++k) { lo = Math.Min(lo, B[k * 6 + a]); hi = Math.Max(hi, B[k * 6 + 3 + a]); }
+                    W[w * 6 + a] = lo; W[w * 6 + 3 + a] = hi;
+                }
+            skinOut = output; skinIds = ids; skinNodes = nodes; skinColliders = c; skinMargin = margin;
+            if (sdfBody == null) sdfBody = SdfRows;
+            if (Pool != null) Pool.For(count, SkinLeast, sdfBody); else sdfBody(0, count, 0);
+        }
+        void SdfRows(int from, int to, int chunk)
+        {
+            float[] output = skinOut, W = skinBlocks; int[] ids = skinIds, nodes = skinNodes; C2FastColliders c = skinColliders; float margin = skinMargin;
+            bool oneSided = OneSided && nodes != null && nodes.Length >= to; float limit = OutwardLimit; float[] B = c.SdfBounds, R = c.SdfPose;
+            for (int q = from; q < to; ++q)
+            {
+                int a = ids[q] * 3; if (a < 0 || a + 2 >= output.Length) continue;
+                float px = output[a], py = output[a + 1], pz = output[a + 2];
+                bool moved = false;
+                float ox = 0, oy = 0, oz = 0; uint inside = 0;
+                // Skin follows its solver node: no push where the prop is inside the tissue,
+                // and never outward.
+                bool gate = oneSided, known = false;
+                // A few props at once first (a finger's three segments lie together), while the row is where it was.
+                for (int k = 0; k < c.SdfCount; ++k)
+                {
+                    int bb = k * 6;
+                    if (!moved && k % SkinBlock == 0)
+                    {
+                        int w = k / SkinBlock * 6;
+                        if (px < W[w] || py < W[w + 1] || pz < W[w + 2] || px > W[w + 3] || py > W[w + 4] || pz > W[w + 5]) { k += SkinBlock - 1; continue; }
+                    }
+                    if (px < B[bb] || py < B[bb + 1] || pz < B[bb + 2] || px > B[bb + 3] || py > B[bb + 4] || pz > B[bb + 5]) continue;
+                    int pa = k * 12;
+                    float rx = px - R[pa + 9], ry = py - R[pa + 10], rz = pz - R[pa + 11];
+                    float lx = R[pa] * rx + R[pa + 3] * ry + R[pa + 6] * rz;
+                    float ly = R[pa + 1] * rx + R[pa + 4] * ry + R[pa + 7] * rz;
+                    float lz = R[pa + 2] * rx + R[pa + 5] * ry + R[pa + 8] * rz;
+                    float dist, gx, gy, gz;
+                    if (!c.Sdfs[k].Sample(lx, ly, lz, out dist, out gx, out gy, out gz) || dist >= margin) continue;
+                    if (!known && gate) { known = true; gate = OneSidedAt(nodes[q], out ox, out oy, out oz, out inside); }
+                    float push = margin - dist;
+                    float wx = R[pa] * gx + R[pa + 1] * gy + R[pa + 2] * gz, wy = R[pa + 3] * gx + R[pa + 4] * gy + R[pa + 5] * gz, wz = R[pa + 6] * gx + R[pa + 7] * gy + R[pa + 8] * gz;
+                    if (gate && ((k < 32 && (inside & (1u << k)) != 0) || wx * ox + wy * oy + wz * oz > limit)) continue;
+                    px += wx * push; py += wy * push; pz += wz * push;
+                    moved = true;
+                }
+                if (moved) { output[a] = px; output[a + 1] = py; output[a + 2] = pz; }
+            }
+        }
+
         // Skin against hands and bodies, after the transfer to the visible mesh. Skin vertices sit
         // between and slightly off the solver nodes, so a finger can still show through between
         // them. Every simulated skin vertex inside a capsule, or lying over one within
@@ -2004,7 +2174,7 @@ namespace StudioSoftBody
         internal int ProjectSkinOnCapsules(float[] output, int[] ids, int[] nodes, C2FastColliders c, float margin, int count)
         {
             int nc = c.CapsuleCount; if (nc == 0 || ids == null || nodes == null || count > ids.Length || count > nodes.Length) return 0;
-            float[] q = c.Capsules; int moved = 0; float reach = SkinCoverDepth;
+            float[] q = c.Capsules; float reach = SkinCoverDepth;
             // Broad phase: only finger-sized capsules can act, and only on rows inside their
             // reach. One box around all of them rejects most rows with a single test; a row
             // inside it still checks every finger exactly as before.
@@ -2025,7 +2195,18 @@ namespace StudioSoftBody
             // A push can carry a row at most one capsule diameter plus the reach per pass.
             float slack = 3f * (2f * (OneSidedMaxRadius + margin) + reach);
             bx0 -= slack; by0 -= slack; bz0 -= slack; bx1 += slack; by1 += slack; bz1 += slack;
-            for (int v = 0; v < count; ++v)
+            skinOut = output; skinIds = ids; skinNodes = nodes; skinColliders = c; skinMargin = margin; skinMoved = 0; capCount = nf;
+            cx0 = bx0; cy0 = by0; cz0 = bz0; cx1 = bx1; cy1 = by1; cz1 = bz1;
+            if (capBody == null) capBody = CapsuleRows;
+            if (Pool != null) Pool.For(count, SkinLeast, capBody); else capBody(0, count, 0);
+            return skinMoved;
+        }
+        int capCount; float cx0, cy0, cz0, cx1, cy1, cz1;
+        void CapsuleRows(int from, int to, int chunk)
+        {
+            float[] output = skinOut, q = skinColliders.Capsules; int[] ids = skinIds, nodes = skinNodes; int nf = capCount, moved = 0; float margin = skinMargin, reach = SkinCoverDepth;
+            float bx0 = cx0, by0 = cy0, bz0 = cz0, bx1 = cx1, by1 = cy1, bz1 = cz1;
+            for (int v = from; v < to; ++v)
             {
                 int a = ids[v] * 3; if (a < 0 || a + 2 >= output.Length) continue;
                 { float x = output[a], y = output[a + 1], z = output[a + 2]; if (x < bx0 || x > bx1 || y < by0 || y > by1 || z < bz0 || z > bz1) continue; }
@@ -2076,7 +2257,7 @@ namespace StudioSoftBody
                 }
                 if (changed) { output[a] = px; output[a + 1] = py; output[a + 2] = pz; ++moved; }
             }
-            return moved;
+            Interlocked.Add(ref skinMoved, moved);
         }
 
         void Collide(Region g, C2FastColliders c, float margin, float friction, bool count) { Collide(g, c, margin, friction, count, true); }
@@ -2107,7 +2288,7 @@ namespace StudioSoftBody
         {
             int o = g.Offset; float[] sx = x, sp = pPrev;
             int contacts = 0;
-            bool oneSided = OneSided;
+            bool oneSided = OneSided; const uint all = 0xffffffffu; uint live = c.SdfCount >= 32 ? all : (1u << c.SdfCount) - 1u;
             // Skin nodes first, so an interior node sees this pass's skin contacts next to it.
             for (int it = 0; it < 2 * g.N; ++it)
             {
@@ -2178,8 +2359,16 @@ namespace StudioSoftBody
                     }
                     px += dx * push; py += dy * push; pz += dz * push; touched = true; nxs += dx; nys += dy; nzs += dz;
                 }
-                for (int k = 0; k < c.SdfCount; ++k)
+                uint near = all; int sdfEnd = c.SdfCount;
+                if (sdfEnd > 0 && NearHolds(g.SdfNearAt, i * 3, px, py, pz))
                 {
+                    // Out of every other prop's bounds: as the bounds test below leaves them.
+                    near = g.SdfNear[i]; mask &= near | ~live; touch &= near | ~live;
+                    if (near == 0 && sdfEnd <= 32) sdfEnd = 0;
+                }
+                for (int k = 0; k < sdfEnd; ++k)
+                {
+                    if (k < 32 && (near & (1u << k)) == 0) continue;
                     int bb = k * 6; float[] B = c.SdfBounds;
                     uint bit = k < 32 ? 1u << k : 0u;
                     if (letGo) { mask &= ~bit; touch &= ~bit; continue; }
@@ -2196,6 +2385,28 @@ namespace StudioSoftBody
                     float wx = R[pa] * gx + R[pa + 1] * gy + R[pa + 2] * gz;
                     float wy = R[pa + 3] * gx + R[pa + 4] * gy + R[pa + 5] * gz;
                     float wz = R[pa + 6] * gx + R[pa + 7] * gy + R[pa + 8] * gz;
+                    float flip = -1f; // a finger the node got past: how far it goes toward the finger's inner side
+                    if (c.SdfHand[k])
+                    {
+                        // A finger is always outside the tissue (as OneSidedPush for the finger
+                        // capsules): a node it would push outward over itself goes through to its
+                        // inner side instead, a little per pass, so skin cannot close over a hand.
+                        float hx = 0, hy = 0, hz = 0;
+                        if (oneSided && CapsuleOneSided) { hx = g.AnimOutward[i * 3]; hy = g.AnimOutward[i * 3 + 1]; hz = g.AnimOutward[i * 3 + 2]; }
+                        float sh = wx * hx + wy * hy + wz * hz;
+                        if (hx * hx + hy * hy + hz * hz > .25f && sh > 0f)
+                        {
+                            // The push with its outward part turned inward (continuous, as OneSidedPush),
+                            // as far as it takes to leave the finger, at most the depth plus a step per pass.
+                            float mx = wx - 2f * sh * hx, my = wy - 2f * sh * hy, mz = wz - 2f * sh * hz, ml = (float)Math.Sqrt(mx * mx + my * my + mz * mz);
+                            if (ml < 1e-6f) { mx = -hx; my = -hy; mz = -hz; } else { mx /= ml; my /= ml; mz /= ml; }
+                            float dlx = R[pa] * mx + R[pa + 3] * my + R[pa + 6] * mz, dly = R[pa + 1] * mx + R[pa + 4] * my + R[pa + 7] * mz, dlz = R[pa + 2] * mx + R[pa + 5] * my + R[pa + 8] * mz;
+                            float most = (margin - dist) + UnwrapStep;
+                            flip = c.Sdfs[k].ExitAlong(lx, ly, lz, dlx, dly, dlz, margin, most);
+                            wx = mx; wy = my; wz = mz;
+                        }
+                        goto accept;
+                    }
                     if (oneSided && bit != 0)
                     {
                         // Contact history decides whether the prop is outside or inside the tissue
@@ -2237,8 +2448,8 @@ namespace StudioSoftBody
                         goto accept;
                     }
                     accept:
-                    float push = margin - dist;
-                    g.PushAcc[i] += push;
+                    float push = flip >= 0f ? flip : margin - dist;
+                    g.PushAcc[i] += margin - dist;
                     {
                         // Where this point of the prop was at the start of the substep.
                         float[] Q = g.SdfPrevStep;
@@ -2248,6 +2459,7 @@ namespace StudioSoftBody
                         mvx += px - qx; mvy += py - qy; mvz += pz - qz; ++moving;
                     }
                     px += wx * push; py += wy * push; pz += wz * push; touched = true; nxs += wx; nys += wy; nzs += wz;
+                    if (near != all && !NearHolds(g.SdfNearAt, i * 3, px, py, pz)) near = all;
                 }
                 if (si >= 0 && g.CandStart[si + 1] > g.CandStart[si])
                 {
@@ -2788,38 +3000,6 @@ namespace StudioSoftBody
 
         [ThreadStatic] static int[] stamp;
         [ThreadStatic] static int stampValue;
-
-        static bool ClosestTriangle(C2FastColliders c, float px, float py, float pz, float radius,
-            out float qx, out float qy, out float qz, out float nx, out float ny, out float nz)
-        {
-            qx = qy = qz = nx = ny = nz = 0;
-            int i0 = (int)Math.Floor((px - radius - c.MinX) / c.Cell), i1 = (int)Math.Floor((px + radius - c.MinX) / c.Cell);
-            int j0 = (int)Math.Floor((py - radius - c.MinY) / c.Cell), j1 = (int)Math.Floor((py + radius - c.MinY) / c.Cell);
-            int k0 = (int)Math.Floor((pz - radius - c.MinZ) / c.Cell), k1 = (int)Math.Floor((pz + radius - c.MinZ) / c.Cell);
-            if (i1 < 0 || j1 < 0 || k1 < 0 || i0 >= c.Nx || j0 >= c.Ny || k0 >= c.Nz) return false;
-            i0 = Math.Max(0, i0); j0 = Math.Max(0, j0); k0 = Math.Max(0, k0);
-            i1 = Math.Min(c.Nx - 1, i1); j1 = Math.Min(c.Ny - 1, j1); k1 = Math.Min(c.Nz - 1, k1);
-            if (stamp == null || stamp.Length < c.TriangleCount) { stamp = new int[Math.Max(c.TriangleCount, 1024)]; stampValue = 0; }
-            if (++stampValue == int.MaxValue) { Array.Clear(stamp, 0, stamp.Length); stampValue = 1; }
-            float best = radius * radius; bool found = false;
-            for (int k = k0; k <= k1; ++k) for (int j = j0; j <= j1; ++j) for (int i = i0; i <= i1; ++i)
-            {
-                int cell = (k * c.Ny + j) * c.Nx + i;
-                for (int it = c.CellStart[cell], end = c.CellStart[cell + 1]; it < end; ++it)
-                {
-                    int t = c.CellItems[it];
-                    if (stamp[t] == stampValue) continue; stamp[t] = stampValue;
-                    float cx, cy, cz; ClosestPoint(c, t, px, py, pz, out cx, out cy, out cz);
-                    float dx = px - cx, dy = py - cy, dz = pz - cz, d2 = dx * dx + dy * dy + dz * dz;
-                    if (d2 < best)
-                    {
-                        best = d2; found = true; qx = cx; qy = cy; qz = cz;
-                        nx = c.Normals[t * 3]; ny = c.Normals[t * 3 + 1]; nz = c.Normals[t * 3 + 2];
-                    }
-                }
-            }
-            return found;
-        }
 
         // Ericson, Real-Time Collision Detection 5.1.5.
         static void ClosestPoint(C2FastColliders c, int t, float px, float py, float pz, out float rx, out float ry, out float rz)

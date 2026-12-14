@@ -10,6 +10,8 @@ namespace StudioSoftBody
     // Arrays in published geometry are immutable by contract and shared with the cache.
     internal sealed class C2NativeCollisionGeometry
     {
+        // Where a shape comes from, for the collision switches (body, hands, environment).
+        internal const string OwnHandProvenance = "own-hand-measured-primitive", OwnFingerProvenance = "own-finger-measured-primitive";
         internal readonly int ColliderId, MeshId, Generation, EnvironmentGeometryRevision, OwnerActorId, OwnerSlot;
         internal readonly string Kind, Provenance, SourcePath, UnsupportedReason;
         internal readonly bool Approximation, ProvenanceNameClassified, ConvexSource;
@@ -96,25 +98,9 @@ namespace StudioSoftBody
         internal readonly int Generation, UnityFrame, EnvironmentGeometryRevision, InventoryVersion;
         internal readonly int CandidateCount, ApproximationCount, UnsupportedCount, ChangedDefinitions;
         internal readonly bool QueryComplete, RawCandidatesComplete, RigidDefinitionsComplete;
-        internal readonly bool SceneComplete = false, InventoryBuilding, QueryScopeClosed;
+        internal readonly bool InventoryBuilding, QueryScopeClosed;
         internal readonly string EnvironmentCoverage, CharacterCoverage, EnvironmentContactStatus, Status;
         internal readonly double MaximumWorldShapeError;
-        internal readonly string Limits = "C2Environment: local 9m; 192 mesh proxies; 65535 vertices/proxy; " +
-            "32 regions, 256 candidates/region; overlap buffers 128/512; shared soft budget 128 queries/4ms. " +
-            "Exporter: 256 candidates, 65535 vertices/mesh, 131072 triangles/mesh, " +
-            "262144 mesh vertices and 524288 triangles/capture, 256 cached collider definitions. " +
-            "Character numeric capture: 16 actors within 3.5m, 28 sources/actor; 32 meshes, 131072 vertices, " +
-            "262144 triangles/capture, 65535 vertices/mesh; full intersecting renderer topology, native Unity BakeMesh for skins, no PhysX cooking. " +
-            "Hair/accessory/helper branches are excluded; skin and clothing renderers are included. " +
-            "Only admitted candidates are visible; excluded/hidden/helper/sky/far/large/failed/capacity sources " +
-            "are not a scene-completeness proof. Shader displacement/transparency is not CPU mesh geometry. " +
-            "Skinned-prop bake age, item-owner IDs and per-native-mesh revisions are not exposed by C2Environment. " +
-            "Scale/shear classification uses a relative 1e-6 diagnostic threshold; full affine values are never rounded. " +
-            "ShapeAffine reuse requires a conservative world-shape reconstruction bound <=1e-6m against the fixed cached definition. " +
-            "Fresh LocalToWorld, RawShapeAffine and RawPrimitiveParameters remain exact numeric copies. " +
-            "Sphere/capsule parameters share the same total shape-error bound; box/source metadata and mesh content compare exactly. " +
-            "The bound includes affine projection/baking residual, not native engine floating-point or collision accuracy. " +
-            "All mesh content is reread each capture; copy cost and uninterruptible Unity mesh getters are not performance-qualified.";
 
         internal C2NativeCollisionSnapshot(C2NativeCollisionFrame[] colliders, string[] exclusions,
             int generation, int frame, int revision, int inventoryVersion, int candidates, int approximations,
@@ -495,7 +481,7 @@ namespace StudioSoftBody
                 cached.PathAge < FrameReuseLimit && cached.Path != null)
             { cached.PathAge++; sourcePath = cached.Path; objectName = cached.Name; }
             else { sourcePath = Path(source.transform); objectName = source.gameObject.name; }
-            if (world.IsOwnHandContact(source)) { provenance = "own-hand-measured-primitive"; approximation = true; }
+            if (world.IsOwnHandContact(source)) { provenance = objectName == "C2.OwnFingerContact" ? C2NativeCollisionGeometry.OwnFingerProvenance : C2NativeCollisionGeometry.OwnHandProvenance; approximation = true; }
             else if (objectName == "C2.CharacterContact" || objectName == "C2.MeasuredCharacter")
             { provenance = "other-character-query-approximation"; approximation = nameClassified = true; }
             else if (objectName == "C2.QueryGeometry")

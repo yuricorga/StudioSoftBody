@@ -23,7 +23,14 @@ namespace StudioSoftBody
         // The solver's own shapes: other characters' bodies, mouths, props.
         private static readonly Color SolverColor = new Color(1f, 0.3f, 0.85f, 0.85f);
         private static readonly Color MouthColor = new Color(1f, 0.15f, 0.15f, 1f);
+        private static readonly Color FingerColor = new Color(0.25f, 1f, 0.35f, 0.9f);
+        private const int MaxFingerLines = 9000;
         private Color ColliderColor = NativeColliderColor;
+        // Lines behind something in the scene (or on the far side of the breast) are not drawn. The solved mesh lies
+        // about 1 mm under the visible skin, in places 5-10: every line is tested that much nearer to the camera
+        // (the same place on the screen). Finger and face meshes are the visible surface itself.
+        internal static bool HideBehind;
+        private const float Nearer = .01f, NearerSurface = .003f;
         // The exporter uses this fixed vertex order for its affine-baked boxes.
         private static readonly int[] BoxEdges =
         { 0,1, 1,2, 2,3, 3,0, 4,5, 5,6, 6,7, 7,4, 0,4, 1,5, 2,6, 3,7 };
@@ -31,8 +38,8 @@ namespace StudioSoftBody
         private struct Line
         {
             internal Vector3 A, B;
-            internal Color Color;
-            internal Line(Vector3 a, Vector3 b, Color color) { A = a; B = b; Color = color; }
+            internal Color Color; internal bool Surface;
+            internal Line(Vector3 a, Vector3 b, Color color) { A = a; B = b; Color = color; Surface = color == FingerColor || color == NativeColliderColor; }
         }
 
         private readonly List<Line> lines = new List<Line>(MaxMeshLines + MaxPinLines + MaxColliderLines);
@@ -80,7 +87,7 @@ namespace StudioSoftBody
             pinLines = lines.Count - meshLines;
             if (showColliders) AddColliders(frame.Collisions);
             colliderLines = lines.Count - meshLines - pinLines;
-            if (showColliders) AddSolverShapes(frame);
+            if (showColliders) { AddSolverShapes(frame); AddFingers(frame); }
             solverLines = lines.Count - meshLines - pinLines - colliderLines;
             BuildSummary(frame);
         }
@@ -167,11 +174,16 @@ namespace StudioSoftBody
             // The exporter admits at most 256. Do not trust a malformed external
             // frame to keep this main-thread presentation pass bounded.
             int inspected = Math.Min(snapshot.Colliders.Length, 256);
-            for (int i = 0; i < inspected; ++i)
+            // Faces first: they come last in the list, and the line budget could run out before them.
+            for (int n = 0; n < inspected * 2; ++n)
             {
+                int i = n % inspected;
                 C2NativeCollisionFrame frame = snapshot.Colliders[i];
                 C2NativeCollisionGeometry shape = frame == null ? null : frame.Geometry;
+                if ((shape != null && shape.DeformingMesh) != n < inspected) continue;
                 if (shape == null) { ++invalid; continue; }
+                // Her own finger shapes: the ones in use are drawn with the solver's shapes.
+                if (shape.Provenance == C2NativeCollisionGeometry.OwnFingerProvenance) continue;
                 // Unsupported raw native geometry is retained for inspection by
                 // the exporter, but must not become a claimed physical outline.
                 if (!shape.RigidDefinitionSupported) { ++unsupported; continue; }
@@ -266,6 +278,8 @@ namespace StudioSoftBody
                 float[] bb = frame.SolverBounds;
                 for (int i = 0; bb != null && i < frame.SolverBoundsCount && (i + 1) * 6 <= bb.Length; ++i)
                 {
+                    // A finger with its real mesh: that is drawn (AddFingers), its box would only hide it.
+                    if (frame.SolverBoundsFinger != null && frame.SolverBoundsFinger[i]) continue;
                     int b = i * 6; Vector3 lo = new Vector3(bb[b], bb[b + 1], bb[b + 2]), hi = new Vector3(bb[b + 3], bb[b + 4], bb[b + 5]);
                     Vector3[] k = new Vector3[8];
                     for (int j = 0; j < 8; ++j) k[j] = new Vector3((j & 1) == 0 ? lo.x : hi.x, (j & 2) == 0 ? lo.y : hi.y, (j & 4) == 0 ? lo.z : hi.z);
@@ -285,6 +299,27 @@ namespace StudioSoftBody
                 }
             }
             finally { ColliderColor = keep; CircleSteps = cs; HemisphereSteps = hs; }
+        }
+
+        // Detailed fingers (green): the edges of each finger segment's own mesh, where the skin
+        // was fitted to it this step.
+        private void AddFingers(C2DeformationDebugFrame frame)
+        {
+            if (frame.FingerSegments == null || frame.FingerPoses == null) return;
+            int start = lines.Count;
+            for (int k = 0; k < frame.FingerCount && k < frame.FingerSegments.Length && (k + 1) * 12 <= frame.FingerPoses.Length; ++k)
+            {
+                C2FingerMesh.Segment s = frame.FingerSegments[k] as C2FingerMesh.Segment;
+                if (s == null || s.Edges == null || s.Local == null) continue;
+                float[] q = frame.FingerPoses; int at = k * 12; float[] v = s.Local; int[] e = s.Edges;
+                for (int i = 0; i + 1 < e.Length; i += 2)
+                {
+                    if (lines.Count - start >= MaxFingerLines) { collidersTruncated = true; return; }
+                    int a = e[i] * 3, b = e[i + 1] * 3;
+                    AddLine(new Vector3(q[at] * v[a] + q[at + 1] * v[a + 1] + q[at + 2] * v[a + 2] + q[at + 9], q[at + 3] * v[a] + q[at + 4] * v[a + 1] + q[at + 5] * v[a + 2] + q[at + 10], q[at + 6] * v[a] + q[at + 7] * v[a + 1] + q[at + 8] * v[a + 2] + q[at + 11]),
+                        new Vector3(q[at] * v[b] + q[at + 1] * v[b + 1] + q[at + 2] * v[b + 2] + q[at + 9], q[at + 3] * v[b] + q[at + 4] * v[b + 1] + q[at + 5] * v[b + 2] + q[at + 10], q[at + 6] * v[b] + q[at + 7] * v[b + 1] + q[at + 8] * v[b + 2] + q[at + 11]), FingerColor);
+                }
+            }
         }
 
         private void AddSphere(Vector3 center, Quaternion rotation, float radius)
@@ -348,6 +383,7 @@ namespace StudioSoftBody
                 text.Append("\nSolver contact (magenta): ").Append(frame.SolverCapsuleCount).Append(" body capsules, ").Append(frame.SolverSphereCount)
                     .Append(" spheres, ").Append(frame.SolverBoundsCount).Append(" props, ").Append(frame.SolverMouthCount).Append(" mouths (red), ")
                     .Append(frame.SolverTriangleCount).Append(" face/skin triangles and ").Append(frame.SolverPeerVertices).Append(" peer skin vertices (not drawn)");
+            if (frame.FingerCount > 0) text.Append("\nDetailed fingers (green): ").Append(frame.FingerCount).Append(" finger segments of real mesh; the skin is fitted to them");
             text.Append("; skipped invalid ").Append(invalid).Append("; unsupported shapes ").Append(unsupported);
             if (meshTruncated || pinsTruncated || collidersTruncated)
             {
@@ -375,6 +411,8 @@ namespace StudioSoftBody
             Camera target = RenderCamera != null ? RenderCamera : Camera.main;
             if (current == null || target == null || current != target) return;
             if (!EnsureMaterial()) return;
+            bool hide = HideBehind; Vector3 eye = current.transform.position;
+            material.SetInt("_ZTest", hide ? 4 : 8); // LessEqual, or Always: visible through the scene
             if (!material.SetPass(0)) { renderIssue = "\nOverlay shader pass unavailable"; return; }
             renderIssue = "";
             GL.PushMatrix();
@@ -389,12 +427,21 @@ namespace StudioSoftBody
                     for (int i = 0; i < lines.Count; ++i)
                     {
                         Line line = lines[i];
-                        GL.Color(line.Color); GL.Vertex(line.A); GL.Vertex(line.B);
+                        GL.Color(line.Color);
+                        if (!hide) { GL.Vertex(line.A); GL.Vertex(line.B); continue; }
+                        float by = line.Surface ? NearerSurface : Nearer;
+                        GL.Vertex(Toward(line.A, eye, by)); GL.Vertex(Toward(line.B, eye, by));
                     }
                 }
                 finally { GL.End(); }
             }
             finally { GL.PopMatrix(); }
+        }
+
+        private static Vector3 Toward(Vector3 p, Vector3 eye, float by)
+        {
+            Vector3 d = eye - p; float far = d.magnitude;
+            return far > 1e-4f ? p + d * Mathf.Min(.5f, by / far) : p;
         }
 
         private bool EnsureMaterial()
@@ -408,7 +455,6 @@ namespace StudioSoftBody
             material.SetInt("_DstBlend", 10); // OneMinusSrcAlpha
             material.SetInt("_Cull", 0);
             material.SetInt("_ZWrite", 0);
-            material.SetInt("_ZTest", 8); // Always: inspection lines remain visible through the scene.
             return true;
         }
 

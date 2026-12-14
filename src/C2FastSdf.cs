@@ -25,7 +25,10 @@ namespace StudioSoftBody
         internal static bool OuterOnly = true; // false: measure to every face (pre-0.3.1 behaviour, for tests)
 
         // vertices: xyz triples in the rigid frame; triangles: index triples.
-        internal static C2FastSdf Build(float[] v, int[] tris)
+        internal static C2FastSdf Build(float[] v, int[] tris) { return Build(v, tris, Pad, .003f, OuterOnly); }
+        // pad: room around the mesh (metres); hMin: finest cell; outerOnly: see OuterSurface.
+        // Detailed fingers use a small pad and finer cells: a finger segment is a few centimetres.
+        internal static C2FastSdf Build(float[] v, int[] tris, float pad, float hMin, bool outerOnly)
         {
             int vc = v.Length / 3;
             float bx0 = float.MaxValue, by0 = float.MaxValue, bz0 = float.MaxValue, bx1 = float.MinValue, by1 = float.MinValue, bz1 = float.MinValue;
@@ -35,9 +38,9 @@ namespace StudioSoftBody
                 by0 = Math.Min(by0, v[i * 3 + 1]); by1 = Math.Max(by1, v[i * 3 + 1]);
                 bz0 = Math.Min(bz0, v[i * 3 + 2]); bz1 = Math.Max(bz1, v[i * 3 + 2]);
             }
-            bx0 -= Pad; by0 -= Pad; bz0 -= Pad; bx1 += Pad; by1 += Pad; bz1 += Pad;
+            bx0 -= pad; by0 -= pad; bz0 -= pad; bx1 += pad; by1 += pad; bz1 += pad;
             float extent = Math.Max(bx1 - bx0, Math.Max(by1 - by0, bz1 - bz0));
-            float h = Math.Max(.003f, extent / (MaxCells - 1));
+            float h = Math.Max(hMin, extent / (MaxCells - 1));
             int nx = Math.Max(2, (int)Math.Ceiling((bx1 - bx0) / h) + 1);
             int ny = Math.Max(2, (int)Math.Ceiling((by1 - by0) / h) + 1);
             int nz = Math.Max(2, (int)Math.Ceiling((bz1 - bz0) / h) + 1);
@@ -59,9 +62,9 @@ namespace StudioSoftBody
             // Keep only faces with the inside of the union on one side and the outside on
             // the other; the sign still uses every face (the union's winding number).
             long tw0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            float[] sv = OuterOnly ? OuterSurface(tv, valid, extent) : tv;
+            float[] sv = outerOnly ? OuterSurface(tv, valid, extent) : tv;
             LastOuterTicks = System.Diagnostics.Stopwatch.GetTimestamp() - tw0; LastWindingCalls = 0;
-            if (!OuterOnly && sv.Length != valid * 9) { sv = new float[valid * 9]; Array.Copy(tv, sv, valid * 9); }
+            if (!outerOnly && sv.Length != valid * 9) { sv = new float[valid * 9]; Array.Copy(tv, sv, valid * 9); }
             int surf = sv.Length / 9;
             float[] d = new float[nx * ny * nz];
             Bins bins = BruteForce ? null : new Bins(sv, surf, bx0, by0, bz0, bx1, by1, bz1);
@@ -231,6 +234,26 @@ namespace StudioSoftBody
         }
 
         // Trilinear distance and gradient at a local point. False outside the grid.
+        // How far a point inside the solid (local l) must go along local direction d (unit)
+        // to be clear of it by margin, at most `most` (searched in 4 steps, then refined once).
+        internal float ExitAlong(float lx, float ly, float lz, float dx, float dy, float dz, float margin, float most)
+        {
+            if (!(most > 0f)) return 0f;
+            float prev = 0f;
+            for (int s = 1; s <= 4; ++s)
+            {
+                float t = most * s * .25f, d, gx, gy, gz;
+                if (!Sample(lx + dx * t, ly + dy * t, lz + dz * t, out d, out gx, out gy, out gz) || d >= margin)
+                {
+                    float m = (prev + t) * .5f;
+                    if (Sample(lx + dx * m, ly + dy * m, lz + dz * m, out d, out gx, out gy, out gz) && d < margin) return t;
+                    return m;
+                }
+                prev = t;
+            }
+            return most;
+        }
+
         internal bool Sample(float px, float py, float pz, out float dist, out float gx, out float gy, out float gz)
         {
             dist = gx = gy = gz = 0;
