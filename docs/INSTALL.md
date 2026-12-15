@@ -1,4 +1,4 @@
-# Studio Soft Body 0.4.11 (prototype test build)
+# Studio Soft Body 0.4.12 (prototype test build)
 
 Soft, physically simulated breasts for **Koikatsu CharaStudio**. Hands, other
 characters, Studio items and the other breast press, squeeze and dent the skin, and the
@@ -6,6 +6,24 @@ tissue keeps its volume. Her own bra and top dent along with the skin.
 
 This is a **prototype test build**. Please report what looks wrong (see the end of this
 file), especially together with other body, shader, overlay and clothing mods.
+
+### New in 0.4.12
+
+- **Tops and bras hold the breasts in:** the skin no longer comes out through them, and the
+  cloth pulls tighter between fingers. Accessories worn on the chest like clothing follow too.
+- **Only tops, bras and chest accessories follow the breasts now.** Gloves, sleeves and other
+  clothes don't.
+- **Paint** is new: colours on the skin, brushes for Softer, Firmer, Smooth, Erase and Set
+  value, mirror, undo, presets and saved maps, and the camera still moves while you paint.
+- **Capsules tab:** see and change the shapes a character touches the breasts with. Palms,
+  torso and feet are flat boxes now and fit the body better.
+- **Dent spread** and **Nipple pull** (Feel tab): how far the skin around a press or around a
+  pushed nipple goes in with it.
+- **Faster physics,** most of all with Detailed fingers or x4 skin, and soft breasts keep their
+  volume better when held.
+- Fixed: a short freeze about every ten seconds, gloves stretching into spikes near the
+  breasts, double-sided tops flickering, and clothes that stayed behind on outfits with many
+  pieces (such as a half-open bra).
 
 ### New in 0.4.11
 
@@ -20,16 +38,6 @@ file), especially together with other body, shader, overlay and clothing mods.
   scene's own x4 or x16 is read as x4.
 - Fixed: hands and items pushing a breast through the chest, folds on a pressed nipple, and
   belly skin pulled up under a lifted breast.
-
-### New in 0.4.10
-
-- Works together with IsvratEverythingJellyPhysic (tested 1.1.0). Switch **Jelly jiggle
-  underneath** (Tools tab, Other plugins, on by default): that plugin keeps jiggling a
-  character (butt, thighs, belly...) while the soft body is on for her, and the soft body's
-  deformation goes on top. Her breasts are the soft body's alone: its breast physics turns
-  off for her and comes back when the soft body lets her go. Off: it pauses on her.
-- Fixed: the soft body did not turn on ("No supported breasts on this body") for a character
-  whose breasts IsvratEverythingJellyPhysic was moving.
 
 Older versions: <https://github.com/yuricorga/StudioSoftBody/releases>
 
@@ -148,8 +156,18 @@ Not needed: Python, CUDA, Blender, VNGE.
   right breast; on Global also what counts
   for the whole scene (mouth shapes, characters as simple shapes).
 - **Look:** skin detail, smooth dents, clothes, small breast volume.
-- **Paint:** paint damping or elasticity on the skin, for one character or (on Global) the map
-  every character shares.
+- **Paint:** make parts of the breast softer or firmer than the Elasticity slider, for one
+  character or (on Global) the map shared by everyone without their own. The breast is coloured:
+  blue softer, red firmer. Hold the left button on it to paint with Softer, Firmer, Smooth, Erase
+  or Set value; Ctrl + wheel changes the size, Shift + wheel the strength, Alt swaps Softer and
+  Firmer, Ctrl+Z / Ctrl+Y undo and redo (all
+  these keys can be changed in the mod settings, under Paint keys). Beside the breast, and with the right and middle button,
+  the mouse still moves the camera. There are presets, and your own maps can be saved by name
+  (`BepInEx/StudioSoftBody-data/paint-maps`). Damping can be painted too while "Simulate only on
+  contact" is off.
+- **Capsules:** the shapes a character touches the breasts with. Show them, choose one, and
+  move, thicken, flatten or switch it off. Changes are kept for that character in every scene;
+  sets can be saved by name and loaded on others.
 - **Tools:** panel background, inspection, the shared map's file, and status.
 - **Every number** has a slider and a box to type the exact value: press Enter or click
   elsewhere to apply it, Esc to cancel.
@@ -162,9 +180,11 @@ Not needed: Python, CUDA, Blender, VNGE.
 | Simulate | Only when touched | The breasts are simulated only while something touches them, and then they only deform. Always: also weight, sway and bounce (costs more) |
 | Nipple hardness | 0.5 | How firm the nipples are under a finger. 0: they flatten to about 60% of their height. 1: they hardly flatten and press into the breast instead |
 | Lift as one piece | 0 | How strongly a lifted or pulled breast comes along whole. 0 is the normal lift, 1 is twice as strong. Not for the small breast volume |
+| Dent spread | 0.5 | How far the skin around a press is pulled in with it. 0: a sharp mark where the finger touches. Higher: a soft dip around every finger |
+| Nipple pull | 0.3 | How much of the skin around a nipple goes in with it when it is pushed. 1 is as before 0.4.12 |
 | Body / Hand / Environment collisions | on | What touches this character's breasts: other bodies and her own arms; hands and fingers; Studio items and scenery |
 | Detailed fingers | off | Other characters' fingers touch with their real mesh shape; palms stay simple. Costs more |
-| Clothes follow the skin | on | Bra and top dent with the skin; off leaves clothes native |
+| Clothes follow the skin | on | The top, the bra and accessories worn on the chest move with the skin and stay over it; off leaves them native |
 | Press against each other | on | Left and right breast meet instead of overlapping. Paused while two characters are on, because it costs performance and can make the breasts shake; the panel lets you use it anyway |
 | Item grip | 0.1 | How much firmly pressed skin sticks to an item |
 | Hands reach the breasts | on | Removes hand and arm bone-physics colliders (KK_Colliders) from the breast bones while the soft body is on, so hands touch the skin instead of pushing the breast away |
@@ -189,10 +209,13 @@ restart Studio after changing them:
 ### Known limitations
 
 - Breasts only, on the supported bodies (see the hard requirements).
-- Clothes over the breasts follow the skin only within about 3.5 cm of it. Loose
-  cloth further away keeps its native shape.
-- Very hard presses on a tight bra can still show small specks of skin between cloth
-  vertices.
+- Only tops, bras and accessories worn on the chest follow the skin, and only within about
+  3.5 cm of it. Loose cloth further away keeps its native shape.
+- Very hard presses on a tight top or bra can still show small spots of skin.
+- A bra can come through a top worn over it.
+- Clothes that follow the breasts cost some FPS, more with several layers.
+- Detailed fingers work for male hands only for now.
+- Gravity (with Simulate: Always) makes almost no visible difference.
 - Fast movement between two characters can still clip briefly.
 - Very fast slides over the breast can still make small spots of skin jump.
 - Four fingers pressed over the nipple of a small breast can crease the skin.

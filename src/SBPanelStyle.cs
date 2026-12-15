@@ -8,7 +8,7 @@ namespace StudioSoftBody
     internal static class SBStyle
     {
         internal static readonly Color Window = new Color(.075f, .086f, .105f), Card = new Color(.122f, .137f, .163f), Control = new Color(.205f, .228f, .266f),
-            Hover = new Color(.27f, .30f, .345f), Accent = new Color(.25f, .76f, .72f), Text = new Color(.91f, .93f, .95f), Dim = new Color(.60f, .65f, .70f),
+            Hover = new Color(.27f, .30f, .345f), Accent = SBBuild.Test ? new Color(.98f, .60f, .22f) : new Color(.25f, .76f, .72f), Text = new Color(.91f, .93f, .95f), Dim = new Color(.60f, .65f, .70f),
             Warn = new Color(.95f, .75f, .42f), OnAccent = new Color(.04f, .13f, .13f), Knob = new Color(.95f, .97f, .98f);
 
         internal static GUISkin Skin;

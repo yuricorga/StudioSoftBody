@@ -3,64 +3,83 @@ using System.Threading;
 
 namespace StudioSoftBody
 {
-    // Fork-join for a solver worker's own loops after the solve (C2HostParallel serves the main
-    // thread only). One per character. Only for loops whose rows do not depend on each other:
-    // every row gets the value the serial loop gives it.
-    // Waking a sleeping thread takes the game's Mono about 0.2 ms, as long as many of these loops:
-    // a helper that finished one spins a moment (SpinMs) for the next before it goes to sleep.
+    // Fork-join for loops whose rows do not depend on each other: every row gets the value the
+    // serial loop gives it. One per character for the skin, one for the main thread (C2HostParallel).
+    // No Monitor here: in the game's Mono a thread that has to wait for a lock can sleep 100 ms
+    // although it was let go at once, which showed as a hitch every ten seconds or so.
+    // Waking a sleeping thread takes about 0.2 ms, as long as many of these loops: a helper that
+    // finished one spins a moment (SpinMs) for the next before it goes to sleep.
     internal sealed class C2WorkerPool : IDisposable
     {
         internal delegate void Body(int start, int end, int chunk);
         internal static int Threads = Math.Max(0, Math.Min(3, Environment.ProcessorCount / 2 - 2)); // besides the calling one
         internal static double SpinMs = .3;
-        readonly object gate = new object(); Thread[] threads;
-        Body job; int count, chunks, remaining, sleeping; volatile int generation; Exception failure; volatile bool disposed;
+        readonly int helpers; readonly string name; Thread[] threads; AutoResetEvent[] go; int[] asleep;
+        Body job; int count, chunks, remaining; volatile int generation; Exception failure; volatile bool disposed;
+        internal C2WorkerPool() : this(Threads, "Soft body skin worker ") { }
+        internal C2WorkerPool(int helpers, string name) { this.helpers = helpers; this.name = name; }
 
         // least: rows a chunk must have to be worth handing over.
-        internal void For(int rows, int least, Body body)
+        internal void For(int rows, int least, Body body) { Run(rows, Math.Min(helpers + 1, rows / Math.Max(1, least)), body); }
+        internal void Run(int rows, int parts, Body body)
         {
-            int parts = Math.Min(Threads + 1, rows / Math.Max(1, least));
+            parts = Math.Min(parts, helpers + 1);
             if (parts <= 1 || disposed) { if (rows > 0) body(0, rows, 0); return; }
             if (threads == null)
             {
-                threads = new Thread[Threads];
-                for (int i = 0; i < threads.Length; ++i)
-                { int id = i + 1; threads[i] = new Thread(delegate() { Loop(id); }); threads[i].IsBackground = true; threads[i].Name = "Soft body skin worker " + id; threads[i].Start(); }
+                threads = new Thread[helpers]; go = new AutoResetEvent[helpers]; asleep = new int[helpers];
+                for (int i = 0; i < helpers; ++i) go[i] = new AutoResetEvent(false);
+                for (int i = 0; i < helpers; ++i)
+                { int id = i + 1; threads[i] = new Thread(delegate() { Loop(id); }); threads[i].IsBackground = true; threads[i].Name = name + id; threads[i].Start(); }
             }
-            lock (gate)
-            {
-                // Every helper reports, also one without a part: none is still reading this job when the next is set.
-                job = body; count = rows; chunks = parts; failure = null; Interlocked.Exchange(ref remaining, Threads); ++generation;
-                if (sleeping > 0) Monitor.PulseAll(gate);
-            }
+            // Every helper reports, also one without a part: none is still reading this job when the next is set.
+            job = body; count = rows; chunks = parts; failure = null; Interlocked.Exchange(ref remaining, helpers);
+            Next();
             Exception own = null, other;
             try { body(0, End(0, rows, parts), 0); } catch (Exception e) { own = e; }
             for (int spin = 0; Interlocked.CompareExchange(ref remaining, 0, 0) > 0; ++spin) if (spin < 2000) Thread.SpinWait(20); else Thread.Sleep(0);
             job = null; other = failure;
             if (own != null) throw own;
-            if (other != null) throw new InvalidOperationException("skin worker failed: " + other.Message, other);
+            if (other != null) throw new InvalidOperationException("soft body worker failed: " + other.Message, other);
         }
         static int End(int chunk, int rows, int parts) { return (int)((long)rows * (chunk + 1) / parts); }
+        void Next()
+        {
+            Interlocked.Increment(ref turn); generation = turn; Thread.MemoryBarrier();
+            for (int i = 0; i < helpers; ++i) if (Interlocked.CompareExchange(ref asleep[i], 0, 1) == 1) go[i].Set();
+        }
+        int turn;
 
         void Loop(int id)
         {
-            int seen = 0; long limit = (long)(SpinMs * .001 * System.Diagnostics.Stopwatch.Frequency);
+            int seen = 0, me = id - 1; long limit = (long)(SpinMs * .001 * System.Diagnostics.Stopwatch.Frequency);
             while (true)
             {
                 long from = System.Diagnostics.Stopwatch.GetTimestamp();
                 while (generation == seen && !disposed && System.Diagnostics.Stopwatch.GetTimestamp() - from < limit) Thread.SpinWait(20);
-                Body body; int rows, parts;
-                lock (gate)
+                while (generation == seen && !disposed)
                 {
-                    while (generation == seen && !disposed) { ++sleeping; Monitor.Wait(gate); --sleeping; }
-                    if (disposed) return;
-                    seen = generation; body = job; rows = count; parts = chunks;
+                    // Says it sleeps, then looks once more: a job set in between either is seen here or sets the event.
+                    Interlocked.Exchange(ref asleep[me], 1);
+                    if ((generation != seen || disposed) && Interlocked.CompareExchange(ref asleep[me], 0, 1) == 1) break;
+                    go[me].WaitOne();
                 }
+                if (disposed) return;
+                seen = generation; Thread.MemoryBarrier();
+                Body body = job; int rows = count, parts = chunks;
                 try { if (id < parts) body(End(id - 1, rows, parts), End(id, rows, parts), id); }
-                catch (Exception e) { lock (gate) if (failure == null) failure = e; }
+                catch (Exception e) { Interlocked.CompareExchange(ref failure, e, null); }
                 Interlocked.Decrement(ref remaining);
             }
         }
-        public void Dispose() { lock (gate) { disposed = true; Monitor.PulseAll(gate); } }
+        public void Dispose() { disposed = true; if (threads != null) Next(); }
+    }
+
+    // A lock for a few assignments: waits by spinning, never asleep (see C2WorkerPool). Not reentrant.
+    internal sealed class C2BriefLock
+    {
+        int held;
+        internal void Enter() { for (int spin = 0; Interlocked.CompareExchange(ref held, 1, 0) != 0; ++spin) if (spin < 200) Thread.SpinWait(20); else Thread.Sleep(0); }
+        internal void Exit() { Interlocked.Exchange(ref held, 0); }
     }
 }

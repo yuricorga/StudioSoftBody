@@ -76,7 +76,7 @@ namespace StudioSoftBody
                 if (groupActive == null || groupActive.GetGetMethod(true) == null) throw new MissingMemberException("SbGroupSettings", "Active");
                 Type bulk = bits.GetParameters()[0].ParameterType;
                 pBulkSettings = bulk.GetProperty("Settings", All); if (pBulkSettings == null) throw new MissingMemberException(bulk.Name, "Settings");
-                Harmony h = new Harmony("studiosoftbody.isvratjelly");
+                Harmony h = new Harmony(SBBuild.Patch + ".isvratjelly");
                 try
                 {
                     h.Patch(holds, postfix: Patch("HoldsPostfix"));

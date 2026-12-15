@@ -19,8 +19,6 @@ namespace StudioSoftBody
         // C2NativeCollisionFrame.DeformingVertices and never change this identity.
         internal readonly bool DeformingMesh;
         internal readonly bool Mirrored, NonUniformScale, Sheared, RigidDefinitionSupported;
-        internal readonly bool SourceBakeAgeKnown = false;
-        internal readonly float SourceBakeAgeSeconds = -1f;
         internal readonly float[] LocalVertices, ShapeAffine, PrimitiveParameters;
         internal readonly int[] SourceTriangles, RigidTriangles;
         internal readonly float[] RigidVertices, RigidCenter, RigidCapsuleAxis;
@@ -52,7 +50,6 @@ namespace StudioSoftBody
             PrimitiveParameters = primitive; RigidVertices = rigidVertices; RigidTriangles = rigidTriangles;
             RigidCenter = rigidCenter; RigidCapsuleAxis = capsuleAxis; RigidRadius = radius; RigidHeight = height;
             DeformingMesh = deformingMesh;
-            if (deformingMesh) { SourceBakeAgeKnown = true; SourceBakeAgeSeconds = 0f; }
         }
     }
 

@@ -43,6 +43,7 @@ namespace StudioSoftBody
         internal int SphereCount, CapsuleCount, TriangleCount, VertexCount;
         internal float[] Spheres = new float[4 * 32];       // cx cy cz r
         internal float[] Capsules = new float[7 * 64];      // ax ay az bx by bz r
+        internal float[] CapsuleEnds = new float[64];       // radius at b: the same as r, or the capsule tapers
         internal float[] Vertices = new float[3 * 4096];
         internal int[] Triangles = new int[3 * 4096];
         internal float[] Normals = new float[3 * 4096];
@@ -115,9 +116,53 @@ namespace StudioSoftBody
             if (SphereCount * 4 + 4 > Spheres.Length) Array.Resize(ref Spheres, Spheres.Length * 2);
             int at = SphereCount++ * 4; Spheres[at] = x; Spheres[at + 1] = y; Spheres[at + 2] = z; Spheres[at + 3] = r;
         }
-        internal void AddCapsule(float ax, float ay, float az, float bx, float by, float bz, float r)
+        internal void AddCapsule(float ax, float ay, float az, float bx, float by, float bz, float r) { AddCapsule(ax, ay, az, bx, by, bz, r, r); }
+        // A capsule can be flat: a box with round edges, as wide as its side direction (unit) times the
+        // half width at a and at b to each side of the axis, and as thick as its radius. Five numbers
+        // each; no width: an ordinary capsule. A flat capsule is all the capsules side by side from one
+        // edge to the other; a point meets the one it lies over (Lane) and that one only.
+        internal float[] Wide = new float[5 * 64];
+        internal void Widen(float sx, float sy, float sz, float wa, float wb)
+        {
+            if (CapsuleCount == 0 || !(wa > 1e-5f || wb > 1e-5f)) return; int o = (CapsuleCount - 1) * 5;
+            float l = (float)Math.Sqrt(sx * sx + sy * sy + sz * sz); if (!(l > 1e-6f)) return;
+            Wide[o] = sx / l; Wide[o + 1] = sy / l; Wide[o + 2] = sz / l; Wide[o + 3] = Math.Max(5e-4f, wa); Wide[o + 4] = Math.Max(5e-4f, wb);
+        }
+        // Which of the capsules side by side: -1 one edge, 0 the middle, 1 the other edge.
+        internal static float Lane(float abx, float aby, float abz, float apx, float apy, float apz, float sx, float sy, float sz, float wa, float wb)
+        {
+            float ab2 = abx * abx + aby * aby + abz * abz, u = ab2 > 1e-12f ? (apx * abx + apy * aby + apz * abz) / ab2 : 0f; u = u < 0 ? 0 : u > 1 ? 1 : u;
+            float t = (apx * sx + apy * sy + apz * sz) / (wa + (wb - wa) * u); return t < -1 ? -1 : t > 1 ? 1 : t;
+        }
+        // Capsule k as a point meets it: its own ends, or those of the lane.
+        internal void Meet(int k, float px, float py, float pz, out float ax, out float ay, out float az, out float bx, out float by, out float bz)
+        {
+            int b = k * 7, o = k * 5; float[] q = Capsules, w = Wide; ax = q[b]; ay = q[b + 1]; az = q[b + 2]; bx = q[b + 3]; by = q[b + 4]; bz = q[b + 5];
+            if (w[o + 3] == 0f) return;
+            float t = Lane(bx - ax, by - ay, bz - az, px - ax, py - ay, pz - az, w[o], w[o + 1], w[o + 2], w[o + 3], w[o + 4]), ta = t * w[o + 3], tb = t * w[o + 4];
+            ax += w[o] * ta; ay += w[o + 1] * ta; az += w[o + 2] * ta; bx += w[o] * tb; by += w[o + 1] * tb; bz += w[o + 2] * tb;
+        }
+        // How far it reaches from its axis at most.
+        internal float CapsuleReach(int k) { return CapsuleMost(k) + Math.Max(Wide[k * 5 + 3], Wide[k * 5 + 4]); }
+        // Where a tapered capsule (radius r1 at a, r2 at b) is met from a point: the ball along its
+        // axis whose surface is nearest. ab: the axis, ap: the point from a. u: that ball's place
+        // (0 at a, 1 at b); returns its radius. With it a tapered capsule is handled as a ball.
+        internal static float Taper(float abx, float aby, float abz, float apx, float apy, float apz, float r1, float r2, out float u)
+        {
+            float len = (float)Math.Sqrt(abx * abx + aby * aby + abz * abz), s = len > 1e-6f ? (r1 - r2) / len : r1 - r2;
+            if (len <= 1e-6f || s >= .999f || s <= -.999f) { u = s > 0f ? 0f : 1f; return Math.Max(r1, r2); } // one end's ball holds the other
+            float along = (apx * abx + apy * aby + apz * abz) / len, off = (float)Math.Sqrt(Math.Max(0f, apx * apx + apy * apy + apz * apz - along * along));
+            u = (along - off * s / (float)Math.Sqrt(1f - s * s)) / len; u = u < 0 ? 0 : u > 1 ? 1 : u;
+            return r1 + (r2 - r1) * u;
+        }
+        internal float CapsuleMost(int k) { return Math.Max(Capsules[k * 7 + 6], CapsuleEnds[k]); }
+        internal void AddCapsule(float ax, float ay, float az, float bx, float by, float bz, float r, float end)
         {
             if (CapsuleCount * 7 + 7 > Capsules.Length) Array.Resize(ref Capsules, Capsules.Length * 2);
+            if (CapsuleCount >= CapsuleEnds.Length) Array.Resize(ref CapsuleEnds, CapsuleEnds.Length * 2);
+            CapsuleEnds[CapsuleCount] = end;
+            if (CapsuleCount * 5 + 5 > Wide.Length) Array.Resize(ref Wide, Wide.Length * 2);
+            Array.Clear(Wide, CapsuleCount * 5, 5);
             int at = CapsuleCount++ * 7;
             Capsules[at] = ax; Capsules[at + 1] = ay; Capsules[at + 2] = az;
             Capsules[at + 3] = bx; Capsules[at + 4] = by; Capsules[at + 5] = bz; Capsules[at + 6] = r;
@@ -290,7 +335,7 @@ namespace StudioSoftBody
         // Capsules sweep from last frame's pose through the substeps, like props (0.3.6 rev 8b): the
         // near-capsule list changes length and order between frames, so each capsule is matched to
         // last frame's by radius and nearest end points. capStart: its pose at the start of this frame.
-        float[] capPrev = new float[0], capStart = new float[0]; int capPrevCount;
+        float[] capPrev = new float[0], capStart = new float[0], capPrevEnds = new float[0], capPrevWide = new float[0], capStartWide = new float[0]; int capPrevCount;
         bool initialized;
         internal int LastSubsteps;
         internal double LastMilliseconds;
@@ -678,7 +723,7 @@ namespace StudioSoftBody
                     }
                 }
             }
-            float[] corr = g.SepCorr; bool any = false;
+            bool any = false;
             for (int i = 0; i < g.N; ++i)
             {
                 if (g.IsPin[i]) continue;
@@ -784,31 +829,25 @@ namespace StudioSoftBody
         float[] peerV;
         void PreparePeerSeparation(C2FastSoftParams p, C2FastColliders c, bool fresh)
         {
-            long started = System.Diagnostics.Stopwatch.GetTimestamp();
-            try
+            peerGridValid = false;
+            foreach (Region g in regions) { if (fresh || !PeerSeparation) { Array.Clear(g.PeerCorr, 0, g.PeerCorr.Length); Array.Clear(g.PeerOn, 0, g.N); } Array.Clear(g.PeerSeen, 0, g.N); g.PeerNodes = 0; }
+            if (PeerSeparation) PreparePeerSeparationCore(p, c);
+            // Skin the other skin no longer reaches is free. Skin in contact is held on the
+            // outside of the other skin while the tissue solves (a contact, like a hand's): its
+            // target and rest shape stay its own, so the pressed breast keeps its volume and
+            // bulges around the contact instead of taking the flat shape.
+            foreach (Region g in regions)
             {
-                peerGridValid = false;
-                foreach (Region g in regions) { if (fresh || !PeerSeparation) { Array.Clear(g.PeerCorr, 0, g.PeerCorr.Length); Array.Clear(g.PeerOn, 0, g.N); } Array.Clear(g.PeerSeen, 0, g.N); g.PeerNodes = 0; }
-                if (PeerSeparation) PreparePeerSeparationCore(p, c);
-                // Skin the other skin no longer reaches is free. Skin in contact is held on the
-                // outside of the other skin while the tissue solves (a contact, like a hand's): its
-                // target and rest shape stay its own, so the pressed breast keeps its volume and
-                // bulges around the contact instead of taking the flat shape.
-                foreach (Region g in regions)
+                int held = 0;
+                for (int i = 0; i < g.N; ++i)
                 {
-                    int held = 0;
-                    for (int i = 0; i < g.N; ++i)
-                    {
-                        if (g.PeerOn[i] && !g.PeerSeen[i]) { g.PeerOn[i] = false; int l = i * 3; g.PeerCorr[l] = g.PeerCorr[l + 1] = g.PeerCorr[l + 2] = 0; }
-                        g.PeerPressed[i] = g.PeerOn[i] && !g.IsInterior[i] && !g.IsPin[i];
-                        if (g.PeerPressed[i]) held++;
-                    }
-                    g.PeerNodes = held;
+                    if (g.PeerOn[i] && !g.PeerSeen[i]) { g.PeerOn[i] = false; int l = i * 3; g.PeerCorr[l] = g.PeerCorr[l + 1] = g.PeerCorr[l + 2] = 0; }
+                    g.PeerPressed[i] = g.PeerOn[i] && !g.IsInterior[i] && !g.IsPin[i];
+                    if (g.PeerPressed[i]) held++;
                 }
+                g.PeerNodes = held;
             }
-            finally { LastPeerMilliseconds = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency; }
         }
-        internal double LastPeerMilliseconds;
         internal static float PeerCell = .015f;
         // Peer skin topology (fixed per triangle array): triangles around each peer vertex.
         int[] peerTopoKey, peerVtStart = new int[1], peerVtItems = new int[0];
@@ -1092,13 +1131,6 @@ namespace StudioSoftBody
                 o[a] = px + nx * m; o[a + 1] = py + ny * m; o[a + 2] = pz + nz * m;
             }
         }
-        internal string PeerState()
-        {
-            var sb = new System.Text.StringBuilder();
-            foreach (Region g in regions) sb.Append(g.PeerNodes).Append(' ');
-            sb.Append(LastPeerMilliseconds.ToString("F2")).Append(" ms");
-            return sb.ToString();
-        }
 
         // Test probe: largest target correction per region (mm).
         internal string NativeSeparationState()
@@ -1139,7 +1171,7 @@ namespace StudioSoftBody
                     float[] q = c.Capsules;
                     for (int k = 0; k < c.CapsuleCount && !near; ++k)
                     {
-                        int b = k * 7; float r = q[b + 6] + reach;
+                        int b = k * 7; float r = c.CapsuleReach(k) + reach;
                         float abx = q[b + 3] - q[b], aby = q[b + 4] - q[b + 1], abz = q[b + 5] - q[b + 2], apx = px - q[b], apy = py - q[b + 1], apz = pz - q[b + 2];
                         float ab2 = abx * abx + aby * aby + abz * abz, u = ab2 > 1e-12f ? (apx * abx + apy * aby + apz * abz) / ab2 : 0f; u = u < 0 ? 0 : u > 1 ? 1 : u;
                         float dx = apx - abx * u, dy = apy - aby * u, dz = apz - abz * u;
@@ -1301,6 +1333,8 @@ namespace StudioSoftBody
                 int nc = colliders.CapsuleCount;
                 if (capPrev.Length < nc * 7) capPrev = new float[nc * 7];
                 Array.Copy(colliders.Capsules, capPrev, nc * 7); capPrevCount = nc;
+                if (capPrevEnds.Length < nc) capPrevEnds = new float[nc]; Array.Copy(colliders.CapsuleEnds, capPrevEnds, nc);
+                if (capPrevWide.Length < nc * 5) capPrevWide = new float[nc * 5]; Array.Copy(colliders.Wide, capPrevWide, nc * 5);
             }
             else capPrevCount = 0;
             LastSubsteps = steps; LastContacts = contactCounter;
@@ -2085,11 +2119,46 @@ namespace StudioSoftBody
             return sb.ToString();
         }
 
+        // What the drawn skin needs of a step: per breast the outward directions and the props inside
+        // the tissue, and the points. A copy (CopySkin) lets the skin be finished while the next step runs.
+        internal sealed class SkinSide { internal int Offset, N; internal float[] Outward, AnimOutward; internal uint[] InsideMask; }
+        internal sealed class SkinState { internal SkinSide[] Sides = new SkinSide[0]; internal float[] Points = new float[0]; internal int Substeps, Contacts; internal double Milliseconds; }
+        internal SkinState Skin;   // where the skin functions below look; null: the solver's own state
+        SkinSide[] ownSides;
+        SkinSide[] Sides
+        {
+            get
+            {
+                if (Skin != null) return Skin.Sides;
+                if (ownSides == null)
+                {
+                    SkinSide[] made = new SkinSide[regions.Length];
+                    for (int r = 0; r < made.Length; ++r) { Region g = regions[r]; made[r] = new SkinSide { Offset = g.Offset, N = g.N, Outward = g.Outward, AnimOutward = g.AnimOutward, InsideMask = g.InsideMask }; }
+                    ownSides = made;
+                }
+                return ownSides;
+            }
+        }
+        internal void CopySkin(SkinState to)
+        {
+            if (to.Sides.Length != regions.Length) to.Sides = new SkinSide[regions.Length];
+            for (int r = 0; r < regions.Length; ++r)
+            {
+                Region g = regions[r]; SkinSide s = to.Sides[r];
+                if (s == null || s.N != g.N) to.Sides[r] = s = new SkinSide { N = g.N, Outward = new float[g.Outward.Length], AnimOutward = new float[g.AnimOutward.Length], InsideMask = new uint[g.InsideMask.Length] };
+                s.Offset = g.Offset; Array.Copy(g.Outward, s.Outward, s.Outward.Length); Array.Copy(g.AnimOutward, s.AnimOutward, s.AnimOutward.Length); Array.Copy(g.InsideMask, s.InsideMask, s.InsideMask.Length);
+            }
+            if (to.Points.Length != x.Length) to.Points = new float[x.Length];
+            Array.Copy(x, to.Points, x.Length); to.Substeps = LastSubsteps; to.Contacts = LastContacts; to.Milliseconds = LastMilliseconds;
+        }
+        // Another character's breast is being met: the skin then also needs that breast's grid, which a step rebuilds.
+        internal bool MeetsPeer { get { return peerGridValid; } }
+
         // Outward direction of the tissue and the props inside it at a node (full node layout), this frame.
         internal bool OneSidedAt(int node, out float nx, out float ny, out float nz, out uint inside)
         {
             nx = ny = nz = 0; inside = 0;
-            foreach (Region g in regions)
+            foreach (SkinSide g in Sides)
             {
                 int i = node - g.Offset; if (i < 0 || i >= g.N) continue;
                 nx = g.Outward[i * 3]; ny = g.Outward[i * 3 + 1]; nz = g.Outward[i * 3 + 2]; inside = g.InsideMask[i];
@@ -2160,6 +2229,70 @@ namespace StudioSoftBody
             }
         }
 
+        // How deep detailed fingers (hand meshes) lie in the skin at each of rows (nodes: solver node
+        // per row id): out, four per entry, the inward direction and the depth in metres. Only for
+        // C2DentSpread: nothing is moved here. The depth is the length of finger straight in from the
+        // skin, fading out for skin lying over a finger, so it starts from nothing at the finger's
+        // outline and grows evenly: no jump as a hand slides or a row changes sides.
+        internal static float FingerDepthMost = .009f, FingerDepthOver = .005f;
+        const float FingerStep = .001f; const int FingerSteps = 20;
+        float[] fingerDepth; C2WorkerPool.Body fingerDepthBody;
+        internal bool FingerDepth(float[] skin, int[] rows, int[] nodes, C2FastColliders c, float margin, float[] into)
+        {
+            bool any = false; for (int k = 0; k < c.SdfCount && !any; ++k) any = c.SdfHand[k];
+            if (!any || nodes == null) return false;
+            skinOut = skin; skinIds = rows; skinNodes = nodes; skinColliders = c; skinMargin = margin; fingerDepth = into;
+            if (fingerDepthBody == null) fingerDepthBody = FingerDepthRows;
+            if (Pool != null) Pool.For(rows.Length, SkinLeast, fingerDepthBody); else fingerDepthBody(0, rows.Length, 0);
+            return true;
+        }
+        void FingerDepthRows(int from, int to, int chunk)
+        {
+            float[] skin = skinOut, into = fingerDepth; int[] rows = skinIds, nodes = skinNodes; C2FastColliders c = skinColliders; SkinSide[] sides = Sides;
+            float[] B = c.SdfBounds, R = c.SdfPose; float length = FingerStep * FingerSteps, margin = skinMargin; int[] near = new int[c.SdfCount];
+            for (int q = from; q < to; ++q)
+            {
+                int o = q * 4, a = rows[q] * 3; into[o + 3] = 0f; if (a + 2 >= skin.Length) continue;
+                float px = skin[a], py = skin[a + 1], pz = skin[a + 2]; bool close = false; // a finger's box has 6 mm around it
+                for (int k = 0; k < c.SdfCount && !close; ++k) { int b = k * 6; close = c.SdfHand[k] && px >= B[b] && py >= B[b + 1] && pz >= B[b + 2] && px <= B[b + 3] && py <= B[b + 4] && pz <= B[b + 5]; }
+                if (!close) continue; int node = rows[q] < nodes.Length ? nodes[rows[q]] : -1; if (node < 0 || a + 2 >= skin.Length) continue;
+                SkinSide g = null; foreach (SkinSide rg in sides) if (node >= rg.Offset && node < rg.Offset + rg.N) { g = rg; break; }
+                if (g == null) continue;
+                int li = (node - g.Offset) * 3; float nx = -g.AnimOutward[li], ny = -g.AnimOutward[li + 1], nz = -g.AnimOutward[li + 2];
+                if (nx * nx + ny * ny + nz * nz < .25f) continue;
+                float ex = px + nx * length, ey = py + ny * length, ez = pz + nz * length; int count = 0;
+                for (int k = 0; k < c.SdfCount; ++k)
+                {
+                    if (!c.SdfHand[k]) continue; int b = k * 6;
+                    if (px < B[b] && ex < B[b] || py < B[b + 1] && ey < B[b + 1] || pz < B[b + 2] && ez < B[b + 2] || px > B[b + 3] && ex > B[b + 3] || py > B[b + 4] && ey > B[b + 4] || pz > B[b + 5] && ez > B[b + 5]) continue;
+                    near[count++] = k;
+                }
+                if (count == 0) continue;
+                float over = NearFinger(c, near, count, px, py, pz) - margin; if (over >= FingerDepthOver) continue;
+                float sum = 0f;
+                for (int t = 0; t < FingerSteps; ++t)
+                {
+                    float l = (t + .5f) * FingerStep, d = NearFinger(c, near, count, px + nx * l, py + ny * l, pz + nz * l) - margin;
+                    sum += FingerStep * Math.Max(0f, Math.Min(1f, .5f - d / FingerStep)); // a step partly in counts partly
+                }
+                if (sum <= 0f) continue;
+                if (over > 0f) sum *= 1f - over / FingerDepthOver;
+                into[o] = nx; into[o + 1] = ny; into[o + 2] = nz; into[o + 3] = FingerDepthMost * (1f - (float)Math.Exp(-sum / FingerDepthMost));
+            }
+        }
+        static float NearFinger(C2FastColliders c, int[] near, int count, float x, float y, float z)
+        {
+            float best = 1f; float[] B = c.SdfBounds, R = c.SdfPose;
+            for (int q = 0; q < count; ++q)
+            {
+                int k = near[q], b = k * 6, p = k * 12;
+                if (x < B[b] || y < B[b + 1] || z < B[b + 2] || x > B[b + 3] || y > B[b + 4] || z > B[b + 5]) continue;
+                float rx = x - R[p + 9], ry = y - R[p + 10], rz = z - R[p + 11], d, gx, gy, gz;
+                if (c.Sdfs[k].Sample(R[p] * rx + R[p + 3] * ry + R[p + 6] * rz, R[p + 1] * rx + R[p + 4] * ry + R[p + 7] * rz, R[p + 2] * rx + R[p + 5] * ry + R[p + 8] * rz, out d, out gx, out gy, out gz) && d < best) best = d;
+            }
+            return best;
+        }
+
         // Skin against hands and bodies, after the transfer to the visible mesh. Skin vertices sit
         // between and slightly off the solver nodes, so a finger can still show through between
         // them. Every simulated skin vertex inside a capsule, or lying over one within
@@ -2179,11 +2312,11 @@ namespace StudioSoftBody
             // reach. One box around all of them rejects most rows with a single test; a row
             // inside it still checks every finger exactly as before.
             if (fingerList.Length < nc) { fingerList = new int[nc]; fingerBox = new float[nc * 6]; }
-            int nf = 0; float bx0 = float.MaxValue, by0 = float.MaxValue, bz0 = float.MaxValue, bx1 = float.MinValue, by1 = float.MinValue, bz1 = float.MinValue;
+            float thick = OneSidedMaxRadius; int nf = 0; float bx0 = float.MaxValue, by0 = float.MaxValue, bz0 = float.MaxValue, bx1 = float.MinValue, by1 = float.MinValue, bz1 = float.MinValue;
             for (int k = 0; k < nc; ++k)
             {
-                int b = k * 7; if (q[b + 6] > OneSidedMaxRadius) continue;
-                float ext = q[b + 6] + margin + reach; int fb = nf * 6;
+                int b = k * 7; if (!ActsOneSided(c, k)) continue; thick = Math.Max(thick, c.CapsuleMost(k));
+                float ext = c.CapsuleReach(k) + margin + reach; int fb = nf * 6;
                 fingerBox[fb] = Math.Min(q[b], q[b + 3]) - ext; fingerBox[fb + 1] = Math.Min(q[b + 1], q[b + 4]) - ext; fingerBox[fb + 2] = Math.Min(q[b + 2], q[b + 5]) - ext;
                 fingerBox[fb + 3] = Math.Max(q[b], q[b + 3]) + ext; fingerBox[fb + 4] = Math.Max(q[b + 1], q[b + 4]) + ext; fingerBox[fb + 5] = Math.Max(q[b + 2], q[b + 5]) + ext;
                 fingerList[nf++] = k;
@@ -2193,7 +2326,7 @@ namespace StudioSoftBody
             }
             if (nf == 0) return 0;
             // A push can carry a row at most one capsule diameter plus the reach per pass.
-            float slack = 3f * (2f * (OneSidedMaxRadius + margin) + reach);
+            float slack = 3f * (2f * (thick + margin) + reach);
             bx0 -= slack; by0 -= slack; bz0 -= slack; bx1 += slack; by1 += slack; bz1 += slack;
             skinOut = output; skinIds = ids; skinNodes = nodes; skinColliders = c; skinMargin = margin; skinMoved = 0; capCount = nf;
             cx0 = bx0; cy0 = by0; cz0 = bz0; cx1 = bx1; cy1 = by1; cz1 = bz1;
@@ -2204,14 +2337,14 @@ namespace StudioSoftBody
         int capCount; float cx0, cy0, cz0, cx1, cy1, cz1;
         void CapsuleRows(int from, int to, int chunk)
         {
-            float[] output = skinOut, q = skinColliders.Capsules; int[] ids = skinIds, nodes = skinNodes; int nf = capCount, moved = 0; float margin = skinMargin, reach = SkinCoverDepth;
-            float bx0 = cx0, by0 = cy0, bz0 = cz0, bx1 = cx1, by1 = cy1, bz1 = cz1;
+            float[] output = skinOut, q = skinColliders.Capsules, ends = skinColliders.CapsuleEnds; int[] ids = skinIds, nodes = skinNodes; int nf = capCount, moved = 0; float margin = skinMargin, reach = SkinCoverDepth;
+            float bx0 = cx0, by0 = cy0, bz0 = cz0, bx1 = cx1, by1 = cy1, bz1 = cz1; SkinSide[] sides = Sides;
             for (int v = from; v < to; ++v)
             {
                 int a = ids[v] * 3; if (a < 0 || a + 2 >= output.Length) continue;
                 { float x = output[a], y = output[a + 1], z = output[a + 2]; if (x < bx0 || x > bx1 || y < by0 || y > by1 || z < bz0 || z > bz1) continue; }
-                int node = nodes[v]; Region g = null;
-                foreach (Region rg in regions) if (node >= rg.Offset && node < rg.Offset + rg.N) { g = rg; break; }
+                int node = nodes[v]; SkinSide g = null;
+                foreach (SkinSide rg in sides) if (node >= rg.Offset && node < rg.Offset + rg.N) { g = rg; break; }
                 if (g == null) continue;
                 int li = (node - g.Offset) * 3;
                 float hx = g.AnimOutward[li], hy = g.AnimOutward[li + 1], hz = g.AnimOutward[li + 2];
@@ -2228,9 +2361,15 @@ namespace StudioSoftBody
                             pz < fingerBox[fb + 2] || pz > fingerBox[fb + 5]) continue;
                         int b = fingerList[fi] * 7;
                         float r = q[b + 6] + margin;
-                        float ax = q[b], ay = q[b + 1], az = q[b + 2], bx = q[b + 3], by = q[b + 4], bz = q[b + 5];
+                        float ax, ay, az, bx, by, bz; skinColliders.Meet(fingerList[fi], px, py, pz, out ax, out ay, out az, out bx, out by, out bz);
                         float abx = bx - ax, aby = by - ay, abz = bz - az, ab2 = abx * abx + aby * aby + abz * abz;
                         float u = ab2 > 1e-12f ? ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / ab2 : 0f; u = u < 0 ? 0 : u > 1 ? 1 : u;
+                        float end = ends[fingerList[fi]];
+                        if (end != q[b + 6])
+                        {
+                            r = C2FastColliders.Taper(abx, aby, abz, px - ax, py - ay, pz - az, r, end + margin, out u); // from here on: that ball
+                            ax += abx * u; ay += aby * u; az += abz * u; bx = ax; by = ay; bz = az; abx = aby = abz = 0f; u = 0f;
+                        }
                         float dx = px - ax - abx * u, dy = py - ay - aby * u, dz = pz - az - abz * u, d2 = dx * dx + dy * dy + dz * dz;
                         float d = (float)Math.Sqrt(d2);
                         if (!hasN)
@@ -2320,14 +2459,27 @@ namespace StudioSoftBody
                     int k = g.PrimItems[pi];
                     if (k < 0) continue;
                     int b = k * 7; float[] q = c.Capsules, q0 = capStart; float r = q[b + 6] + margin;
+                    float c0 = q[b], c1 = q[b + 1], c2 = q[b + 2], c3 = q[b + 3], c4 = q[b + 4], c5 = q[b + 5], s0 = q0[b], s1 = q0[b + 1], s2 = q0[b + 2], s3 = q0[b + 3], s4 = q0[b + 4], s5 = q0[b + 5];
                     // Pose at this substep (swept from last frame's) and at the start of the substep.
                     float al = g.Alpha, ap = g.AlphaPrev;
-                    float qax = q0[b] + al * (q[b] - q0[b]), qay = q0[b + 1] + al * (q[b + 1] - q0[b + 1]), qaz = q0[b + 2] + al * (q[b + 2] - q0[b + 2]);
-                    float qbx = q0[b + 3] + al * (q[b + 3] - q0[b + 3]), qby = q0[b + 4] + al * (q[b + 4] - q0[b + 4]), qbz = q0[b + 5] + al * (q[b + 5] - q0[b + 5]);
+                    if (c.Wide[k * 5 + 3] != 0f)
+                    {
+                        // Flat: the capsule of it this node lies over, now and at the start of the frame.
+                        int wo = k * 5; float[] w = c.Wide, w0s = capStartWide; float x0 = s0 + al * (c0 - s0), y0 = s1 + al * (c1 - s1), z0 = s2 + al * (c2 - s2);
+                        float t = C2FastColliders.Lane(s3 + al * (c3 - s3) - x0, s4 + al * (c4 - s4) - y0, s5 + al * (c5 - s5) - z0, px - x0, py - y0, pz - z0,
+                            w0s[wo] + al * (w[wo] - w0s[wo]), w0s[wo + 1] + al * (w[wo + 1] - w0s[wo + 1]), w0s[wo + 2] + al * (w[wo + 2] - w0s[wo + 2]), w[wo + 3], w[wo + 4]);
+                        float ta = t * w[wo + 3], tb = t * w[wo + 4];
+                        c0 += w[wo] * ta; c1 += w[wo + 1] * ta; c2 += w[wo + 2] * ta; c3 += w[wo] * tb; c4 += w[wo + 1] * tb; c5 += w[wo + 2] * tb;
+                        s0 += w0s[wo] * ta; s1 += w0s[wo + 1] * ta; s2 += w0s[wo + 2] * ta; s3 += w0s[wo] * tb; s4 += w0s[wo + 1] * tb; s5 += w0s[wo + 2] * tb;
+                    }
+                    float qax = s0 + al * (c0 - s0), qay = s1 + al * (c1 - s1), qaz = s2 + al * (c2 - s2);
+                    float qbx = s3 + al * (c3 - s3), qby = s4 + al * (c4 - s4), qbz = s5 + al * (c5 - s5);
                     float abx = qbx - qax, aby = qby - qay, abz = qbz - qaz;
                     float apx = px - qax, apy = py - qay, apz = pz - qaz;
                     float ab2 = abx * abx + aby * aby + abz * abz;
                     float u = ab2 > 1e-12f ? (apx * abx + apy * aby + apz * abz) / ab2 : 0f; u = u < 0 ? 0 : u > 1 ? 1 : u;
+                    float end = c.CapsuleEnds[k]; bool tapered = end != q[b + 6];
+                    if (tapered) r = C2FastColliders.Taper(abx, aby, abz, apx, apy, apz, r, end + margin, out u);
                     float dx = apx - abx * u, dy = apy - aby * u, dz = apz - abz * u;
                     float d2 = dx * dx + dy * dy + dz * dz;
                     if (d2 >= r * r) continue;
@@ -2337,9 +2489,10 @@ namespace StudioSoftBody
                     // never outward over it, so skin cannot close over a hand (OneSidedPush).
                     float hx = 0, hy = 0, hz = 0;
                     if (oneSided && CapsuleOneSided) { hx = g.AnimOutward[i * 3]; hy = g.AnimOutward[i * 3 + 1]; hz = g.AnimOutward[i * 3 + 2]; }
-                    if (q[b + 6] <= OneSidedMaxRadius && hx * hx + hy * hy + hz * hz > .25f)
+                    if (ActsOneSided(c, k) && hx * hx + hy * hy + hz * hz > .25f)
                     {
-                        OneSidedPush(qax, qay, qaz, qbx, qby, qbz, r, px, py, pz, hx, hy, hz, out dx, out dy, out dz);
+                        if (tapered) { float bax = qax + abx * u, bay = qay + aby * u, baz = qaz + abz * u; OneSidedPush(bax, bay, baz, bax, bay, baz, r, px, py, pz, hx, hy, hz, out dx, out dy, out dz); }
+                        else OneSidedPush(qax, qay, qaz, qbx, qby, qbz, r, px, py, pz, hx, hy, hz, out dx, out dy, out dz);
                         // Carried round the finger a little per pass, not in one jump: a node that
                         // jumped past its neighbours would turn elements inside out and twitch.
                         float pl = (float)Math.Sqrt(dx * dx + dy * dy + dz * dz), cap = (r - d) + UnwrapStep;
@@ -2352,9 +2505,9 @@ namespace StudioSoftBody
                     {
                         // Motion of this point of the capsule over the substep (its surface carries the skin it presses).
                         float du = al - ap, w0 = 1f - u;
-                        mvx += du * (w0 * (q[b] - q0[b]) + u * (q[b + 3] - q0[b + 3]));
-                        mvy += du * (w0 * (q[b + 1] - q0[b + 1]) + u * (q[b + 4] - q0[b + 4]));
-                        mvz += du * (w0 * (q[b + 2] - q0[b + 2]) + u * (q[b + 5] - q0[b + 5]));
+                        mvx += du * (w0 * (c0 - s0) + u * (c3 - s3));
+                        mvy += du * (w0 * (c1 - s1) + u * (c4 - s4));
+                        mvz += du * (w0 * (c2 - s2) + u * (c5 - s5));
                         ++moving; g.PushAcc[i] += r - d;
                     }
                     px += dx * push; py += dy * push; pz += dz * push; touched = true; nxs += dx; nys += dy; nzs += dz;
@@ -2601,7 +2754,7 @@ namespace StudioSoftBody
                 float[] q = c.Capsules;
                 for (int k = 0; k < nc; ++k)
                 {
-                    int b = k * 7; float r = q[b + 6] + reach;
+                    int b = k * 7; float r = c.CapsuleReach(k) + reach;
                     float abx = q[b + 3] - q[b], aby = q[b + 4] - q[b + 1], abz = q[b + 5] - q[b + 2];
                     float apx = px - q[b], apy = py - q[b + 1], apz = pz - q[b + 2];
                     float ab2 = abx * abx + aby * aby + abz * abz;
@@ -2679,7 +2832,7 @@ namespace StudioSoftBody
             for (int p = 0; p < g.FaceCapCount; ++p)
             {
                 int t = pairs[2 * p], k = pairs[2 * p + 1];
-                if (q[k * 7 + 6] > OneSidedMaxRadius) continue;
+                if (q[k * 7 + 6] > OneSidedMaxRadius || c.Wide[k * 5 + 3] != 0f) continue;
                 int i0 = f[t], i1 = f[t + 1], i2 = f[t + 2];
                 int a0 = (o + i0) * 3, a1 = (o + i1) * 3, a2 = (o + i2) * 3;
                 int b = k * 7; float r = q[b + 6] + margin;
@@ -2824,6 +2977,9 @@ namespace StudioSoftBody
         // (OneSidedPush), never outward over it.
         internal static bool CapsuleOneSided = true;
         internal static float UnwrapStep = .0005f; // largest move per contact pass beyond the plain radial push (carrying tissue round a finger)
+        // A palm is a flat plate thicker than a finger, and skin must not end up behind it either.
+        internal static float OneSidedMaxFlat = .02f;
+        static bool ActsOneSided(C2FastColliders c, int k) { float most = c.CapsuleMost(k); return most <= OneSidedMaxRadius || most <= OneSidedMaxFlat && c.Wide[k * 5 + 3] != 0f; }
         internal static float OneSidedMaxRadius = .012f; // only hand-sized capsules (fingers, thumb); larger ones press as before
 
         // One-sided push of a point inside capsule a-b (radius r) for tissue with outward direction
@@ -2893,20 +3049,21 @@ namespace StudioSoftBody
         void MatchCapsules(C2FastColliders c)
         {
             int nc = c.CapsuleCount; float[] q = c.Capsules;
-            if (capStart.Length < nc * 7) capStart = new float[Math.Max(nc, 8) * 7];
+            if (capStart.Length < nc * 7) capStart = new float[Math.Max(nc, 8) * 7]; if (capStartWide.Length < nc * 5) capStartWide = new float[Math.Max(nc, 8) * 5];
             float far = CapsuleSweepMax * CapsuleSweepMax;
             for (int k = 0; k < nc; ++k)
             {
                 int b = k * 7, best = -1; float bd = far, r = q[b + 6];
                 for (int j = 0; j < capPrevCount; ++j)
                 {
-                    int e = j * 7; if (capPrev[e + 6] != r) continue;
+                    int e = j * 7; if (capPrev[e + 6] != r || capPrevEnds[j] != c.CapsuleEnds[k] || Math.Abs(capPrevWide[j * 5 + 3] - c.Wide[k * 5 + 3]) > 1e-4f || Math.Abs(capPrevWide[j * 5 + 4] - c.Wide[k * 5 + 4]) > 1e-4f) continue;
                     float ax = q[b] - capPrev[e], ay = q[b + 1] - capPrev[e + 1], az = q[b + 2] - capPrev[e + 2];
                     float bx = q[b + 3] - capPrev[e + 3], by = q[b + 4] - capPrev[e + 4], bz = q[b + 5] - capPrev[e + 5];
                     float d = Math.Max(ax * ax + ay * ay + az * az, bx * bx + by * by + bz * bz);
                     if (d < bd) { bd = d; best = j; }
                 }
                 Array.Copy(best >= 0 ? capPrev : q, best >= 0 ? best * 7 : b, capStart, b, 7);
+                Array.Copy(best >= 0 ? capPrevWide : c.Wide, best >= 0 ? best * 5 : k * 5, capStartWide, k * 5, 5);
             }
         }
 

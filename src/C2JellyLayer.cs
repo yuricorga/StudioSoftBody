@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 
 namespace StudioSoftBody
@@ -26,6 +27,8 @@ namespace StudioSoftBody
             for (int i = 0; i < garments.Count; i++) LayerJiggle(garments[i]);
         }
 
+        static bool Walled(Lease mesh) { return mesh.WallOn && mesh.Uploaded && mesh.WallPush != null && mesh.Vertices != null && mesh.WallPush.Length == mesh.Vertices.Length; }
+
         static float Fade(Vector3 moved)
         {
             float s = moved.sqrMagnitude / (JiggleFade * JiggleFade);
@@ -41,11 +44,20 @@ namespace StudioSoftBody
             if (j == null || j.Offset.Length != source || shown == null || shownNormals == null || shown.Length != shownNormals.Length ||
                 (layout != null && layout.SourceCount != source))
             {
+                if (Walled(mesh))
+                {
+                    if (!mesh.Reuploaded && !mesh.WallNew && !mesh.JiggleShown) return;
+                    int count = shown.Length; if (mesh.JiggleV == null || mesh.JiggleV.Length != count) { mesh.JiggleV = new Vector3[count]; mesh.JiggleN = new Vector3[count]; }
+                    Array.Copy(shown, mesh.JiggleV, count); for (int i = 0; i < mesh.WallRows.Length; i++) { int r = mesh.WallRows[i]; mesh.JiggleV[r] = shown[r] + mesh.WallPush[r]; }
+                    UploadMeshBuffers(mesh, mesh.JiggleV, mesh.JiggleShown ? shownNormals : null);
+                    mesh.JiggleShown = mesh.WallNew = mesh.Reuploaded = false; mesh.WallShown = true; return;
+                }
                 // It stopped: show our own display again.
-                if (mesh.JiggleShown) { mesh.JiggleShown = false; if (shown != null) UploadMeshBuffers(mesh, shown, shownNormals); }
+                if (mesh.JiggleShown || mesh.WallShown) { if (shown != null) UploadMeshBuffers(mesh, shown, shownNormals); }
+                mesh.JiggleShown = mesh.WallShown = mesh.Reuploaded = false;
                 return;
             }
-            int n = shown.Length;
+            bool wall = Walled(mesh); int n = shown.Length;
             if (mesh.JiggleV == null || mesh.JiggleV.Length != n) { mesh.JiggleV = new Vector3[n]; mesh.JiggleN = new Vector3[n]; }
             Vector3[] moved = mesh.DisplayedDelta; if (moved != null && moved.Length != n) moved = null;
             int[] tri = layout != null ? layout.SourceTriangles : null; float[] bary = layout != null ? layout.SourceBarycentric : null;
@@ -63,7 +75,7 @@ namespace StudioSoftBody
                 }
                 else o = Vector3.zero;
                 float k = moved != null ? Fade(moved[v]) : 1f;
-                mesh.JiggleV[v] = shown[v] + o * k;
+                mesh.JiggleV[v] = shown[v] + o * k; if (wall) mesh.JiggleV[v] += mesh.WallPush[v];
                 Vector3 nn = shownNormals[v] + no * k; float length = nn.magnitude;
                 mesh.JiggleN[v] = length > 1e-6f ? nn / length : shownNormals[v];
             }

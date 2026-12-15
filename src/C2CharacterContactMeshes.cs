@@ -17,16 +17,15 @@ namespace StudioSoftBody
         internal readonly int[] Triangles;
         internal readonly Matrix4x4 LocalToWorld;
         internal readonly bool SharedOwned;
-        internal readonly float[] NativeWorldVertices;
         internal C2CharacterContactMesh(int renderer, int mesh, string path, bool skinned,
             float[] vertices, int[] triangles, Matrix4x4 matrix)
-            : this(renderer,mesh,path,skinned,vertices,triangles,matrix,-1,-1,false,null) { }
+            : this(renderer,mesh,path,skinned,vertices,triangles,matrix,-1,-1,false) { }
         internal C2CharacterContactMesh(int renderer, int mesh, string path, bool skinned,
             float[] vertices, int[] triangles, Matrix4x4 matrix, int ownerActorId, int ownerSlot,
-            bool sharedOwned, float[] nativeWorldVertices)
+            bool sharedOwned)
         { RendererId=renderer; MeshId=mesh; SourcePath=path; Skinned=skinned;
           Vertices=vertices; Triangles=triangles; LocalToWorld=matrix;
-          OwnerActorId=ownerActorId; OwnerSlot=ownerSlot; SharedOwned=sharedOwned; NativeWorldVertices=nativeWorldVertices; }
+          OwnerActorId=ownerActorId; OwnerSlot=ownerSlot; SharedOwned=sharedOwned; }
     }
 
     // Unity-main-thread discovery and posed-mesh capture.  No collider, cooking,
@@ -252,7 +251,7 @@ namespace StudioSoftBody
                                 triangles+indices.Length/3>MaxCaptureTriangles)throw new InvalidOperationException("invalid/oversized character topology");
                             float[] packed=PackPosedVertices(points,"nonfinite posed character vertex");
                             output.Add(new C2CharacterContactMesh(renderer.GetInstanceID(),mesh.GetInstanceID(),Path(renderer.transform),
-                                source.Skin!=null,packed,indices,PoseMatrix(source,renderer),actor.Id,-1,false,null));
+                                source.Skin!=null,packed,indices,PoseMatrix(source,renderer),actor.Id,-1,false));
                             captured++;if(source.Skin!=null)skinned++;vertices+=points.Count;triangles+=indices.Length/3;
                         }
                         catch(Exception error){complete=false;failed++;exclusions.Add("character "+actor.Id+"/"+renderer.name+": "+error.GetType().Name+": "+error.Message);}
@@ -330,7 +329,7 @@ namespace StudioSoftBody
                 throw new InvalidOperationException("invalid/oversized shared character topology");
             float[] packed=PackPosedVertices(points,"nonfinite shared posed character vertex");
             return new C2CharacterContactMesh(renderer.GetInstanceID(),mesh.GetInstanceID(),Path(renderer.transform),source.Skin!=null,
-                packed,indices,PoseMatrix(source,renderer),actor.Id,C2SharedSceneCapture.GetOwnerSlot(actor.Id,actor.Root),false,null);
+                packed,indices,PoseMatrix(source,renderer),actor.Id,C2SharedSceneCapture.GetOwnerSlot(actor.Id,actor.Root),false);
         }
         private static float[] PackPosedVertices(List<Vector3> points,string nonfiniteReason)
         {

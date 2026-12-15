@@ -51,7 +51,6 @@ namespace StudioSoftBody
         private static bool active, sealedFrame;
         private static long ownedReads, externalReads, externalCopies;
         internal static bool Active { get { return active; } }
-        internal static int Frame { get { return frame; } }
 
         private static void RequireThread()
         {
@@ -261,7 +260,7 @@ namespace StudioSoftBody
             }
             if (bodyTriangles.Length == 0) return null;
             return new C2CharacterContactMesh(rendererId, meshId, "active-actor-" + actorId + "/renderer-" + rendererId,
-                true, displayWorld, bodyTriangles, Matrix4x4.identity, actorId, slot, true, nativeWorld);
+                true, displayWorld, bodyTriangles, Matrix4x4.identity, actorId, slot, true);
         }
         internal static int[] BodyTriangles(int[] source, int[] simulatedSourceIds, int vertexCount)
         {

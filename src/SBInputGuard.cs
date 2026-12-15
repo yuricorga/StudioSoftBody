@@ -11,10 +11,10 @@ namespace StudioSoftBody
     // UnityEngine.Input. Soft Body controls and normal UI events still work.
     internal static class SBInputGuard
     {
-        private const string PatchId = "studiosoftbody.input";
+        private const string PatchId = SBBuild.Patch + ".input";
         private const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
         private static Harmony harmony;
-        private static Func<bool> pointerBlocked, keyboardBlocked, exclusivePointer;
+        private static Func<bool> pointerBlocked, keyboardBlocked, exclusivePointer, cameraBlocked, wheelBlocked;
         private static readonly HashSet<BaseInputModule> suspendedModules=new HashSet<BaseInputModule>();
         private static FieldInfo cameraDragging;
         private static ManualLogSource logger;
@@ -22,7 +22,7 @@ namespace StudioSoftBody
         internal static bool Ready { get; private set; }
         internal static string Status { get; private set; }
 
-        internal static void Install(Func<bool> pointerOwner, Func<bool> keyboardOwner, ManualLogSource log, Func<bool> exclusiveOwner=null)
+        internal static void Install(Func<bool> pointerOwner, Func<bool> keyboardOwner, ManualLogSource log, Func<bool> exclusiveOwner=null, Func<bool> cameraOwner=null, Func<bool> wheelOwner=null)
         {
             Dispose();
             logger = log;
@@ -37,7 +37,7 @@ namespace StudioSoftBody
                 // Validate every signature before mutating Harmony. A bool result
                 // uses a different prefix from void, including on alternate builds.
                 List<KeyValuePair<MethodInfo, string>> targets = new List<KeyValuePair<MethodInfo, string>>();
-                Add(targets, assembly, "Studio.CameraControl", "InputMouseWheelZoomProc", typeof(bool), Type.EmptyTypes, "PointerResultPrefix");
+                Add(targets, assembly, "Studio.CameraControl", "InputMouseWheelZoomProc", typeof(bool), Type.EmptyTypes, "WheelPrefix");
                 Add(targets, assembly, "Studio.CameraControl", "InputMouseProc", typeof(bool), Type.EmptyTypes, "CameraMousePrefix");
                 Add(targets, assembly, "Studio.CameraControl", "InputKeyProc", typeof(bool), Type.EmptyTypes, "KeyboardResultPrefix");
                 Add(targets, assembly, "Studio.ShortcutKeyCtrl", "Update", typeof(void), Type.EmptyTypes, "KeyboardPrefix");
@@ -71,6 +71,7 @@ namespace StudioSoftBody
                 pointerBlocked = pointerOwner;
                 keyboardBlocked = keyboardOwner;
                 exclusivePointer = exclusiveOwner;
+                cameraBlocked = cameraOwner ?? pointerOwner; wheelBlocked = wheelOwner ?? pointerOwner; // who keeps the mouse from Studio's camera
                 harmony = new Harmony(PatchId);
                 foreach (KeyValuePair<MethodInfo, string> target in targets)
                     harmony.Patch(target.Key, prefix: new HarmonyMethod(typeof(SBInputGuard).GetMethod(target.Value, All)) { priority = Priority.First });
@@ -99,7 +100,7 @@ namespace StudioSoftBody
         internal static void Dispose()
         {
             Ready = false;
-            pointerBlocked = keyboardBlocked = exclusivePointer = null;
+            pointerBlocked = keyboardBlocked = exclusivePointer = cameraBlocked = wheelBlocked = null;
             suspendedModules.Clear();
             cameraDragging = null;
             callbackFailureLogged = false;
@@ -134,9 +135,9 @@ namespace StudioSoftBody
         }
         private static bool KeyboardPrefix() { return !Owned(keyboardBlocked); }
         private static bool MixedPrefix() { return !Owned(pointerBlocked) && !Owned(keyboardBlocked); }
-        private static bool PointerResultPrefix(ref bool __result)
+        private static bool WheelPrefix(ref bool __result)
         {
-            if (!Owned(pointerBlocked)) return true;
+            if (!Owned(wheelBlocked)) return true;
             __result = false;
             return false;
         }
@@ -148,7 +149,7 @@ namespace StudioSoftBody
         }
         private static bool CameraMousePrefix(object __instance, ref bool __result)
         {
-            if (!Owned(pointerBlocked)) return true;
+            if (!Owned(cameraBlocked)) return true;
             // Cancel a native drag that crossed the new panel; otherwise Studio
             // can resume that old drag as soon as the pointer leaves the panel.
             if (cameraDragging != null) cameraDragging.SetValue(__instance, false);

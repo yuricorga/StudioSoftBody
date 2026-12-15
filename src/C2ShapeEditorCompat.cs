@@ -106,7 +106,7 @@ namespace StudioSoftBody
                 MethodInfo late = Method(deformerType, "LateUpdate", Type.EmptyTypes), init = Method(deformerType, "Init", skin),
                     clone = Method(helper, "CloneMeshIfShared", skin), restore = Method(helper, "RestoreOriginal", skin),
                     get = Method(helper, "GetMesh", new[] { typeof(Renderer) }), setup = Method(faces, "Setup", Type.EmptyTypes);
-                harmony = new Harmony("studiosoftbody.kkshapeeditor");
+                harmony = new Harmony(SBBuild.Patch + ".kkshapeeditor");
                 harmony.Patch(late, prefix: Patch("LateUpdatePrefix"));
                 harmony.Patch(init, prefix: Patch("YieldPrefix"));
                 harmony.Patch(clone, prefix: Patch("YieldPrefix"));

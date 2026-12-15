@@ -11,16 +11,16 @@ namespace StudioSoftBody
         readonly C2SoftMeshContact mesh;
         C2Environment world;
         internal bool Enabled=true;
-        internal C2SkinContact(OCIChar actor,Transform skeleton,Transform guide,Transform chest,float leg)
-        {mesh=new C2SoftMeshContact(actor,skeleton,guide,chest,leg);}
+        internal C2SkinContact(OCIChar actor,Transform skeleton)
+        {mesh=new C2SoftMeshContact(actor,skeleton);}
         internal string Line {get{return "Skin: "+(Enabled?mesh.Line:"deformation off");}}
         internal string Summary {get{return Enabled?mesh.Summary:"Body deformation is off.";}}
         internal string DiagnosticLine {get{return mesh.DiagnosticLine;}}
         internal string PerformanceJson(){return mesh.PerformanceJson();}
         internal C2DeformationDebugFrame InspectionFrame {get{return mesh.InspectionFrame;}}
+        internal C2PaintSurface PaintSurface(C2PaintSurface surface,bool body){return mesh.PaintSurface(surface,body);}
         internal SBSettings Settings{get{return mesh.Settings;}set{mesh.Settings=value;}}
         internal C2FastSoftBackend Solver{get{return mesh.Solver;}}
-        internal void RestartInspection(){mesh.ResetEnvironment();}
         internal void SetDiagnosticOptions(bool enabled,bool paused,int stepRequest,bool showMesh,bool showPins,bool showColliders)
         {mesh.SetDiagnosticOptions(enabled,paused,stepRequest,showMesh,showPins,showColliders);}
         // Research opt-in only. The unchanged constructor leaves the factory null.
@@ -41,7 +41,6 @@ namespace StudioSoftBody
         internal void CaptureGlobalContacts(){mesh.CaptureGlobalContacts();}
         internal void ConsumeGlobalResults(){mesh.ConsumeGlobalResults();}
         internal long PendingGlobalCohort {get{return mesh.PendingGlobalCohort;}}
-        internal bool GlobalDisplayExpired {get{return mesh.GlobalDisplayExpired;}}
         internal bool GlobalDisplayInvalid {get{return mesh.GlobalDisplayInvalid;}}
         internal bool GlobalEmpty {get{return mesh.GlobalEmpty;}}
         internal bool PeerSurface(out float[] vertices,out int[] triangles){return mesh.PeerSurface(out vertices,out triangles);}
@@ -53,7 +52,6 @@ namespace StudioSoftBody
         internal void CommitGlobalPublication(object token){mesh.CommitGlobalPublication(token);}
         internal void AcceptGlobalPublication(object token){mesh.AcceptGlobalPublication(token);}
         internal void RollbackGlobalPublication(object token){mesh.RollbackGlobalPublication(token);}
-        internal void RestoreGlobalDisplay(string reason){mesh.RestoreGlobalDisplay(reason);}
         internal void HoldGlobalDisplay(string reason){mesh.HoldGlobalDisplay(reason);}
         internal void SubmitGlobalFrame(){mesh.SubmitGlobalFrame();}
         internal void FinishGlobalFrame(){mesh.FinishGlobalFrame();}

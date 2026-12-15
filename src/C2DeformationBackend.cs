@@ -55,15 +55,14 @@ namespace StudioSoftBody
         internal readonly bool Simulated;
         internal readonly double SimulationSeconds,LagSeconds;
         internal readonly long Sequence;
-        // Fast solver only: the prop poses this step ended with and the skin it produced.
-        internal int SdfCount; internal object[] Sdfs; internal float[] SdfPose, SdfBounds, Output;
+        // Fast solver only: the prop poses this step ended with.
+        internal int SdfCount; internal object[] Sdfs; internal float[] SdfPose, SdfBounds;
         // Fast solver: the animated (reference) node positions this step was solved against.
         internal float[] ReferenceNodes;
-        // Small volume: the paint map belongs to the large one. Its point for each point here, and back.
-        internal int[] PaintOf, PaintTo;
         // Fast solver: the shapes it collided with this step (world): capsules (a, b, r), spheres
         // (c, r), mouths (lips, cavity, reach), prop bounds (min, max), and the other character's
         // breast skin as a vertex count.
+        internal float[] SolverCapsuleEnds, SolverCapsuleWide; // radius at b of each; side direction, half width at a and b
         internal float[] SolverCapsules, SolverSpheres, SolverMouths, SolverBounds;
         internal bool[] SolverBoundsFinger;   // per prop bounds: a detailed finger segment
         internal int SolverCapsuleCount, SolverSphereCount, SolverMouthCount, SolverBoundsCount, SolverTriangleCount, SolverPeerVertices;
@@ -108,25 +107,18 @@ namespace StudioSoftBody
     internal sealed class C2DeformationInput
     {
         internal readonly long Instance, Sequence;
-        internal readonly int Generation, PoseRevision, BlendRevision;
+        internal readonly int Generation;
         internal readonly double Time;
         internal readonly float Dt;
         // Full native posed world render positions, 3 floats per source vertex.
-        // BoneMaps is 12 floats/bone, row-major affine bone.localToWorld*bindpose.
-        internal readonly float[] NativeWorldPositions, BoneMaps;
+        internal readonly float[] NativeWorldPositions;
         // Optional complete refined native target, without deformation. Original
         // source rows above are always retained, even when output is expanded.
         internal readonly float[] RenderNativeWorldPositions;
-        // A completed admitted local query may contain zero colliders. Missing,
-        // building or incomplete inventory is never evidence of empty space.
-        internal readonly bool CollisionSnapshotComplete = false;
-        internal readonly string CollisionStatus = "unsupported: collision export not connected";
         internal readonly C2NativeCollisionSnapshot CollisionSnapshot;
         // Other characters as bone capsules (ax ay az bx by bz r), replacing their meshes.
-        internal float[] Capsules; internal int CapsuleCount;
-        // Detailed fingers: her own fingers are among Capsules, fitted to her skin (her own
-        // finger primitives in the snapshot are then left out). Never set at present.
-        internal bool OwnFingersFitted;
+        internal float[] CapsuleWide; // flat ones: side direction, half width at a and at b (five numbers each; null: none)
+        internal float[] Capsules, CapsuleEnds; internal int CapsuleCount; // ends: radius at b (null: as at a)
         // Detailed fingers: finger segments as solids of their own mesh (C2FastSdf), their world
         // poses (12 floats each: row-major rotation, translation) and segments (C2FingerMesh.Segment).
         internal object[] FingerSdfs, FingerSegments; internal float[] FingerPoses; internal int FingerCount;
@@ -137,26 +129,13 @@ namespace StudioSoftBody
         // world xyz per vertex and outward triangles. Each side holds its skin outside the other.
         internal float[] PeerVertices; internal int[] PeerTriangles;
         internal C2DeformationInput(long instance, int generation, long sequence, double time,
-            float dt, int poseRevision, int blendRevision, float[] nativeWorld, float[] boneMaps)
-            : this(instance,generation,sequence,time,dt,poseRevision,blendRevision,nativeWorld,boneMaps,null) { }
-        // Optional immutable numeric capture. Admitted-query completeness is
-        // distinct from global scene completeness, which remains unknown.
-        internal C2DeformationInput(long instance, int generation, long sequence, double time,
-            float dt, int poseRevision, int blendRevision, float[] nativeWorld, float[] boneMaps,
-            C2NativeCollisionSnapshot collisions)
-            : this(instance,generation,sequence,time,dt,poseRevision,blendRevision,nativeWorld,boneMaps,collisions,null) { }
-        internal C2DeformationInput(long instance, int generation, long sequence, double time,
-            float dt, int poseRevision, int blendRevision, float[] nativeWorld, float[] boneMaps,
+            float dt, float[] nativeWorld,
             C2NativeCollisionSnapshot collisions,float[] renderNativeWorld)
         {
             Instance=instance; Generation=generation; Sequence=sequence; Time=time; Dt=dt;
-            PoseRevision=poseRevision; BlendRevision=blendRevision;
-            NativeWorldPositions=nativeWorld; BoneMaps=boneMaps;
+            NativeWorldPositions=nativeWorld;
             RenderNativeWorldPositions=renderNativeWorld;
             CollisionSnapshot=collisions;
-            CollisionSnapshotComplete=collisions!=null && collisions.QueryScopeClosed &&
-                collisions.QueryComplete && collisions.RawCandidatesComplete && collisions.RigidDefinitionsComplete;
-            CollisionStatus=collisions==null ? "unsupported: collision export not connected" : collisions.Status;
         }
     }
 

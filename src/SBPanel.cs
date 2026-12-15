@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using KKAPI.Utilities;
@@ -20,10 +20,10 @@ namespace StudioSoftBody
     // boxes is being typed in. A button on Studio's left toolbar and the shortcut show and hide it.
     internal sealed partial class SBPanel : MonoBehaviour, IDisposable
     {
-        const int WindowId = 0x5B0D7;
+        const int WindowId = SBBuild.WindowId;
         const string FieldPrefix = "sb_";
         static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
-        static readonly string[] TabNames = { "Feel", "Contact", "Look", "Paint", "Tools" };
+        static readonly string[] TabNames = { "Feel", "Contact", "Look", "Paint", "Capsules", "Tools" };
 
         SBPlugin owner;
         Rect windowRect;
@@ -150,7 +150,7 @@ namespace StudioSoftBody
                     placed = true;
                     float h = Mathf.Min(660f, Screen.height - 140f);
                     // Left of Studio's workspace list, which sits at the right edge.
-                    windowRect = new Rect(Mathf.Max(80f, Screen.width - 890f), 90f, 410f, Mathf.Max(340f, h));
+                    windowRect = new Rect(Mathf.Max(80f, Screen.width - 890f - (SBBuild.Test ? 420f : 0f)), 90f, 410f, Mathf.Max(340f, h));
                 }
                 windowRect = GUILayout.Window(WindowId, windowRect, DrawWindow, GUIContent.none, SBStyle.WindowStyle);
                 // Keep at least the title on screen.
@@ -183,6 +183,7 @@ namespace StudioSoftBody
                 case 1: DrawContact(); break;
                 case 2: DrawLook(); break;
                 case 3: DrawPaint(); break;
+                case 4: DrawCapsules(); break;
                 default: DrawTools(); break;
             }
             GUILayout.EndVertical();
@@ -195,7 +196,7 @@ namespace StudioSoftBody
         void DrawTitle()
         {
             Rect r = Line(24f);
-            SBStyle.Write(new Rect(r.x + 2f, r.y, 90f, r.height), "Soft Body", SBStyle.Title, SBStyle.Text);
+            SBStyle.Write(new Rect(r.x + 2f, r.y, 90f, r.height), SBBuild.Title, SBStyle.Title, SBStyle.Text);
             SBStyle.Write(new Rect(r.x + 84f, r.y + 2f, 60f, r.height), SBPlugin.Version, SBStyle.Small, SBStyle.Dim);
             if (Chip(new Rect(r.xMax - 54f, r.y, 24f, 22f), "?", "Show or hide the explanation under every setting. Pointing at a setting's name shows it too.", ShowDescriptions)) owner.panelDescriptions.Value = !ShowDescriptions;
             if (Chip(new Rect(r.xMax - 26f, r.y, 24f, 22f), "×", "Hide the panel (" + owner.ShortcutLabel + " or the toolbar button shows it again).", false)) owner.Visible = false;
@@ -315,8 +316,8 @@ namespace StudioSoftBody
             int picked = Choice(SB.ContactOnly, contact ? 0 : 1, "Only when touched", "Always", null);
             if (picked >= 0) owner.Set(scope, SB.ContactOnly, picked == 0 ? 1f : 0f);
             Close();
-            Open("SKIN"); Slide(SB.Elasticity); Slide(SB.Support); Slide(SB.Core); Slide(SB.Limit); Close();
-            Open("NIPPLES"); Slide(SB.NippleHardness); Close();
+            Open("SKIN"); Slide(SB.Elasticity); Slide(SB.Support); Slide(SB.Core); Slide(SB.Limit); Slide(SB.DentSpread); Close();
+            Open("NIPPLES"); Slide(SB.NippleHardness); Slide(SB.NipplePull); Close();
             Open("MOVEMENT"); Slide(SB.Frequency); Slide(SB.Settling); Slide(SB.Bulk); Slide(SB.OnePiece); Close();
             Open("WEIGHT");
             if (contact) Say("Gravity and damping act only with Simulate: Always.", SBStyle.Dim);
@@ -363,37 +364,6 @@ namespace StudioSoftBody
             if (picked >= 0) owner.Set(scope, SB.SkinDetail, picked * 2f);
             Close();
             Open("SHAPE"); Switch(SB.SmoothDents); Switch(SB.Garments); Switch(SB.SmallVolume); Close();
-        }
-
-        void DrawPaint()
-        {
-            OCIChar on = scope ?? owner.ActiveCharacter; bool ready = on != null && owner.IsCharacterActive(on);
-            Open("BRUSH");
-            Say(!ready ? "Turn the soft body on for a character to paint." : scope != null ? "Drag over the breast to paint. The map is for this character only and is saved with the scene." :
-                "Drag over the breast of " + SBPlugin.Name(on) + " to paint the map every character shares" + (owner.Store.Find(on).HasMaps ? ". This character has a map of their own, so the shared one does not act on them." : "."), SBStyle.Dim);
-            GUI.enabled = ready;
-            if (Flip("Paint", "Studio's camera and selection ignore the mouse while this is on.", owner.PaintMode)) owner.PaintMode = !owner.PaintMode;
-            GUI.enabled = true;
-            int what = Segments(Inset(Line(28f)), owner.PaintElasticity ? 1 : 0, "Damping", "Elasticity", null, "Which value the brush writes.");
-            if (what >= 0) owner.PaintElasticity = what == 1;
-            GUILayout.Space(4f);
-            Slide("pradius", "Brush size", "Size of the brush on the skin.", owner.PaintRadius * 100f, .5f, 15f, 1, "cm", 4f);
-            if (owner.PaintElasticity) Slide("ptarget", "Value", "Elasticity under the brush, relative to the slider: 1 leaves it as it is, below 1 is softer, above 1 firmer.", owner.PaintTarget, .1f, 2f, 2, "x", 1f);
-            else Slide("ptarget", "Value", "Damping under the brush, from 0 (keeps moving) to 1 (settles at once).", owner.PaintTarget, 0f, 1f, 2, "", .5f);
-            GUILayout.Space(4f);
-            Rect b = Inset(Line(26f)); GUI.enabled = ready;
-            if (Act(Part(b, 0, 2), "Fill everything", "Put the value on the whole breast.", true)) owner.FillPaint();
-            GUI.enabled = true;
-            if (scope != null)
-            {
-                SBCharacter mine = owner.Store.Find(scope); GUI.enabled = mine.HasMaps;
-                if (Act(Part(b, 1, 2), "Use the shared map", "Forget this character's painted map.", true)) { mine.SetMap(true, null); mine.SetMap(false, null); }
-                GUI.enabled = true;
-            }
-            else if (Act(Part(b, 1, 2), "Save the map", "Write the shared map to its file now.", false)) owner.SavePaint();
-            GUILayout.Space(6f);
-            if (ready) Say(Compact(owner.PaintLine), SBStyle.Dim);
-            Close();
         }
 
         void DrawTools()
@@ -452,7 +422,7 @@ namespace StudioSoftBody
         {
             const int size = 32;
             Texture2D t = new Texture2D(size, size, TextureFormat.ARGB32, false);
-            Color clear = new Color(0, 0, 0, 0), body = new Color(.30f, .78f, .76f), shade = new Color(.12f, .42f, .44f), light = new Color(.85f, .97f, .95f);
+            Color clear = new Color(0, 0, 0, 0), body = SBBuild.Test ? new Color(.98f, .60f, .22f) : new Color(.30f, .78f, .76f), shade = SBBuild.Test ? new Color(.55f, .27f, .08f) : new Color(.12f, .42f, .44f), light = new Color(.85f, .97f, .95f);
             for (int y = 0; y < size; ++y)
                 for (int x = 0; x < size; ++x)
                 {

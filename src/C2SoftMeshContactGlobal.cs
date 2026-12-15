@@ -165,15 +165,6 @@ namespace StudioSoftBody
                 return count==0?0:sequence;
             }
         }
-        internal bool GlobalDisplayExpired
-        {
-            get
-            {
-                // Age alone never invalidates a finite owned deformation. Its
-                // bind-space delta follows the current animated bone maps.
-                return false;
-            }
-        }
         internal bool GlobalDisplayInvalid {get{return globalInvalid;}}
 
         // Settled: every captured mesh has a new result that differs from what it already
@@ -185,7 +176,7 @@ namespace StudioSoftBody
         internal static bool SettleSkip=true, SettleMeasure;
         internal static long SettledSkips;
         // Diagnostics: per checked frame, the largest bind-space row change (metres), and a histogram.
-        internal static float LastSettleChange; internal static readonly long[] SettleHistogram=new long[8]; static readonly float[] SettleEdges={2e-5f,5e-5f,1e-4f,2e-4f,5e-4f,1e-3f,5e-3f}; // <2e-5,<5e-5,<1e-4,<2e-4,<5e-4,<1e-3,<5e-3,more
+        internal static readonly long[] SettleHistogram=new long[8]; static readonly float[] SettleEdges={2e-5f,5e-5f,1e-4f,2e-4f,5e-4f,1e-3f,5e-3f}; // <2e-5,<5e-5,<1e-4,<2e-4,<5e-4,<1e-3,<5e-3,more
         internal bool GlobalSettled
         {
             get
@@ -208,7 +199,6 @@ namespace StudioSoftBody
                         if(dx>most)most=dx;if(dy>most)most=dy;if(dz>most)most=dz;
                         if(!(most<=tol)&&!SettleMeasure)break;
                     }
-                    LastSettleChange=most;
                     {float[] edges=SettleEdges;int bin=edges.Length;for(int k=0;k<edges.Length;k++)if(most<edges[k]){bin=k;break;}SettleHistogram[bin]++;}
                     if(!(most<=tol))return false;
                     count++;
@@ -462,8 +452,6 @@ namespace StudioSoftBody
             }
             prepared.Committed=false;
         }
-        internal void RestoreGlobalDisplay(string reason)
-        {foreach(Lease mesh in meshes){Restore(mesh);mesh.Status=reason;}}
 
         internal void HoldGlobalDisplay(string reason)
         {foreach(Lease mesh in meshes)mesh.Status=reason;note=reason;}

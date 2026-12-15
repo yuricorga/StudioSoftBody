@@ -7,10 +7,9 @@ the skin. The tissue keeps its volume, and her own bra and top dent along with i
 default the simulation sleeps when nothing touches the breasts, and the game's own breast
 physics, or those of a bone-physics plugin, are shown unchanged.
 
-> **Status: prototype test build (0.4.11).** New in this version: fingers can touch with
-> their real shape, a lifted breast comes up whole, firmer nipples, and the rib cage stops
-> hands and items. The history of every version is
-> in [docs/DEVLOG.md](docs/DEVLOG.md). Bug reports with screenshots and
+> **Status: prototype test build (0.4.12).** New in this version: breasts stay under tops and
+> bras, a new paint mode with colours on the skin, collision shapes you can see and edit, and
+> faster physics. The history of every version is in [docs/DEVLOG.md](docs/DEVLOG.md). Bug reports with screenshots and
 > `BepInEx\LogOutput.log` are very welcome, especially with other body, shader and
 > clothing mods.
 
@@ -24,7 +23,9 @@ physics, or those of a bone-physics plugin, are shown unchanged.
   when sucked.
 - **The rib cage** stops hands and items from pushing a breast into the chest.
 - **Studio items, penises and penis accessories** press and lift, also between the breasts.
-- **Clothes** over the breasts follow the skin.
+- **Tops, bras and chest accessories** follow the skin. The breasts do not come out through them.
+- **Paint** parts of the breast softer or firmer, with the colours shown on the skin.
+- **Collision shapes** of every character can be shown and edited.
 - **Settings per character,** saved with the scene. What you don't change on a character
   follows the global settings.
 - **Small breasts** use a lighter volume made for their size.
@@ -58,7 +59,7 @@ In Studio, press **F9**, select the character, and turn on **Soft body** in the 
 The panel opens with **F9** or the soft-ball button on Studio's left toolbar; it starts
 closed every time Studio starts. At its top you choose whose settings you change: Global, or
 one character (selecting a character in the workspace does the same). Its tabs are Feel,
-Contact, Look, Paint and Tools. Hover a setting for help, or click **?** to read the help
+Contact, Look, Paint, Capsules and Tools. Hover a setting for help, or click **?** to read the help
 under each one. The panel and the main settings are explained in
 [docs/INSTALL.md](docs/INSTALL.md#how-to-use).
 
@@ -69,8 +70,9 @@ under each one. The panel and the main settings are explained in
   goal springs to the animated pose, edge and volume constraints, friction contacts, and
   a fixed 480 Hz substep. It runs on two CPU threads, one per breast, inside the game,
   with about one frame of latency.
-- **Contacts.** Other characters are simple shapes along their bones (capsules, and a ball
-  fitted to each breast), measured once from their skin. Penis accessories and skinned
+- **Contacts.** Other characters are simple shapes along their bones (capsules, flat boxes
+  with round edges for palms, torso and feet, and a ball fitted to each breast), measured once
+  from their skin. Penis accessories and skinned
   Studio items get capsules along their own bones. Other Studio items are distance grids,
   and they push only from outside: an item inside the breast never drags it from within.
   Her two breasts collide with each other where something presses them together; with two
@@ -95,9 +97,11 @@ under each one. The panel and the main settings are explained in
   enabled, so hands touch the skin instead of pushing the whole breast away
   (`src/C2BustColliderFilter.cs`).
 - **Rendering.** The body mesh is cloned per character, and solved node motion is
-  carried to the skin vertices through fixed barycentric frame bindings. Clothes within
-  3.5 cm of the skin are bound to the nearest skin vertices and follow them. They keep at
-  least their original clearance, so a press dents the bra instead of poking through it.
+  carried to the skin vertices through fixed barycentric frame bindings. The top, the
+  bra and accessories worn on the chest are bound to the nearest skin vertices within 3.5 cm
+  and follow them (`src/C2GarmentFollow.cs`). The drawn skin is then held under that cloth, so
+  a breast does not come out through it (`src/C2ClothWall.cs`). This is for the picture only:
+  the simulation does not feel the cloth.
 - **Breast skin detail.** The body mesh is too coarse on the breasts for a
   finger dent, which shows as flat facets. The cloned mesh can split each breast
   triangle in two or four (*Skin detail* x2, x4; off by default).
@@ -150,7 +154,7 @@ A release zip is just that DLL in `BepInEx\plugins\StudioSoftBody\`, with
 `docs/INSTALL.md` next to it as `README.md`.
 
 The plugin starts no other process (no PowerShell, Python or other programs). The only
-files it uses are its BepInEx config, its saved skin tuning and an optional custom bank in
+files it uses are its BepInEx config, its saved skin tuning, paint maps, capsule changes and an optional custom bank in
 `BepInEx\StudioSoftBody-data\`, and the log of the last session, which it writes to
 `BepInEx\StudioSoftBody-logs\latest-session.log`.
 
@@ -169,7 +173,10 @@ files it uses are its BepInEx config, its saved skin tuning and an optional cust
 | `src/C2BreastSubdivision.cs`, `C2SkinSmooth.cs` | Finer breast skin and smooth dents |
 | `src/C2VolumeFit.cs` | Lays the small volume into a breast |
 | `src/C2SkinEdge.cs`, `C2SurfaceNormals.cs` | Skin around the simulated area, shading of the moved skin |
-| `src/C2GarmentFollow.cs` | Clothes following the skin |
+| `src/C2GarmentFollow.cs`, `C2ClothWall.cs` | Tops and bras following the skin, and the skin held under them |
+| `src/C2MaterialBrush.cs`, `C2PaintMap.cs`, `C2SoftMeshPaint.cs` | Paint mode |
+| `src/SBCapsuleEdits.cs`, `SBCapsuleGizmo.cs` | Changes to the collision shapes, and drawing them |
+| `src/SBBuild.cs` | Name and ids of the build; `/p:TestVer=true` makes one that loads next to the released plugin |
 | `src/C2NativeCollisionSnapshot.cs`, `C2BoneCapsules.cs`, `C2CharacterContactMeshes.cs`, `C2FastSdf.cs` | Contact world: items, other characters, mouths |
 | `src/C2BustColliderFilter.cs` | Takes hand and arm bone-physics colliders off her breast bones while enabled |
 | `src/C2ShapeEditorCompat.cs` | Keeps KKShapeEditor on the original mesh while the soft body shows its own |
@@ -240,8 +247,11 @@ The `.mesh` files are a body's bind vertices and triangles exported from the gam
 - Nipples sliding directly over each other can still jump slightly.
 - Very fast slides over the breast can still make small spots of skin jump.
 - Four fingers pressed over the nipple of a small breast can crease the skin.
-- Cloth more than 3.5 cm from the skin keeps its own shape.
-- Very hard presses on a tight bra can show small specks of skin between cloth vertices.
+- Only tops, bras and accessories worn on the chest follow the skin, and only within 3.5 cm of it.
+- Very hard presses on a tight top or bra can still show small spots of skin.
+- A bra can come through a top worn over it.
+- Detailed fingers work for male hands only for now.
+- Gravity (with *Simulate: Always*) makes almost no visible difference.
 
 ## License
 

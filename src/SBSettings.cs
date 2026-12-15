@@ -13,7 +13,7 @@ namespace StudioSoftBody
         ContactOnly, Separation, SeparationGap, SeparationStrength,
         OwnArms, HandsReach, SuctionOn, Suction, PropGrip,
         Garments, SmoothDents, SmallVolume, SkinDetail,
-        NippleHardness, BodyContact, HandContact, EnvironmentContact, DetailedFingers,
+        NippleHardness, BodyContact, HandContact, EnvironmentContact, DetailedFingers, DentSpread, NipplePull,
         Count
     }
 
@@ -33,7 +33,8 @@ namespace StudioSoftBody
             new SBField("own_arms", 0f, 1f, 1f), new SBField("hands_reach", 0f, 1f, 1f), new SBField("suction_on", 0f, 1f, 1f), new SBField("suction", 0f, 1f, .5f), new SBField("prop_grip", 0f, 1f, .1f),
             new SBField("garments", 0f, 1f, 1f), new SBField("smooth_dents", 0f, 1f, 1f), new SBField("small_volume", 0f, 1f, 1f), new SBField("skin_parts", 0f, 4f, 0f),
             new SBField("nipple_hardness", 0f, 1f, .5f),
-            new SBField("body_contact", 0f, 1f, 1f), new SBField("hand_contact", 0f, 1f, 1f), new SBField("environment_contact", 0f, 1f, 1f), new SBField("detailed_fingers", 0f, 1f, 0f)
+            new SBField("body_contact", 0f, 1f, 1f), new SBField("hand_contact", 0f, 1f, 1f), new SBField("environment_contact", 0f, 1f, 1f), new SBField("detailed_fingers", 0f, 1f, 0f),
+            new SBField("dent_spread", 0f, 1f, .5f), new SBField("nipple_pull", 0f, 1f, .3f)
         };
         internal static int Find(string key) { for (int i = 0; i < All.Length; ++i) if (All[i].Key == key) return i; return -1; }
     }

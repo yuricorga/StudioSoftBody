@@ -63,7 +63,6 @@ namespace StudioSoftBody
         }
         static long Quant(float x) { return (long)Math.Round(x * 1e5); }
 
-        internal int GroupCount { get { return rows.Length; } }
 
         // Re-applies the finger push to the first `count` rows of ids (nodes: their solver node).
         internal delegate void Projector(float[] output, int[] ids, int[] nodes, int count);

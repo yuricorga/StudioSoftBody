@@ -30,9 +30,11 @@ namespace StudioSoftBody
         protected override void OnSceneLoad(SceneOperationKind operation, ReadOnlyDictionary<int, ObjectCtrlInfo> loadedItems)
         {
             SBPlugin owner = SBPlugin.Instance; if (owner == null) return;
-            if (operation != SceneOperationKind.Import) owner.Store.Clear();
+            if (operation != SceneOperationKind.Import) { owner.Store.Clear(); if (owner.Brush != null) owner.Brush.Forget(); }
             if (operation == SceneOperationKind.Clear || loadedItems == null) return;
-            PluginData data = GetExtendedData(); if (data == null || data.data == null) return;
+            PluginData data = GetExtendedData();
+            if (data == null && SBBuild.Test) data = ExtendedSave.GetSceneExtendedDataById(SBBuild.ReleasedGuid);
+            if (data == null || data.data == null) return;
             foreach (KeyValuePair<int, ObjectCtrlInfo> row in loadedItems)
             {
                 object text; OCIChar actor = row.Value as OCIChar;

@@ -11,7 +11,7 @@ namespace StudioSoftBody
     // graph. Proxies exist only for queries: never leave them in physics steps.
     internal sealed class C2Environment : IDisposable
     {
-        private const float Skin = .025f, LocalRadius = 9f, GroundDot = .642788f;
+        private const float Skin = .025f, LocalRadius = 9f;
         private const int MaxProxies = 192, MaxMeshVertices = 65535;
         private sealed class ItemRecord
         {
@@ -19,7 +19,7 @@ namespace StudioSoftBody
             internal Transform Root;
             internal int Id, Seen, Sources, Contacts, Native, Proxies, Skinned;
             internal int Hidden, Helpers, Far, Unsupported, Capacity, Large, Failed;
-            internal bool Persistent, NearVisible, HasBounds;
+            internal bool Persistent, HasBounds;
             internal int VisibilityFrame = -1;
             internal bool VisibleNow;
             internal Bounds Bounds;
@@ -109,7 +109,6 @@ namespace StudioSoftBody
         private const int MaxSoftQueries = 128;
         private const double MaxSoftSeconds = .004;
         private const int MaxSoftRegions = 32, MaxSoftRegionCandidates = 256;
-        private readonly Bounds[] softSingleRegion = new Bounds[1];
         private readonly Collider[] softRegionCandidates = new Collider[MaxSoftRegions * MaxSoftRegionCandidates];
         private readonly float[] softRegionScores = new float[MaxSoftRegions * MaxSoftRegionCandidates];
         private readonly int[] softRegionCounts = new int[MaxSoftRegions];
@@ -152,7 +151,6 @@ namespace StudioSoftBody
         private const int MaxContactCharacters = 16;
 
         internal bool IsBuilding { get { return !disposed && (inventory.Count > 0 || itemIterator != null); } }
-        internal string LastNote { get; private set; }
         internal string ItemCoverageNote { get { return itemCoverage; } }
         internal int InventoryVersion { get { return completedGeneration; } }
         internal int GeometryRevision { get { return geometryRevision; } }
@@ -203,7 +201,6 @@ namespace StudioSoftBody
             measuredCharacters = new C2CharacterGeometry(actorRoot, RegisterMeasuredCharacter, RemoveMeasuredCharacter,
                 delegate { geometryRevision++; });
             nativeCharacters = new C2CharacterContactMeshes(owner);
-            LastNote = "Preparing nearby scene contacts";
         }
 
         internal void Tick(float dt, Vector3 position)
@@ -260,7 +257,7 @@ namespace StudioSoftBody
                     record.Seen = generation;
                     record.Sources = record.Contacts = record.Native = record.Proxies = record.Skinned = 0;
                     record.Hidden = record.Helpers = record.Far = record.Unsupported = record.Capacity = record.Large = record.Failed = 0;
-                    record.NearVisible = record.HasBounds = false;
+                    record.HasBounds = false;
                     record.Persistent = String.Equals(record.Root.gameObject.scene.name, "DontDestroyOnLoad", StringComparison.Ordinal);
                     itemRoots[record.Root.GetInstanceID()] = record;
                     inventory.Push(record.Root);
@@ -297,7 +294,6 @@ namespace StudioSoftBody
                 if (mesh == null) { if (owner != null) owner.Unsupported++; continue; }
                 if (owner != null)
                 {
-                    owner.NearVisible = true;
                     if (!owner.HasBounds) { owner.Bounds = renderer.bounds; owner.HasBounds = true; }
                     else owner.Bounds.Encapsulate(renderer.bounds);
                 }
@@ -788,15 +784,6 @@ namespace StudioSoftBody
             return true;
         }
 
-        // Broad phase only: bounds rank which actual skin samples to test.
-        // No bounds returned here are deformation evidence.
-        // Partial results are usable; false reports saturation/deferred work.
-        internal bool GatherSoftContactSurfaces(Bounds region, Collider[] output, out int count)
-        {
-            softSingleRegion[0] = region;
-            return GatherSoftContactSurfaces(softSingleRegion, 1, output, out count);
-        }
-
         // Query local anatomical AABBs rather than a clamped whole-body sphere:
         // head, feet and outstretched limbs retain their real query extent.
         // Candidate lists are merged one per region per round. Both the first
@@ -1030,7 +1017,6 @@ namespace StudioSoftBody
                 sweepFailed++;
                 if (item != null) UnityEngine.Object.Destroy(item);
                 if (baked != null) UnityEngine.Object.Destroy(baked);
-                LastNote = "Some scene meshes cannot provide physics contacts";
                 return false;
             }
         }
@@ -1308,7 +1294,6 @@ namespace StudioSoftBody
 
         // A bounded batch keeps the same validated query-only geometry enabled
         // for both hands. It is disabled again before any normal physics step.
-        internal void BeginContactQueries() { BeginContactQueries(false); }
         internal void BeginContactQueries(bool includeOwnHands)
         {
             BeginQueries();
@@ -1379,7 +1364,6 @@ namespace StudioSoftBody
             nextInventory = 0f; sweepStarted = false; initialInventoryComplete = false;
             skippedCapacity = skippedLarge = skippedFailed = sweepCapacity = sweepLarge = sweepFailed = 0;
             itemCoverage = "Workspace item inventory pending";
-            LastNote = "Preparing nearby scene contacts";
         }
 
         public void Dispose()

@@ -93,8 +93,7 @@ namespace StudioSoftBody
                 mesh.RefBoneIds[at]=w.boneIndex0;mesh.RefBoneIds[at+1]=w.boneIndex1;mesh.RefBoneIds[at+2]=w.boneIndex2;mesh.RefBoneIds[at+3]=w.boneIndex3;
                 mesh.RefBoneWeights[at]=w.weight0;mesh.RefBoneWeights[at+1]=w.weight1;mesh.RefBoneWeights[at+2]=w.weight2;mesh.RefBoneWeights[at+3]=w.weight3;
             }
-            mesh.RefSourceWorld=new float[layout.SourceCount*3];mesh.RefBoneMaps=new float[mesh.Matrices.Length*12];
-            mesh.RefAuthored=Pack(mesh.AuthoredBase);mesh.RefBlend=new float[count*3];mesh.RefCorrected=new float[count*3];
+            mesh.RefCorrected=new float[count*3];
             mesh.NormalStageA=new Vector3[count];mesh.NormalStageB=new Vector3[count];
         }
         // 0.02 mm in bind space: far below one texel or shading change.
@@ -103,7 +102,7 @@ namespace StudioSoftBody
         static Lease refMesh;
         static readonly float[] refDrift=new float[C2HostParallel.MaxChunks];
         static readonly bool[] refFail=new bool[C2HostParallel.MaxChunks];
-        static readonly C2HostParallel.RangeBody RefinedRows=delegate(int start,int end,int chunk)
+        static readonly C2WorkerPool.Body RefinedRows=delegate(int start,int end,int chunk)
         {
             Lease mesh=refMesh;int first=mesh.SourceVertices.Length;
             C2RefinedRenderLayout layout=mesh.Refinement;int[] tri=layout.SourceTriangles;float[] bary=layout.SourceBarycentric;

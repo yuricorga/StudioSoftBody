@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using StudioSoftBody;
@@ -39,7 +39,8 @@ static class FingerHarness
             if ((e = Environment.GetEnvironmentVariable("FACESALL")) != null) C2FastSoftSolver.FacesLastPassOnly = e != "1";
             if ((e = Environment.GetEnvironmentVariable("PREACH")) != null) C2FastSoftSolver.PrimitiveReach = float.Parse(e, ci);
             if ((e = Environment.GetEnvironmentVariable("ONESIDEDR")) != null) C2FastSoftSolver.OneSidedMaxRadius = float.Parse(e, ci);
-            Palm = Environment.GetEnvironmentVariable("PALM") == "1";
+            Palm = Environment.GetEnvironmentVariable("PALM") == "1"; int.TryParse(Environment.GetEnvironmentVariable("PALM"), out PalmKind);
+            Mesh = Environment.GetEnvironmentVariable("SDF") == "1";
         }
         regions = bank.SolverRegions();
         refs = new float[bank.NodeCount * 3];
@@ -82,6 +83,9 @@ static class FingerHarness
     static float Sq3(float[] a, float[] b, int i) { float x = a[i * 3] - b[i * 3], y = a[i * 3 + 1] - b[i * 3 + 1], z = a[i * 3 + 2] - b[i * 3 + 2]; return x * x + y * y + z * z; }
 
     // Hand: four fingers pointing down (-y), side by side along x, pressing toward -z.
+    // FIT=1: fingers as Studio fits them to the skin, thinner toward the tip and ending at it.
+    static readonly bool Fit = Environment.GetEnvironmentVariable("FIT") != null; static readonly float[] FitStart = Fits(0), FitEnd = Fits(3), FitLast = Fits(6); // FIT="start radii of the 3 bones, end radii, tip shortened by" in mm
+    static float[] Fits(int at) { string e = Environment.GetEnvironmentVariable("FIT"); if (e == null) return new float[3]; string[] p = (e.Length < 3 ? "9.6 6.7 5.2 6.4 5.6 4.4 4.4" : e).Split((char)32); float[] f = new float[3]; for (int i = 0; i < 3 && at + i < p.Length; ++i) f[i] = float.Parse(p[at + i], System.Globalization.CultureInfo.InvariantCulture) * .001f; return f; }
     static readonly float[] Lengths = { .032f, .022f, .016f }, Radii = { .0085f, .0065f, .005f };
 
     static int Run(string name, float depth, int pressFrames, float slideY, float oblique)
@@ -89,11 +93,12 @@ static class FingerHarness
         var p = new C2FastSoftParams { GoalFrequency = 1.8f, GoalDampingRatio = .55f, Support = .25f, CoreSupport = .5f, Elasticity = 2f,
             DampingRate = 4f, GravityScale = .67f, MaxDeviation = .16f, BulkFreedom = .95f, DeformationOnly = true, Separation = true, SeparationGap = .005f, SeparationStrength = 1f };
         var solver = new C2FastSoftSolver(regions, bank.NodeCount, false);
-        var c = new C2FastColliders();
+        var c = new C2FastColliders(); mc = Mesh ? new C2FastColliders() : c; prevPose = null;
         // Front of the left breast: its tip, then the hand centred 2 cm above it.
         var g = regions[0]; int tip = g.Offset; float best = float.MinValue;
         for (int i = 0; i < g.NodeCount; ++i) { int n = g.Offset + i; if (refs[n * 3 + 2] > best) { best = refs[n * 3 + 2]; tip = n; } }
         float cx = refs[tip * 3], cy = refs[tip * 3 + 1] + .02f;
+        { string e = Environment.GetEnvironmentVariable("SHIFT"); if (e != null) { string[] w = e.Split((char)32); cx += float.Parse(w[0]) * .001f; cy += float.Parse(w[1]) * .001f; } } // whole mm, the hand somewhere else
         // Surface z under the hand: the most forward node near each finger line.
         float surface = float.MinValue;
         for (int i = 0; i < g.NodeCount; ++i)
@@ -113,7 +118,7 @@ static class FingerHarness
         {
             float travel = frame < settle ? 0f : Math.Min(1f, (frame - settle + 1) / (float)pressFrames) * total;
             float slide = slideFrames > 0 ? Math.Max(0f, Math.Min(1f, (frame - settle - pressFrames) / (float)slideFrames)) * slideY : 0f;
-            c.Clear();
+            c.Clear(); mc.Clear();
             Hand(c, cx, cy + slide, surface + start, travel, dy, dz, slide);
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             solver.Step(refs, dt, p, c, false);
@@ -125,7 +130,7 @@ static class FingerHarness
             {
                 if (jitterNow == null || jitterNow.Length != rest.Length) { jitterNow = new float[rest.Length]; jitterPrev = new float[rest.Length]; }
                 bank.TryTransferInto(rest, refs, solver.Positions, jitterNow);
-                if (Environment.GetEnvironmentVariable("NOSKIN") == null) solver.ProjectSkinOnCapsules(jitterNow, skinIds, skinNodes, c, .00125f);
+                if (Environment.GetEnvironmentVariable("NOSKIN") == null) { solver.ProjectSkinOnCapsules(jitterNow, skinIds, skinNodes, c, .00125f); }
                 if (frame >= last - 40)
                     foreach (int id in skinIds)
                     {
@@ -134,6 +139,8 @@ static class FingerHarness
                         if (m > jitterMax) jitterMax = m;
                         if (m > .0005f) ++jitterCount;
                     }
+                if (Environment.GetEnvironmentVariable("JFRAMES") != null && frame >= last - 40)
+                { float fm = 0; foreach (int id in skinIds) { int q = id * 3; float mx = jitterNow[q] - jitterPrev[q], my = jitterNow[q + 1] - jitterPrev[q + 1], mz = jitterNow[q + 2] - jitterPrev[q + 2]; fm = Math.Max(fm, mx * mx + my * my + mz * mz); } Console.Write((1000 * Math.Sqrt(fm)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + (frame == last - 1 ? "\n" : " ")); }
                 float[] sw = jitterPrev; jitterPrev = jitterNow; jitterNow = sw;
                 // Nodes: the one that moves most, and where it is relative to the fingers.
                 float[] xs = solver.Positions;
@@ -146,11 +153,13 @@ static class FingerHarness
                         if (m > nodeJitter)
                         {
                             nodeJitter = m; float bestGap = 9; int bk = -1;
-                            for (int k = 0; k < c.CapsuleCount; ++k) { float gin = -Inside(c.Capsules, k, xs[nd * 3], xs[nd * 3 + 1], xs[nd * 3 + 2]); if (gin < bestGap) { bestGap = gin; bk = k; } }
+                            for (int k = 0; k < mc.CapsuleCount; ++k) { float gin = -Inside(mc.Capsules, k, xs[nd * 3], xs[nd * 3 + 1], xs[nd * 3 + 2]); if (gin < bestGap) { bestGap = gin; bk = k; } }
                             nodeJitterNote = string.Format("node {0} moved {1:F2} mm, nearest finger {2} seg {3} surface gap {4:F1} mm, rest-to-now {5:F1} mm, frame {6}",
                                 nd, m * 1000, bk / 3, bk % 3, bestGap * 1000, 1000 * (float)Math.Sqrt(Sq3(xs, refs, nd)), frame);
                         }
                     }
+                string tr = Environment.GetEnvironmentVariable("TRACE");
+                if (tr != null && frame >= last - 12) { int nd = int.Parse(tr); float mx = xs[nd * 3] - nodePrev[nd * 3], my = xs[nd * 3 + 1] - nodePrev[nd * 3 + 1], mz = xs[nd * 3 + 2] - nodePrev[nd * 3 + 2]; Console.WriteLine(string.Format("      frame {0}: node {1} moved {2:F2} {3:F2} {4:F2} mm, contacts {5}, substeps {6}", frame, nd, mx * 1000, my * 1000, mz * 1000, solver.LastContacts, solver.LastSubsteps)); }
                 Array.Copy(xs, nodePrev, xs.Length);
             }
         }
@@ -159,12 +168,12 @@ static class FingerHarness
         float[] output = new float[rest.Length];
         bank.TryTransferInto(rest, refs, solver.Positions, output);
         long s0 = System.Diagnostics.Stopwatch.GetTimestamp();
-        if (Environment.GetEnvironmentVariable("NOSKIN") == null) solver.ProjectSkinOnCapsules(output, skinIds, skinNodes, c, .00125f);
+        if (Environment.GetEnvironmentVariable("NOSKIN") == null) { solver.ProjectSkinOnCapsules(output, skinIds, skinNodes, c, .00125f); }
         double skinMs = (System.Diagnostics.Stopwatch.GetTimestamp() - s0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         // Coverage: from points on each finger axis, back toward the approach side.
-        for (int k = 0; k < c.CapsuleCount; ++k)
+        for (int k = 0; k < mc.CapsuleCount; ++k)
         {
-            int b = k * 7; float[] q = c.Capsules;
+            int b = k * 7; float[] q = mc.Capsules;
             for (int s = 0; s <= 4; ++s)
             {
                 float u = s / 4f;
@@ -183,10 +192,19 @@ static class FingerHarness
         foreach (int id in skinIds)
         {
             int a = id * 3;
-            for (int k = 0; k < c.CapsuleCount; ++k)
+            for (int k = 0; k < mc.CapsuleCount; ++k)
             {
-                float d = Inside(c.Capsules, k, output[a], output[a + 1], output[a + 2]);
+                float d = Inside(mc.Capsules, k, output[a], output[a + 1], output[a + 2]);
                 if (d > worstInside) worstInside = d;
+                if (d > .0015f && Environment.GetEnvironmentVariable("IDIAG") != null)
+                {
+                    int b = k * 7; float ax = mc.Capsules[b], ay = mc.Capsules[b + 1], az = mc.Capsules[b + 2], bx = mc.Capsules[b + 3], by = mc.Capsules[b + 4], bz = mc.Capsules[b + 5];
+                    float abx = bx - ax, aby = by - ay, abz = bz - az, ab2 = abx * abx + aby * aby + abz * abz; float u = ((output[a] - ax) * abx + (output[a + 1] - ay) * aby + (output[a + 2] - az) * abz) / ab2;
+                    string sd = "";
+                    for (int q = 0; q < c.SdfCount; ++q) { int pa = q * 12; float[] R = c.SdfPose; float rx = output[a] - R[pa + 9], ry = output[a + 1] - R[pa + 10], rz = output[a + 2] - R[pa + 11]; float dd, gx, gy, gz; bool okS = c.Sdfs[q].Sample(R[pa] * rx + R[pa + 3] * ry + R[pa + 6] * rz, R[pa + 1] * rx + R[pa + 4] * ry + R[pa + 7] * rz, R[pa + 2] * rx + R[pa + 5] * ry + R[pa + 8] * rz, out dd, out gx, out gy, out gz); if (okS && dd < .01f) sd += string.Format(" sdf{0}={1:F1}mm", q, dd * 1000); }
+                    Console.WriteLine(string.Format("      inside {0:F1} mm: finger {1} segment {2} along {3:F2};{4}", d * 1000, k / 3, k % 3, u, sd));
+                    int nodeOf = -1; for (int z = 0; z < skinIds.Length; ++z) if (skinIds[z] == id) nodeOf = skinNodes[z]; Console.WriteLine("      its node " + nodeOf);
+                }
             }
         }
         bool ok = covered == 0 && worstInside < .0015f;
@@ -200,10 +218,33 @@ static class FingerHarness
     // Fingers start `start` in front of the surface and move `travel` along (0, dy, dz).
     // PALM=1: a palm capsule above the fingers as Studio measures it (wrist to middle knuckle,
     // radius 16.5 mm, over the 12 mm finger limit), so a placed hand is tested whole.
-    static bool Palm;
+    static bool Palm; static int PalmKind;
+    // SDF=1: the fingers as meshes (detailed fingers: distance fields, one-sided hand contact) instead
+    // of capsules; the capsules are kept apart (mc) for the measurements only.
+    static bool Mesh; static C2FastColliders mc; static float[] prevPose; static C2FastSdf[] segSdf;
+    static C2FastSdf CapsuleSdf(float half, float r)
+    {
+        var v = new List<float>(); var t = new List<int>(); int lon = 16, lat = 6;
+        // rings: bottom cap, top cap; y from -half-r to half+r
+        var rings = new List<float[]>(); // y, radius
+        for (int i = 0; i <= lat; ++i) { double a = -Math.PI / 2 + Math.PI / 2 * i / lat; rings.Add(new[] { (float)(-half + r * Math.Sin(a)), (float)(r * Math.Cos(a)) }); }
+        for (int i = 0; i <= lat; ++i) { double a = Math.PI / 2 * i / lat; rings.Add(new[] { (float)(half + r * Math.Sin(a)), (float)(r * Math.Cos(a)) }); }
+        for (int i = 0; i < rings.Count; ++i) for (int j = 0; j < lon; ++j) { double a = 2 * Math.PI * j / lon; v.Add((float)(rings[i][1] * Math.Cos(a))); v.Add(rings[i][0]); v.Add((float)(rings[i][1] * Math.Sin(a))); }
+        for (int i = 0; i + 1 < rings.Count; ++i) for (int j = 0; j < lon; ++j)
+        { int a = i * lon + j, b = i * lon + (j + 1) % lon, cc = (i + 1) * lon + j, d = (i + 1) * lon + (j + 1) % lon; t.Add(a); t.Add(cc); t.Add(b); t.Add(b); t.Add(cc); t.Add(d); }
+        return C2FastSdf.Build(v.ToArray(), t.ToArray(), .006f, .0012f, false);
+    }
 
     static void Hand(C2FastColliders c, float cx, float cy, float z0, float travel, float dy, float dz, float slide)
     {
+        // PALM=2: the man's palm as measured before 0.4.12 (a round one, knuckle height); PALM=3: the flat one
+        // fitted to his skin; PALM=4: that one 12 mm thick at most, so it acts one-sided like a finger.
+        if (PalmKind > 1)
+        {
+            float y = cy + travel * dy, z = z0 + travel * dz;
+            if (PalmKind == 2) c.AddCapsule(cx, y + .061f, z + .0048f, cx, y, z + .0048f, .0165f);
+            else { float w = PalmKind == 4 ? .012f : .0151f; c.AddCapsule(cx - .0031f, y + .061f, z - .0015f - (.0151f - w), cx + .0046f, y + .0042f, z - .0016f, w, .0093f); c.Widen(1, 0, 0, .0138f, .0251f); }
+        }
         if (Palm) { float y = cy + travel * dy, z = z0 + travel * dz + .008f; c.AddCapsule(cx, y + .08f, z, cx, y + .005f, z, .0165f); }
         for (int f = 0; f < 4; ++f)
         {
@@ -212,7 +253,16 @@ static class FingerHarness
             for (int s = 0; s < 3; ++s)
             {
                 float y1 = y - Lengths[s];
-                c.AddCapsule(x, y, z, x, y1, z, Radii[s]);
+                if (Fit) mc.AddCapsule(x, y, z, x, s == 2 ? y1 + FitLast[0] : y1, z, FitStart[s], FitEnd[s]); else mc.AddCapsule(x, y, z, x, y1, z, Radii[s]);
+                if (Mesh)
+                {
+                    if (segSdf == null) { segSdf = new C2FastSdf[3]; for (int q = 0; q < 3; ++q) segSdf[q] = CapsuleSdf(Lengths[q] / 2, Radii[q]); }
+                    int idx = f * 3 + s; if (prevPose == null) prevPose = new float[12 * 12];
+                    float[] rot = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }; float my = (y + y1) / 2;
+                    float[] start = null; if (prevPose[idx * 12 + 4] == 1f) { start = new float[12]; Array.Copy(prevPose, idx * 12, start, 0, 12); }
+                    c.AddSdf(segSdf[s], rot, x, my, z, start, true);
+                    Array.Copy(rot, 0, prevPose, idx * 12, 9); prevPose[idx * 12 + 9] = x; prevPose[idx * 12 + 10] = my; prevPose[idx * 12 + 11] = z;
+                }
                 y = y1;
             }
         }
@@ -225,8 +275,9 @@ static class FingerHarness
         float apx = px - q[b], apy = py - q[b + 1], apz = pz - q[b + 2];
         float ab2 = abx * abx + aby * aby + abz * abz;
         float u = ab2 > 1e-12f ? (apx * abx + apy * aby + apz * abz) / ab2 : 0f; u = u < 0 ? 0 : u > 1 ? 1 : u;
+        float r = q[b + 6]; if (Fit) r = C2FastColliders.Taper(abx, aby, abz, apx, apy, apz, r, FitEnd[k % 3], out u);
         float dx = apx - abx * u, dy = apy - aby * u, dz = apz - abz * u;
-        return q[b + 6] - (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        return r - (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
     }
 
     // First skin hit along the ray within maxT, or -1.

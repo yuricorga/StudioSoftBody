@@ -18,9 +18,9 @@ namespace StudioSoftBody
         // Only background bank registration and the background file writer use
         // this lease. UI memory access never waits for a filesystem operation.
         static readonly object bankCommitGate=new object();
-        static readonly string dataFolder=Path.GetFullPath(Path.Combine(BepInEx.Paths.GameRootPath,"BepInEx/StudioSoftBody-data/skin-authoring"));
-        static bool ready,workerScheduled,loadPending,dirty;
-        static int nodeCount;
+        static readonly string dataFolder=Path.GetFullPath(Path.Combine(BepInEx.Paths.GameRootPath,SBBuild.Data+"/skin-authoring"));
+        static volatile bool ready; static bool workerScheduled,loadPending,dirty;
+        static volatile int nodeCount;
         static float dampingRate=18f,elasticity=1f,defaultDamping=18f,defaultElasticity=1f;
         static float gravityScale=1f,supportStrength=1f,defaultGravityScale=1f,defaultSupportStrength=1f;
         static float coreSupport=1f,defaultCoreSupport=1f;
@@ -34,11 +34,11 @@ namespace StudioSoftBody
 
         internal static string CustomBankPath { get { return Path.Combine(dataFolder,"active.c2bank"); } }
         internal static string ProfilePath { get { return Path.Combine(dataFolder,"active.materials.json"); } }
-        internal static bool Ready { get { lock(gate)return ready; } }
-        internal static int NodeCount { get { lock(gate)return nodeCount; } }
+        internal static bool Ready { get { return ready; } }
+        internal static int NodeCount { get { return nodeCount; } }
         // Increments on every live change (sliders, paint, reload).
-        internal static long Mutation { get { lock(gate)return mutation; } }
-        internal static string Status { get { lock(gate)return status; } }
+        internal static long Mutation { get { return System.Threading.Interlocked.Read(ref mutation); } }
+        internal static string Status { get { return status; } }
         internal static bool SeparationEnabled {get{lock(gate)return separationEnabled;}set{lock(gate){if(value==separationEnabled)return;separationEnabled=value;if(!ready)defaultSeparationEnabled=value;Changed();}}}
         internal static float SeparationGap {get{lock(gate)return separationGap;}set{lock(gate){float v=Bound(value,.0005f,.005f,separationGap);if(v==separationGap)return;separationGap=v;if(!ready)defaultSeparationGap=v;Changed();}}}
         internal static float SeparationStrength {get{lock(gate)return separationStrength;}set{lock(gate){float v=Bound(value,0f,1f,separationStrength);if(v==separationStrength)return;separationStrength=v;if(!ready)defaultSeparationStrength=v;Changed();}}}
@@ -118,41 +118,21 @@ namespace StudioSoftBody
         internal static float[] CopyWeights(bool elastic)
         { lock(gate){float[] values=elastic?elasticityWeights:dampingWeights;return values==null?new float[0]:(float[])values.Clone();} }
 
-        internal static void Paint(int[] ids,float[] falloff,float target,float strength,bool elastic)
+        // A whole painted map in place of the shared one. The caller gives the array away.
+        internal static void Replace(bool elastic,float[] map)
         {
-            if(ids==null||falloff==null||ids.Length!=falloff.Length||ids.Length>MaxNodes)return;
             lock(gate)
             {
-                if(!ready)return;
-                float[] values=elastic?elasticityWeights:dampingWeights;
-                target=Bound(target,elastic?.1f:0f,elastic?2f:1f,1f);strength=Bound(strength,0f,1f,0f);
-                if(Blend(values,ids,falloff,target,strength))Changed();
+                if(!ready||map==null||map.Length!=nodeCount)return;
+                for(int i=0;i<map.Length;i++)map[i]=Bound(map[i],elastic?.1f:0f,elastic?2f:1f,1f);
+                if(elastic)elasticityWeights=map;else dampingWeights=map;Changed();
             }
         }
-        static bool Blend(float[] values,int[] ids,float[] falloff,float target,float strength)
+        // The map that came with the plugin; null when it was not made for this volume.
+        internal static float[] Shipped(bool elastic)
         {
-            bool changed=false;
-            for(int i=0;i<ids.Length;i++)
-            {
-                int id=ids[i];if(id<0||id>=values.Length)continue;
-                float amount=strength*Bound(falloff[i],0f,1f,0f);
-                float value=values[id]+(target-values[id])*amount;
-                if(value==values[id])continue;values[id]=value;changed=true;
-            }
-            return changed;
-        }
-        // The same on a character's own map, which starts as a copy of the shared one.
-        internal static void Paint(SBCharacter character,int[] ids,float[] falloff,float target,float strength,bool elastic)
-        {
-            if(!Ready||ids==null||falloff==null||ids.Length!=falloff.Length)return;
-            float[] own=character.Map(elastic),map=own!=null?(float[])own.Clone():CopyWeights(elastic);
-            if(Blend(map,ids,falloff,Bound(target,elastic?.1f:0f,elastic?2f:1f,1f),Bound(strength,0f,1f,0f)))character.SetMap(elastic,map);
-        }
-        internal static void Fill(SBCharacter character,float value,bool elastic)
-        {
-            int count=NodeCount;if(!Ready||count==0)return;
-            float[] map=new float[count];value=Bound(value,elastic?.1f:0f,elastic?2f:1f,1f);
-            for(int i=0;i<count;i++)map[i]=value;character.SetMap(elastic,map);
+            Snapshot now;lock(gate){if(!ready)return null;now=Capture();}
+            try{Snapshot made=ReadDefault(now);return made==null?null:elastic?made.ElasticityWeights:made.DampingWeights;}catch(Exception){return null;}
         }
         // The sliders' values saved by 0.4.8 and before (or shipped, when nothing was saved), to
         // move them into the config once. Null when there are none for the current response.
@@ -172,18 +152,6 @@ namespace StudioSoftBody
                 float model;return found.TryGetValue("response_model",out model)&&model>=ResponseModel?found:null;
             }
             catch(Exception){return null;}
-        }
-
-        internal static void Fill(float value,bool elastic)
-        {
-            lock(gate)
-            {
-                if(!ready)return;
-                float[] values=elastic?elasticityWeights:dampingWeights;
-                value=Bound(value,elastic?.1f:0f,elastic?2f:1f,1f);bool changed=false;
-                for(int i=0;i<values.Length;i++)if(values[i]!=value){values[i]=value;changed=true;}
-                if(changed)Changed();
-            }
         }
 
         internal static void Save()

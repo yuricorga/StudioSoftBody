@@ -1,7 +1,6 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Reflection;
 using BepInEx;
 using BepInEx.Bootstrap;
 using BepInEx.Configuration;
@@ -12,19 +11,20 @@ using UnityEngine;
 
 namespace StudioSoftBody
 {
-    [BepInPlugin(Guid,"Studio Soft Body",Version)]
+    [BepInPlugin(Guid,SBBuild.Name,Version)]
     [BepInProcess("CharaStudio")]
     [BepInDependency("marco.kkapi")]
     [BepInDependency("com.bepis.bepinex.extendedsave")]
     [DefaultExecutionOrder(21000)]
     public sealed class SBPlugin : BaseUnityPlugin
     {
-        public const string Guid="org.codex.koikatsu.studiosoftbody",Version="0.4.11";
+        public const string Guid=SBBuild.Guid,Version="0.4.12";
         internal static SBPlugin Instance;
         // Main thread only.
         internal static void LogInfo(string message){SBPlugin p=Instance;if(p!=null){p.Logger.LogInfo(message);p.Note(message);}}
         internal static void LogWarning(string message){SBPlugin p=Instance;if(p!=null){p.Logger.LogWarning(message);p.Note(message);}}
-        ConfigEntry<KeyboardShortcut> shortcut;
+        ConfigEntry<KeyboardShortcut> shortcut,paintUndo,paintRedo;
+        ConfigEntry<KeyCode> paintSize,paintStrength,paintSwap;
         ConfigEntry<bool> diagnosticMode,diagnosticMesh,diagnosticPins,diagnosticColliders,diagnosticHide,jellyLayer;
         ConfigEntry<bool> softVolume;
         // Global settings are config entries; a character's own ones are kept here and in the scene.
@@ -41,7 +41,6 @@ namespace StudioSoftBody
         C2Environment world;
         C2MaterialBrush materialBrush;
         OCIChar actor;
-        Transform actorRoot;
         sealed class ActiveBody
         {
             internal OCIChar Actor;
@@ -57,13 +56,15 @@ namespace StudioSoftBody
         long nextCohort,lastPublishedCohort;
         long sceneHostFrames,sceneHostTicks,sceneHostPeakTicks;
         string cohortStatus="No active simulation";
-        bool diagnosticPaused,paintMode,paintElasticity,closed;
+        bool diagnosticPaused,paintMode,closed;
         int diagnosticStepRequest;
-        float paintRadius=.04f,paintTarget=.5f,paintStrength=3f;
         string status="Select a character in the Studio workspace, then enable it.",authoringStatus="";
         StreamWriter sessionLog;
         float nextLog,nextRecoveryLog;
         internal bool BlocksPointer {get{return isActiveAndEnabled&&(PaintMode||panel!=null&&panel.PointerBlocked);}}
+        // While painting, the camera keeps every button but a press on the breast, and the wheel without Ctrl or Shift.
+        bool BlocksCamera {get{return isActiveAndEnabled&&(PaintMode&&materialBrush!=null&&materialBrush.Holds||panel!=null&&panel.PointerBlocked);}}
+        bool BlocksWheel {get{return isActiveAndEnabled&&(PaintMode&&C2MaterialBrush.WheelKeys||panel!=null&&panel.PointerBlocked);}}
         internal bool BlocksKeyboard {get{return isActiveAndEnabled&&(PaintMode||panel!=null&&panel.KeyboardBlocked);}}
         internal bool IsActive {get{return bodies.Count>0;}}
         internal int ActiveCount {get{return bodies.Count;}}
@@ -130,22 +131,15 @@ namespace StudioSoftBody
             set
             {
                 paintMode=value&&IsActive&&SBInputGuard.Ready;
-                if(paintMode){DiagnosticMode=true;DiagnosticShowMesh=true;}
-                else if(materialBrush!=null)materialBrush.Tick(null,false,false,paintRadius,paintTarget,paintStrength,true,null);
+                if(!paintMode&&materialBrush!=null)materialBrush.Tick(null,false,true,true,null);
             }
         }
-        internal bool PaintElasticity {get{return paintElasticity;}set{paintElasticity=value;paintTarget=value?1f:.5f;}}
-        internal float PaintRadius {get{return paintRadius;}set{paintRadius=Mathf.Clamp(value,.005f,.15f);}}
-        internal float PaintTarget {get{return paintTarget;}set{paintTarget=Mathf.Clamp(value,paintElasticity?.1f:0f,paintElasticity?2f:1f);}}
+        internal C2MaterialBrush Brush {get{return materialBrush;}}
         internal string MaterialLine {get{return C2MaterialProfile.Status+(String.IsNullOrEmpty(authoringStatus)?"":"; "+authoringStatus);}}
-        internal string PaintLine {get{return (IsActive&&materialBrush!=null?materialBrush.Status:"Enable a character before painting.")+
-            (String.IsNullOrEmpty(authoringStatus)?"":" "+authoringStatus);}}
         internal string DiagnosticLine {get{return (contact==null?"Enable a character to inspect the simulation.":contact.DiagnosticLine);}}
         internal string SkinSummary {get{return contact==null?"Prepared bank coverage: breasts. Other body regions are not validated.":contact.Summary;}}
         // The character the brush paints for (its own map), or null for the shared map.
         internal OCIChar PaintFor;
-        internal void FillPaint()
-        {if(!IsActive)return;if(PaintFor!=null)C2MaterialProfile.Fill(Store.Edit(PaintFor),paintTarget,paintElasticity);else C2MaterialProfile.Fill(paintTarget,paintElasticity);}
         internal void SavePaint(){C2MaterialProfile.Save();}
         internal void DiagnosticStep(){if(DiagnosticMode&&diagnosticPaused&&diagnosticStepRequest<int.MaxValue)diagnosticStepRequest++;}
         internal void RestartInspection(){if(IsActive)RebuildCurrent("Scene simulation restarted together.");}
@@ -157,10 +151,10 @@ namespace StudioSoftBody
         }
         void Awake()
         {
-            Instance=this;
+            Instance=this;gameObject.AddComponent<SBCapsuleGizmo>();
             try
             {
-                string folder=Path.Combine(Paths.GameRootPath,"BepInEx/StudioSoftBody-logs");
+                string folder=Path.Combine(Paths.GameRootPath,SBBuild.Logs);
                 Directory.CreateDirectory(folder);
                 sessionLog=new StreamWriter(Path.Combine(folder,"latest-session.log"),false);
                 sessionLog.AutoFlush=true;Note("Studio Soft Body "+Version+" starting; independent mesh ownership.");
@@ -184,7 +178,7 @@ namespace StudioSoftBody
             Global(SB.SuctionOn,Config.Bind("Solver","Mouth suction on",true,"A mouth on the breast gently draws the skin in front of the lips into it (sucking). Off: the mouth only touches. Applies immediately."));
             Global(SB.Suction,Config.Bind("Solver","Mouth suction strength",.5f,new ConfigDescription("How strongly the mouth draws the skin in, when mouth suction is on. Applies immediately.",new AcceptableValueRange<float>(0f,1f))));
             Global(SB.OwnArms,Config.Bind("Solver","Her own arms touch her breasts",true,"The character's forearms and upper arms (below the shoulder) press the breasts like the hands do: arms squeezing them together, a forearm resting across or under them. Off: only hands and fingers touch them. Applies immediately."));
-            Global(SB.Garments,Config.Bind("Solver","Clothes follow the skin",true,"Her own tops, bras and other clothes over the breasts move with the soft skin: a press dents the top, a squeeze squeezes it. Cloth more than 3.5 cm from the skin is left as it is. Off: clothes keep their native shape. Applies immediately."));
+            Global(SB.Garments,Config.Bind("Solver","Clothes follow the skin",true,"The top, the bra and accessories worn on the chest move with the soft skin and stay over it: the breasts do not come out through them. Gloves, sleeves and other clothes do not. Cloth more than 3.5 cm from the skin is left as it is. Off: clothes keep their native shape. Applies immediately."));
             Global(SB.ContactOnly,Config.Bind("Solver","Simulate only on contact",true,"Rest mode: the soft body runs only while something touches the breasts (her hands, another character, an item or a surface). Otherwise nothing is captured or simulated and the native breast (and any bone physics plugin) is shown. While touching it only deforms: no extra sag, sway or jiggle from her own movement. Applies immediately."));
             Global(SB.PropGrip,Config.Bind("Solver","Prop grip under pressure",.1f,new ConfigDescription("How strongly firmly pressed skin sticks to a Studio item (0 to 1). Higher: a hard push carries the breast along instead of slipping into it, but rubbing drags the skin more. Light touches always slide. Applies immediately.",new AcceptableValueRange<float>(0f,1f))));
             Global(SB.HandsReach,Config.Bind("Solver","Hands reach the breasts",true,"Takes hand and arm colliders (for example from KK_Colliders) off the breast bones of enabled characters, so hands are not pushed away before they touch the skin. The soft body handles hands like any other contact. Restored when the character is disabled. Applies immediately."));
@@ -192,6 +186,11 @@ namespace StudioSoftBody
             Global(SB.SmallVolume,Config.Bind("Solver","Small breast volume",true,"Characters with small breasts (under about 1.1 litres each) are simulated with a lighter volume made for that size. It keeps its shape better, folds less when bouncing and takes about half the solver time. Their base feel is also firmer to match; the sliders still work on top. Large breasts are not affected. Applies immediately."));
             Global(SB.SmoothDents,Config.Bind("Solver","Smooth dents",true,"Evens out the skin around a pressing hand, so it wraps each finger in a rounded dent instead of spikes and sharp facets, and keeps a pressed or lifted breast from folding into sharp ridges. Applies immediately."));
             shortcut=Config.Bind("Interface","Panel shortcut",new KeyboardShortcut(KeyCode.F9),"Show or hide the independent Studio Soft Body panel.");
+            paintSize=Config.Bind("Paint keys","Brush size key",KeyCode.LeftControl,"Hold it and turn the mouse wheel to change the brush size while painting. A left key also accepts its right twin (Left Control: either Ctrl).");
+            paintStrength=Config.Bind("Paint keys","Brush strength key",KeyCode.LeftShift,"Hold it and turn the mouse wheel to change the brush strength while painting. A left key also accepts its right twin.");
+            paintSwap=Config.Bind("Paint keys","Swap Softer and Firmer key",KeyCode.LeftAlt,"Hold it while painting to use Firmer instead of Softer and the other way round. A left key also accepts its right twin.");
+            paintUndo=Config.Bind("Paint keys","Undo",new KeyboardShortcut(KeyCode.Z,KeyCode.LeftControl),"Undoes the last paint stroke while Paint is on.");
+            paintRedo=Config.Bind("Paint keys","Redo",new KeyboardShortcut(KeyCode.Y,KeyCode.LeftControl),"Redoes the last undone paint stroke while Paint is on.");
             panelOpacity=Config.Bind("Interface","Panel opacity",1f,new ConfigDescription("How solid the panel's background is: 1 is solid, lower lets the scene show through. Text stays readable.",new AcceptableValueRange<float>(.2f,1f)));
             panelDescriptions=Config.Bind("Interface","Show descriptions",false,"Print each setting's help under it in the panel. Off: hover a setting's name to read it.");
             diagnosticMode=Config.Bind("Inspection","Enabled",true,"Inspect the native solver with pause, step and geometry overlays.");
@@ -212,6 +211,8 @@ namespace StudioSoftBody
             Global(SB.EnvironmentContact,Config.Bind("Collisions","Environment collisions",true,"Studio items and scenery touch the breasts. Off: they pass through. Each character can override it in the panel. Applies immediately."));
             Global(SB.DetailedFingers,Config.Bind("Collisions","Detailed fingers",false,"Fingers touch with their real mesh shape instead of simple capsules, and the skin comes up between and around them. Works on the plain body mesh; Skin detail x2 or x4 makes the edges sharper. Other characters' hands only; palms stay simple. Costs more. Each character can override it in the panel. Applies immediately."));
             Global(SB.NippleHardness,Config.Bind("Skin response","Nipple hardness",.5f,new ConfigDescription("How firm the nipples are under a finger (0 to 1). 0: they flatten to about 60% of their height; 1: they hardly flatten and press into the breast instead. The areola stays as soft as the breast. Studio's own Nipple Stiffness still sets how erect they are. Applies immediately.",new AcceptableValueRange<float>(0f,1f))));
+            Global(SB.DentSpread,Config.Bind("Skin response","Dent spread",.5f,new ConfigDescription("How far the skin around a press is pulled in with it (0 to 1). 0: a sharp mark where the finger touches. Each character can override it.",new AcceptableValueRange<float>(0f,1f))));
+            Global(SB.NipplePull,Config.Bind("Skin response","Nipple pull",.3f,new ConfigDescription("How much skin around a nipple goes in with it when it is pushed into the breast (0 to 1). 1: as before 0.4.12. Each character can override it.",new AcceptableValueRange<float>(0f,1f))));
             Global(SB.Frequency,Config.Bind("Wiggle","Spring return",1.8f,"Inertial support spring frequency in hertz."));
             Global(SB.Settling,Config.Bind("Wiggle","Settling ratio",.55f,"Inertial support spring damping ratio."));
             Global(SB.Limit,Config.Bind("Wiggle","Surface deformation",.08f,"Maximum deformation relative to the native reference in metres."));
@@ -238,7 +239,7 @@ namespace StudioSoftBody
             StudioSaveLoadApi.RegisterExtraBehaviour<SBSceneData>(Guid);
             panel=SBPanel.Create(this);
             materialBrush=gameObject.AddComponent<C2MaterialBrush>();
-            SBInputGuard.Install(delegate{return BlocksPointer;},delegate{return BlocksKeyboard;},Logger);
+            SBInputGuard.Install(delegate{return BlocksPointer;},delegate{return BlocksKeyboard;},Logger,null,delegate{return BlocksCamera;},delegate{return BlocksWheel;});
             if(!SBInputGuard.Ready)status=SBInputGuard.Status;
             Note(SBInputGuard.Status);
         }
@@ -258,9 +259,14 @@ namespace StudioSoftBody
         void Update()
         {
             if(closed)return;
+            SBCapsuleEdits.Flush(false);
+            for(int i=bodies.Count-1;SBBuild.Test&&i>=0;--i)if(SBBuild.ReleasedRuns(bodies[i].Actor))
+            {string who=Name(bodies[i].Actor);DisableCharacter(bodies[i].Actor);status="Turned off for "+who+": the released version was turned on.";Note(status);break;}
             C2CharacterContactMeshes.InspectAll=diagnosticMode.Value&&diagnosticColliders.Value;
             // Raw reading keeps our own configured toggle usable while the panel
             // isolates other BepInEx shortcut queries.
+            C2MaterialBrush.SizeKey=paintSize.Value;C2MaterialBrush.StrengthKey=paintStrength.Value;C2MaterialBrush.SwapKey=paintSwap.Value;
+            C2MaterialBrush.UndoKeys=paintUndo.Value;C2MaterialBrush.RedoKeys=paintRedo.Value;
             KeyboardShortcut key=shortcut.Value;
             bool pressed=key.MainKey!=KeyCode.None&&Input.GetKeyDown(key.MainKey);
             if(pressed)foreach(KeyCode modifier in key.Modifiers)if(!Input.GetKey(modifier)){pressed=false;break;}
@@ -362,7 +368,7 @@ namespace StudioSoftBody
                     "Displayed complete frame "+lastPublishedCohort;
                 foreach(ActiveBody body in bodies)body.Contact.FinishGlobalFrame();
                 C2AllocProfile.Add(C2AllocProfile.Finish,ref am);
-                if(materialBrush!=null)materialBrush.Tick(contact.InspectionFrame,paintMode,paintElasticity,paintRadius,paintTarget,paintStrength,panel!=null&&panel.PointerBlocked,PaintFor==null?null:Store.Edit(PaintFor));
+                if(materialBrush!=null)materialBrush.Tick(contact,paintMode,panel!=null&&panel.PointerBlocked,panel!=null&&panel.TextEntryActive,PaintFor==null?null:Store.Edit(PaintFor));
                 if(Time.unscaledTime>=nextLog)
                 {
                     nextLog=Time.unscaledTime+10f;
@@ -407,6 +413,7 @@ namespace StudioSoftBody
             if(selected==null||selected.charInfo==null||!CharacterLive(selected,selected.charInfo.transform))
             {status="Select a live character in the Studio workspace first.";return false;}
             if(IsCharacterActive(selected)){FocusCharacter(selected);return true;}
+            if(SBBuild.ReleasedRuns(selected)){status="The released version is on for "+Name(selected)+". Turn it off there first.";Note(status);return false;}
             if(bodies.Count>=2){status="Two active characters maximum. Disable a character before adding another.";return false;}
             try
             {
@@ -425,9 +432,8 @@ namespace StudioSoftBody
         internal void DisableCharacter(string reason)
         {
             paintMode=false;
-            if(materialBrush!=null)materialBrush.Tick(null,false,false,paintRadius,paintTarget,paintStrength,true,null);
-            
-            contact=null;world=null;actor=null;actorRoot=null;diagnosticPaused=false;diagnosticStepRequest=0;
+            if(materialBrush!=null)materialBrush.Tick(null,false,true,true,null);
+            contact=null;world=null;actor=null;diagnosticPaused=false;diagnosticStepRequest=0;
             DisposeBodies();
             status=reason;
             Note(reason);
@@ -441,7 +447,7 @@ namespace StudioSoftBody
                 {
                     if(!ReferenceEquals(actor,value))
                     {
-                        PaintMode=false;actor=body.Actor;actorRoot=body.Root;world=body.World;contact=body.Contact;
+                        PaintMode=false;actor=body.Actor;world=body.World;contact=body.Contact;
                     }
                     return true;
                 }
@@ -469,7 +475,7 @@ namespace StudioSoftBody
         }
         void RebuildBodies(List<OCIChar> requested,OCIChar focus)
         {
-            PaintMode=false;contact=null;world=null;actor=null;actorRoot=null;
+            PaintMode=false;contact=null;world=null;actor=null;
             DisposeBodies();lastPublishedCohort=0;cohortStatus="Preparing both characters together";
             if(requested.Count>2)throw new InvalidOperationException("Two active characters maximum");
             string[] keys=new string[requested.Count];
@@ -481,8 +487,7 @@ namespace StudioSoftBody
                 ActiveBody body=new ActiveBody {Actor=value,Root=root,ActorId=CharacterId(value),Slot=i};bodies.Add(body);
                 body.BustColliders=new C2BustColliderFilter(root);
                 body.World=new C2Environment(value);
-                Transform guide=value.guideObject==null?root:value.guideObject.transformTarget;
-                body.Contact=new C2SkinContact(value,root,guide,null,0f);
+                body.Contact=new C2SkinContact(value,root);
                 body.Contact.Settings=Store.Resolve(value,requested.Count<2||multiBreastCollision);body.Detail=Detail(body.Contact.Settings);
                 body.Contact.SetBackendFactory(C2NativeRuntime.CreateFactory(body.Detail));
                 body.Contact.SetEnvironment(body.World);ConfigureContact(body.Contact,ReferenceEquals(value,focus));
@@ -571,9 +576,9 @@ namespace StudioSoftBody
         static string Escape(string value){return (value??"").Replace("\\","\\\\").Replace("\"","\\\"").Replace("\r"," ").Replace("\n"," ");}
         void OnDisable(){if(panel!=null)panel.SetOwnerEnabled(false);if(!closed)DisableCharacter("Studio Soft Body disabled; original meshes restored.");}
         void OnEnable(){if(panel!=null)panel.SetOwnerEnabled(true);}
-        void OnApplicationFocus(bool focused){if(!focused)PaintMode=false;}
         void OnDestroy()
         {
+            SBCapsuleEdits.Flush(true);
             if(closed)return;closed=true;DisableCharacter("Studio Soft Body closed.");SBInputGuard.Dispose();C2ShapeEditorCompat.Dispose();C2JellyCompat.Dispose();
             if(panel!=null){panel.Dispose();panel=null;}if(Instance==this)Instance=null;
             C2MaterialProfile.Save();

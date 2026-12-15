@@ -120,6 +120,20 @@ namespace StudioSoftBody
             s.Ready = Lay(s, q); s.Fitted = q;
         }
 
+        // This frame's rib cage for a thread that reads it while Follow moves on (Above and Hold only). into: an earlier copy, or null.
+        internal C2RibCage CopyInto(C2RibCage into)
+        {
+            if (into == null || into.sides.Length != sides.Length) { into = new C2RibCage { sides = new Side[sides.Length] }; for (int i = 0; i < sides.Length; ++i) into.sides[i] = new Side(); }
+            for (int i = 0; i < sides.Length; ++i)
+            {
+                Side a = sides[i], b = into.sides[i]; b.From = a.From; b.To = a.To; b.Ready = a.Ready;
+                b.Cx = a.Cx; b.Cy = a.Cy; b.Cz = a.Cz; b.Ox = a.Ox; b.Oy = a.Oy; b.Oz = a.Oz; b.Ux = a.Ux; b.Uy = a.Uy; b.Uz = a.Uz; b.Wx = a.Wx; b.Wy = a.Wy; b.Wz = a.Wz;
+                b.U0 = a.U0; b.W0 = a.W0; b.U1 = a.U1; b.W1 = a.W1; b.Nu = a.Nu; b.Nw = a.Nw;
+                int n = Math.Min(a.H.Length, a.Nu * a.Nw); if (b.H.Length < n) b.H = new float[a.H.Length]; Array.Copy(a.H, b.H, n);
+            }
+            return into;
+        }
+
         static double Bend(double r2) { return r2 > 1e-16 ? .5 * r2 * Math.Log(r2) : 0; }
         static bool Lay(Side s, float[] q)
         {

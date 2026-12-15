@@ -131,7 +131,6 @@ namespace StudioSoftBody
         int Group(int row) { return row >= 0 && row < groupOfRow.Length ? groupOfRow[row] : -1; }
         static void Edge(HashSet<long> s, int a, int c) { if (a > c) { int t = a; a = c; c = t; } s.Add(((long)a << 32) | (uint)c); }
 
-        internal int GroupCount { get { return n; } }
         internal void Reset() { Array.Clear(kept, 0, n * 3); }
 
         // output: render rows (world), the tissue's result in, the fitted skin out. native: the same

@@ -24,9 +24,8 @@ namespace StudioSoftBody
         }
         private readonly Region[] regions;
         private readonly int[] diagnosticTriangles, diagnosticPins, diagnosticNodeTriangle;
-        internal readonly int NodeCount, SourceVertexCount, SourceTriangleIndexCount, Substeps, Iterations;
+        internal readonly int NodeCount, SourceVertexCount, Substeps, Iterations;
         internal readonly string SourceGeometryHash;
-        internal readonly bool Experimental = true;
 
         // Shared bank-lifetime caches in the complete native node layout.
         // Consumers must never modify either array.
@@ -36,7 +35,7 @@ namespace StudioSoftBody
         private C2PreparedNativeBank(int nodes, int sourceVertices, int sourceIndices, int substeps,
             int iterations, string identity, Region[] prepared)
         {
-            NodeCount = nodes; SourceVertexCount = sourceVertices; SourceTriangleIndexCount = sourceIndices;
+            NodeCount = nodes; SourceVertexCount = sourceVertices;
             Substeps = substeps; Iterations = iterations; SourceGeometryHash = identity; regions = prepared;
             diagnosticTriangles = BuildDiagnosticTriangles(prepared);
             diagnosticPins = BuildDiagnosticPins(prepared);
@@ -313,65 +312,6 @@ namespace StudioSoftBody
             int[] result=new int[ids.Count];ids.CopyTo(result);Array.Sort(result);return result;
         }
 
-        internal bool TryTransfer(float[] sourceNativeWorld, float[] referenceNodes, float[] simulatedNodes,
-            out float[] sourceWholeWorld, out string reason)
-        { return TryTransfer(sourceNativeWorld, referenceNodes, simulatedNodes, referenceNodes, out sourceWholeWorld, out reason); }
-
-        // A presentation frame may be less than one fixed tick ahead of the
-        // simulated reference. Transport displacement by the exact binding
-        // triangle frames; do not advance/scale dynamics or add a contact fix.
-        internal bool TryTransfer(float[] sourceNativeWorld, float[] referenceNodes, float[] simulatedNodes,
-            float[] currentReferenceNodes, out float[] sourceWholeWorld, out string reason)
-        {
-            sourceWholeWorld = null;
-            if (!Valid(sourceNativeWorld, SourceVertexCount * 3) || !Valid(referenceNodes, NodeCount * 3) ||
-                !Valid(simulatedNodes, NodeCount * 3) || !Valid(currentReferenceNodes, NodeCount * 3))
-            { reason = "transfer layout/nonfinite mismatch"; return false; }
-            float[] output = (float[])sourceNativeWorld.Clone();
-            foreach (Region region in regions)
-                for (int i = 0; i < region.FineCount; ++i)
-                {
-                    double rx, ry, rz, sx, sy, sz;
-                    if (!Evaluate(referenceNodes, region.Offset, region.FineTriangles, region.FineBary, region.FineFrameOffset, i, out rx, out ry, out rz) ||
-                        !Evaluate(simulatedNodes, region.Offset, region.FineTriangles, region.FineBary, region.FineFrameOffset, i, out sx, out sy, out sz))
-                    { reason = "fine transfer triangle is degenerate/nonfinite in " + region.Name; return false; }
-                    int at = region.FineIds[i] * 3;
-                    double dx = sx-rx, dy = sy-ry, dz = sz-rz;
-                    if (!Object.ReferenceEquals(referenceNodes,currentReferenceNodes) &&
-                        !TransportDelta(referenceNodes,currentReferenceNodes,region.Offset,region.FineTriangles,i,ref dx,ref dy,ref dz))
-                    { reason = "presentation binding triangle is degenerate/nonfinite in " + region.Name; return false; }
-                    // Cancel mapping/rest mismatch. Native rows outside these exact
-                    // prepared regions remain bit-for-bit the submitted source.
-                    output[at] = (float)((double)sourceNativeWorld[at] + dx);
-                    output[at + 1] = (float)((double)sourceNativeWorld[at + 1] + dy);
-                    output[at + 2] = (float)((double)sourceNativeWorld[at + 2] + dz);
-                }
-            if (!Valid(output, output.Length)) { reason = "fine transfer overflow"; return false; }
-            sourceWholeWorld = output; reason = null; return true;
-        }
-
-        private static bool TransportDelta(float[] previous,float[] current,int offset,int[] triangles,int row,
-            ref double dx,ref double dy,ref double dz)
-        {
-            TriangleBasis a,b;
-            if(!TriangleFrame(previous,offset,triangles,row,out a) || !TriangleFrame(current,offset,triangles,row,out b))return false;
-            double x=dx*a.Xx+dy*a.Xy+dz*a.Xz, y=dx*a.Yx+dy*a.Yy+dz*a.Yz, z=dx*a.Zx+dy*a.Zy+dz*a.Zz;
-            dx=x*b.Xx+y*b.Yx+z*b.Zx;dy=x*b.Xy+y*b.Yy+z*b.Zy;dz=x*b.Xz+y*b.Yz+z*b.Zz;
-            return Finite(dx)&&Finite(dy)&&Finite(dz);
-        }
-        private struct TriangleBasis { internal double Xx,Xy,Xz,Yx,Yy,Yz,Zx,Zy,Zz; }
-        private static bool TriangleFrame(float[] points,int offset,int[] triangles,int row,out TriangleBasis frame)
-        {
-            frame=new TriangleBasis();int at=row*3,a=(offset+triangles[at])*3,b=(offset+triangles[at+1])*3,c=(offset+triangles[at+2])*3;
-            double x=(double)points[b]-points[a],y=(double)points[b+1]-points[a+1],z=(double)points[b+2]-points[a+2];
-            double length=Math.Sqrt(x*x+y*y+z*z);if(!Finite(length)||length<=1e-10)return false;x/=length;y/=length;z/=length;
-            double ux=(double)points[c]-points[a],uy=(double)points[c+1]-points[a+1],uz=(double)points[c+2]-points[a+2];
-            double zx=y*uz-z*uy,zy=z*ux-x*uz,zz=x*uy-y*ux;length=Math.Sqrt(zx*zx+zy*zy+zz*zz);
-            if(!Finite(length)||length<=1e-10)return false;zx/=length;zy/=length;zz/=length;
-            frame.Xx=x;frame.Xy=y;frame.Xz=z;frame.Yx=zy*z-zz*y;frame.Yy=zz*x-zx*z;frame.Yz=zx*y-zy*x;
-            frame.Zx=zx;frame.Zy=zy;frame.Zz=zz;return true;
-        }
-
         private static bool Evaluate(float[] points, int nodeOffset, int[] triangles, float[] bary, float[] offset,
             int row, out double px, out double py, out double pz)
         {
@@ -393,15 +333,8 @@ namespace StudioSoftBody
             return Finite(px) && Finite(py) && Finite(pz);
         }
 
-        private static void AppendRows(StringBuilder text, float[] values, int width)
-        { text.Append('['); for (int i = 0; i < values.Length; ++i) { if (i % width == 0) { if (i != 0) text.Append(','); text.Append('['); } else text.Append(','); text.Append(Float(values[i])); if (i % width == width - 1) text.Append(']'); } text.Append(']'); }
-        private static void AppendRows(StringBuilder text, int[] values, int width)
-        { text.Append('['); for (int i = 0; i < values.Length; ++i) { if (i % width == 0) { if (i != 0) text.Append(','); text.Append('['); } else text.Append(','); text.Append(values[i].ToString(CultureInfo.InvariantCulture)); if (i % width == width - 1) text.Append(']'); } text.Append(']'); }
-        private static string Float(float value) { return value.ToString("R", CultureInfo.InvariantCulture); }
         private static bool Finite(double value) { return !Double.IsNaN(value) && !Double.IsInfinity(value); }
         private static void RequireFinite(float value) { if (!Finite(value)) throw new IOException("Nonfinite bank/source number"); }
-        private static bool Valid(float[] values, int count)
-        { if (values == null || values.Length != count) return false; foreach (float value in values) if (!Finite(value)) return false; return true; }
         private static int Count(BinaryReader reader, int minimum, int maximum, string name)
         { int value = reader.ReadInt32(); if (value < minimum || value > maximum) throw new IOException("Invalid " + name); return value; }
         private static float Number(BinaryReader reader) { float value = reader.ReadSingle(); RequireFinite(value); return value; }

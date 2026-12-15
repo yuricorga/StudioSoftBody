@@ -246,7 +246,7 @@ namespace StudioSoftBody
         static readonly bool[] surfaceFail = new bool[C2HostParallel.MaxChunks];
 
         // Current pose and world displacement of every row that takes part.
-        static readonly C2HostParallel.RangeBody PoseRows = delegate (int start, int end, int chunk)
+        static readonly C2WorkerPool.Body PoseRows = delegate (int start, int end, int chunk)
         {
             Lease mesh = surfaceMesh; SurfaceNormals s = mesh.Surface; Vector3[] delta = surfaceDelta;
             for (int q = start; q < end; q++)
@@ -305,7 +305,7 @@ namespace StudioSoftBody
             AddFaces(f, group, mesh.World, s.Offset, s, s.FineBase, s.FineTurned);
         }
 
-        static readonly C2HostParallel.RangeBody TurnRows = delegate (int start, int end, int chunk)
+        static readonly C2WorkerPool.Body TurnRows = delegate (int start, int end, int chunk)
         {
             Lease mesh = surfaceMesh; SurfaceNormals s = mesh.Surface; Vector3[] normals = surfaceOut;
             int source = mesh.Refinement != null ? mesh.Refinement.SourceCount : int.MaxValue;

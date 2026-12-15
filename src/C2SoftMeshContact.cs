@@ -14,7 +14,7 @@ namespace StudioSoftBody
     internal sealed partial class C2SoftMeshContact : IDisposable
     {
         const int MaxMeshes=16, MaxOwnedVertices=500000, MaxMeshVertices=196608;
-        const int MaxTriangleIndices=1200000, MaxOutstanding=3, MaxOutputReads=4;
+        const int MaxTriangleIndices=1200000, MaxOutstanding=4, MaxOutputReads=4;
         const int MaxPublishMeshes=3, MaxPublishVertices=196608, MaxActiveBlendShapes=32;
         const int MaxBones=1024, MaxBlendShapes=512;
         const float MaximumWorldDelta=.5f;
@@ -31,7 +31,7 @@ namespace StudioSoftBody
             internal C2TissueProfiles.VertexProfile[] SourceProfiles;
             internal bool BaselineDirty, PendingHasDelta;
             internal int BaselineRevision=-1;
-            internal float[] RefSourceWorld, RefBoneMaps, RefAuthored, RefBlend, RefCorrected;
+            internal float[] RefCorrected;
             internal Vector3[] RefBaseA, RefBaseB;
             internal float[] RefTrans;
             internal int[] RefBoneIds;
@@ -43,6 +43,8 @@ namespace StudioSoftBody
             internal Vector3[] OriginalVertices, Vertices, OriginalNormals, UploadedNormals;
             internal Vector3[] VertexStageA, VertexStageB;
             internal Vector3[] JiggleV, JiggleN; internal bool JiggleShown; // C2JellyLayer
+            // Skin held under the clothes, for the picture only (C2ClothWall): added to Vertices once the display is final.
+            internal Vector3[] WallPush, WallSkin, WallNormal; internal C2ClothWall.Sheet WallSheet; internal int[] WallRows, WallTriangles; internal bool WallOn, WallNew, WallShown, Reuploaded;
             internal Vector3[] World, AxisX, AxisY, AxisZ, BlendOffset, BlendNormalOffset;
             internal Vector3[] BlendWork, BlendNormalWork, ShapeLow, ShapeHigh, NormalLow, NormalHigh;
             internal Vector3[] NormalStageA, NormalStageB;
@@ -72,13 +74,13 @@ namespace StudioSoftBody
             // Nipples in that skin (compact rows) and the ring of rows around each nipple's base.
             internal int[][] PeerNipples, PeerNippleRings;
             // Packed pose buffers returned by consumed submissions (fast backend only).
-            internal readonly Stack<float[]> FreePacked=new Stack<float[]>(),FreeBoneMaps=new Stack<float[]>(),FreeSource=new Stack<float[]>();
+            internal readonly Stack<float[]> FreePacked=new Stack<float[]>(),FreeSource=new Stack<float[]>();
             internal readonly Stack<Matrix4x4[]> FreeMatrices=new Stack<Matrix4x4[]>();
             // Reuse result conversion arrays without ever overwriting a pending
             // or successfully displayed frame. A third stage is lazy fallback
             // for multiple valid outputs consumed before publication.
             internal Vector3[] DeltaStageA, DeltaStageB, DeltaStageC;
-            internal float PendingTime, LastPublishedAt;
+            internal float LastPublishedAt;
             internal string Status="unsupported: no qualified backend connected";
             internal double SolverMilliseconds;
             internal int BoundsFrame=-1, BoundsPoseRevision=-1;
@@ -107,7 +109,6 @@ namespace StudioSoftBody
             // NativeWorld came from the lease pool and returns to it once its
             // result is consumed (the fast backend has finished with it then).
             internal bool PooledNativeWorld;
-            internal float[] PooledBoneMaps;   // the input's packed bone maps (unused by the fast backend)
             internal float[] PooledSource;     // with breast skin detail: the source rows of NativeWorld (pooled too)
             internal Matrix4x4[] Matrices;
             internal SubmittedMapValidation ValidatedMaps;
@@ -267,8 +268,7 @@ namespace StudioSoftBody
                 (debug.Simulated?"Cyan: simulated":"Amber: reference")+"; sim "+debug.SimulationSeconds.ToString("F2")+"s; behind "+debug.LagSeconds.ToString("F2")+"s\n"+debug.Status;
         }
 
-        internal C2SoftMeshContact(OCIChar target, Transform skeleton, Transform guide,
-            Transform upperChest, float legLength)
+        internal C2SoftMeshContact(OCIChar target, Transform skeleton)
         { actor=target; root=skeleton; Refresh(); }
         internal string Line
         {
@@ -780,13 +780,14 @@ namespace StudioSoftBody
                 Array.Copy(renderNative,sourceNative,sourceLength);
             }
             C2DeformationInput input=new C2DeformationInput(mesh.Instance,mesh.Generation,submission.Sequence,submission.Time,dt,
-                mesh.PoseRevision,mesh.BlendRevision,sourceNative,pooled?(submission.PooledBoneMaps=PackInto(submission.Matrices,TakeBoneMaps(mesh,submission.Matrices.Length*12))):Pack(submission.Matrices),
+                sourceNative,
                 collisions,mesh.Refinement==null?null:renderNative);
             if(C2BoneCapsules.Enabled)
             {
                 float[] caps=new float[boneCapsules.Count*7];
                 Array.Copy(boneCapsules.Data,caps,caps.Length);
-                input.Capsules=caps; input.CapsuleCount=boneCapsules.Count; input.OwnFingersFitted=boneCapsules.OwnFingersFitted;
+                float[] ends=new float[boneCapsules.Count]; Array.Copy(boneCapsules.Ends,ends,ends.Length);
+                input.Capsules=caps; input.CapsuleEnds=ends; float[] wide=new float[boneCapsules.Count*5]; Array.Copy(boneCapsules.Wide,wide,wide.Length); input.CapsuleWide=wide; input.CapsuleCount=boneCapsules.Count;
                 int fn=boneCapsules.FingerCount;
                 if(fn>0)
                 {
@@ -872,7 +873,7 @@ namespace StudioSoftBody
                     valid=false;
                 }
                 if(!valid)continue;
-                mesh.Pending=deltas; mesh.PendingHasDelta=anyDelta; mesh.PendingSequence=output.SourceSequence; mesh.PendingTime=submitted.Time;
+                mesh.Pending=deltas; mesh.PendingHasDelta=anyDelta; mesh.PendingSequence=output.SourceSequence;
                 mesh.SolverMilliseconds=output.SolverMilliseconds; mesh.Status="completed: "+SafeStatus(output.Status);
                 }
                 finally{ReturnPacked(mesh,submitted);}
@@ -884,7 +885,7 @@ namespace StudioSoftBody
         static readonly float[] consumeFailDistance=new float[C2HostParallel.MaxChunks];
         static readonly long[] consumeZero=new long[C2HostParallel.MaxChunks];
         static readonly bool[] consumeAny=new bool[C2HostParallel.MaxChunks];
-        static readonly C2HostParallel.RangeBody ConsumeRows=delegate(int start,int end,int chunk)
+        static readonly C2WorkerPool.Body ConsumeRows=delegate(int start,int end,int chunk)
         {
             Lease mesh=consumeMesh;C2DeformationOutput output=consumeOutput;Submission submitted=consumeSubmitted;
             Vector3[] deltas=consumeDeltas;bool fast=consumeFast,any=false;long zero=0;int[] list=consumeRowList;
@@ -925,9 +926,8 @@ namespace StudioSoftBody
             float[] buffer=done.NativeWorld;done.NativeWorld=null;done.PooledNativeWorld=false;
             if(mesh.FreePacked.Count<MaxOutstanding+2)mesh.FreePacked.Push(buffer);
             if(done.Matrices!=null&&mesh.FreeMatrices.Count<MaxOutstanding+2)mesh.FreeMatrices.Push(done.Matrices);
-            if(done.PooledBoneMaps!=null&&mesh.FreeBoneMaps.Count<MaxOutstanding+2)mesh.FreeBoneMaps.Push(done.PooledBoneMaps);
             if(done.PooledSource!=null&&mesh.FreeSource.Count<MaxOutstanding+2)mesh.FreeSource.Push(done.PooledSource);
-            done.Matrices=null;done.PooledBoneMaps=null;done.PooledSource=null;
+            done.Matrices=null;done.PooledSource=null;
         }
         static Matrix4x4[] CopyMatrices(Lease mesh)
         {
@@ -940,22 +940,6 @@ namespace StudioSoftBody
         {
             while(mesh.FreeSource.Count>0){float[] free=mesh.FreeSource.Pop();if(free.Length==length)return free;}
             return new float[length];
-        }
-        static float[] TakeBoneMaps(Lease mesh,int length)
-        {
-            while(mesh.FreeBoneMaps.Count>0){float[] free=mesh.FreeBoneMaps.Pop();if(free.Length==length)return free;}
-            return new float[length];
-        }
-        static float[] PackInto(Matrix4x4[] matrices,float[] values)
-        {
-            for(int m=0;m<matrices.Length;m++)
-            {
-                Matrix4x4 a=matrices[m]; int j=m*12;
-                values[j]=a.m00; values[j+1]=a.m01; values[j+2]=a.m02; values[j+3]=a.m03;
-                values[j+4]=a.m10; values[j+5]=a.m11; values[j+6]=a.m12; values[j+7]=a.m13;
-                values[j+8]=a.m20; values[j+9]=a.m21; values[j+10]=a.m22; values[j+11]=a.m23;
-            }
-            return values;
         }
         static float[] PackInto(Vector3[] vertices,float[] values)
         {
@@ -1053,7 +1037,7 @@ namespace StudioSoftBody
         static readonly int[] publishFail=new int[C2HostParallel.MaxChunks],publishFailKind=new int[C2HostParallel.MaxChunks];
         static readonly float[] publishFailDistance=new float[C2HostParallel.MaxChunks];
         static readonly bool[] publishAny=new bool[C2HostParallel.MaxChunks];
-        static readonly C2HostParallel.RangeBody PublishRows=delegate(int start,int end,int chunk)
+        static readonly C2WorkerPool.Body PublishRows=delegate(int start,int end,int chunk)
         {
             Lease mesh=publishMesh;Vector3[] delta=publishDelta,vertices=publishOut;bool any=false;int[] list=publishRowList;
             for(int q=start;q<end;q++)
@@ -1247,7 +1231,7 @@ namespace StudioSoftBody
         static Lease skinMesh;
         static readonly int[] skinFail=new int[C2HostParallel.MaxChunks];
         static readonly long[] skinBuilds=new long[C2HostParallel.MaxChunks];
-        static readonly C2HostParallel.RangeBody SkinRows=delegate(int start,int end,int chunk)
+        static readonly C2WorkerPool.Body SkinRows=delegate(int start,int end,int chunk)
         {
             Lease mesh=skinMesh;long builds=0;
             for(int v=start;v<end;v++)
@@ -1314,7 +1298,7 @@ namespace StudioSoftBody
             long started=Stopwatch.GetTimestamp();
             try
             {
-                CloseSeams(mesh,vertices,normals);
+                mesh.Reuploaded=true; CloseSeams(mesh,vertices,normals);
                 if(vertices!=null)mesh.Clone.vertices=vertices;
                 if(normals!=null)mesh.Clone.normals=normals;
             }
@@ -1438,12 +1422,13 @@ namespace StudioSoftBody
             float[] d=caps.Data;
             for(int c=0;c<caps.Count;c++)
             {
-                int o=c*7; Vector3 a=new Vector3(d[o],d[o+1],d[o+2]),b=new Vector3(d[o+3],d[o+4],d[o+5]); float r=d[o+6];
+                int o=c*7; Vector3 a=new Vector3(d[o],d[o+1],d[o+2]),b=new Vector3(d[o+3],d[o+4],d[o+5]); float r=d[o+6],end=caps.Ends[c];
                 Vector3 ab=b-a;
                 for(int s=0;s<count;s++)
                 {
                     float u=ab.sqrMagnitude>1e-12f?Mathf.Clamp01(Vector3.Dot(centres[s]-a,ab)/ab.sqrMagnitude):0f;
-                    if((a+ab*u-centres[s]).magnitude<radii[s]+r+margin)return true;
+                    float here=r; if(end!=r){Vector3 ap=centres[s]-a;here=C2FastColliders.Taper(ab.x,ab.y,ab.z,ap.x,ap.y,ap.z,r,end,out u);}
+                    if((a+ab*u-centres[s]).magnitude<radii[s]+here+Math.Max(caps.Wide[c*5+3],caps.Wide[c*5+4])+margin)return true;
                 }
             }
             return false;
@@ -1529,18 +1514,6 @@ namespace StudioSoftBody
         {
             float[] values=new float[vertices.Length*3];
             for(int v=0;v<vertices.Length;v++) { values[v*3]=vertices[v].x; values[v*3+1]=vertices[v].y; values[v*3+2]=vertices[v].z; }
-            return values;
-        }
-        static float[] Pack(Matrix4x4[] matrices)
-        {
-            float[] values=new float[matrices.Length*12];
-            for(int m=0;m<matrices.Length;m++)
-            {
-                Matrix4x4 a=matrices[m]; int j=m*12;
-                values[j]=a.m00; values[j+1]=a.m01; values[j+2]=a.m02; values[j+3]=a.m03;
-                values[j+4]=a.m10; values[j+5]=a.m11; values[j+6]=a.m12; values[j+7]=a.m13;
-                values[j+8]=a.m20; values[j+9]=a.m21; values[j+10]=a.m22; values[j+11]=a.m23;
-            }
             return values;
         }
         static void UpdateMatrices(Lease mesh)

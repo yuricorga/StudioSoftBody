@@ -11,19 +11,15 @@ namespace StudioSoftBody
         internal System.Collections.Generic.HashSet<long> Diagonals; internal bool Turned; // see C2BreastSubdivision.Straighten
         internal readonly float[] SourceBarycentric;
         internal readonly string SourceGeometryHash;
-        internal readonly string PreparedPayloadHash;
         internal C2RefinedRenderLayout(int sourceCount,int[] triples,float[] bary,int[] refined,int[] parents)
             :this(sourceCount,triples,bary,refined,parents,null) { }
         internal C2RefinedRenderLayout(int sourceCount,int[] triples,float[] bary,int[] refined,int[] parents,string sourceGeometryHash)
-            :this(sourceCount,triples,bary,refined,parents,sourceGeometryHash,null) { }
-        internal C2RefinedRenderLayout(int sourceCount,int[] triples,float[] bary,int[] refined,int[] parents,string sourceGeometryHash,string preparedPayloadHash)
         {
             if(sourceCount<3||sourceCount>196608||triples==null||bary==null||refined==null||parents==null||
                 triples.Length%3!=0||bary.Length!=triples.Length||refined.Length%3!=0||parents.Length!=refined.Length/3)
                 throw new ArgumentException("Invalid explicit render refinement recipe");
             SourceCount=sourceCount;RenderCount=sourceCount+triples.Length/3;
             SourceGeometryHash=sourceGeometryHash;
-            PreparedPayloadHash=preparedPayloadHash;
             if(RenderCount>196608)throw new ArgumentException("Refinement capacity exceeded");
             SourceTriangles=(int[])triples.Clone();SourceBarycentric=(float[])bary.Clone();
             RefinedTriangles=(int[])refined.Clone();ParentFaces=(int[])parents.Clone();

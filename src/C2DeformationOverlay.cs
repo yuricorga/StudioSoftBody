@@ -266,7 +266,18 @@ namespace StudioSoftBody
                     if (!Finite(a) || !Finite(e) || !(r > 0f)) { ++invalid; continue; }
                     Vector3 d = e - a; float len = d.magnitude;
                     if (len < 1e-5f) AddSphere(a, Quaternion.identity, r);
-                    else AddCapsule((a + e) * .5f, d / len, len * .5f, r);
+                    else
+                    {
+                        float[] ends = frame.SolverCapsuleEnds, w = frame.SolverCapsuleWide; float end = ends != null && i < ends.Length ? ends[i] : r;
+                        // A flat one: its two edges, and lines across.
+                        if (w == null || i * 5 + 4 >= w.Length || w[i * 5 + 3] == 0f) { AddCapsule((a + e) * .5f, d / len, len * .5f, r, end); continue; }
+                        Vector3 side = new Vector3(w[i * 5], w[i * 5 + 1], w[i * 5 + 2]), face = Vector3.Cross(d / len, side).normalized;
+                        for (int t = -1; t <= 1; t += 2)
+                        {
+                            Vector3 a1 = a + side * w[i * 5 + 3] * t, e1 = e + side * w[i * 5 + 4] * t, d1 = e1 - a1; AddCapsule((a1 + e1) * .5f, d1.normalized, d1.magnitude * .5f, r, end);
+                            AddLine(a - side * w[i * 5 + 3] + face * r * t, a + side * w[i * 5 + 3] + face * r * t, ColliderColor); AddLine(e - side * w[i * 5 + 4] + face * end * t, e + side * w[i * 5 + 4] + face * end * t, ColliderColor);
+                        }
+                    }
                 }
                 float[] s = frame.SolverSpheres;
                 for (int i = 0; s != null && i < frame.SolverSphereCount && (i + 1) * 4 <= s.Length; ++i)
@@ -328,17 +339,19 @@ namespace StudioSoftBody
             AddCircle(center, x, y, radius); AddCircle(center, x, z, radius); AddCircle(center, y, z, radius);
         }
 
-        private void AddCapsule(Vector3 center, Vector3 axis, float half, float radius)
+        private void AddCapsule(Vector3 center, Vector3 axis, float half, float radius) { AddCapsule(center, axis, half, radius, radius); }
+        // radius at the bottom (against the axis), end at the top.
+        private void AddCapsule(Vector3 center, Vector3 axis, float half, float radius, float end)
         {
             Vector3 helper = Mathf.Abs(Vector3.Dot(axis, Vector3.up)) < 0.9f ? Vector3.up : Vector3.right;
             Vector3 u = Vector3.Cross(axis, helper).normalized, v = Vector3.Cross(axis, u).normalized;
             Vector3 top = center + axis * half, bottom = center - axis * half;
-            AddCircle(top, u, v, radius); AddCircle(bottom, u, v, radius);
-            AddLine(top + u * radius, bottom + u * radius, ColliderColor);
-            AddLine(top - u * radius, bottom - u * radius, ColliderColor);
-            AddLine(top + v * radius, bottom + v * radius, ColliderColor);
-            AddLine(top - v * radius, bottom - v * radius, ColliderColor);
-            AddHemisphere(top, u, axis, radius); AddHemisphere(top, v, axis, radius);
+            AddCircle(top, u, v, end); AddCircle(bottom, u, v, radius);
+            AddLine(top + u * end, bottom + u * radius, ColliderColor);
+            AddLine(top - u * end, bottom - u * radius, ColliderColor);
+            AddLine(top + v * end, bottom + v * radius, ColliderColor);
+            AddLine(top - v * end, bottom - v * radius, ColliderColor);
+            AddHemisphere(top, u, axis, end); AddHemisphere(top, v, axis, end);
             AddHemisphere(bottom, u, -axis, radius); AddHemisphere(bottom, v, -axis, radius);
         }
 

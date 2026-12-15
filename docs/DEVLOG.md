@@ -888,3 +888,42 @@ height, vertex by vertex: neighbours ended at different heights (the folds).
     camera (finger and face meshes 3 mm), or the solved mesh is hidden by the skin it lies under (median 1 mm).
   - Dead code removed, about 1,600 lines: what was left of a walking controller, camera checks and old contact queries
     (`C2Environment`), a joint two-character layout, unused bank functions. Same checksums.
+## 0.4.12: cloth wall, paint, capsules, speed
+
+- Speed and volume:
+  - Stutter of ~115 ms every ten seconds or so: a thread waiting for a `Monitor` in the game's Mono can sleep 100 ms
+    although it was let go at once. `C2HostParallel` now uses `C2WorkerPool`, which spins and wakes helpers by events;
+    the backend's lock became `C2BriefLock`. Per-frame getters of `C2MaterialProfile` take no lock.
+  - The drawn skin is finished on its own thread while the next step is solved (`C2FastSoftBackend.Draw`, `SkinJob`).
+    A step covers the time since the last one, so waiting for the skin also made the next solve longer. Not overlapped:
+    inspection, and breasts of two characters that meet (they read the peer grid, which a step rebuilds).
+    Same results bit for bit, in order: `sh tests/overlap.sh` runs the whole backend both ways in the game's Mono.
+    Studio, steps/s: x4 + fingers 37 -> 59, body mesh + fingers 60 -> 75, x4 52 -> 60; now one per frame. The x4 frame
+    rate is lower for it (66 -> 61, with fingers 72 -> 59): every frame shows a new result (normals 2.4 ms).
+  - Softness no longer softens the volume (`KeepVolume`): at .35 a held breast lost 11% of its volume, now 6%, and
+    bulges instead. Lifts the same or a little higher, suction within 1 mm. False gives the 0.4.11 checksums.
+  - Tried and dropped: more substeps. 960 a second hold a little better (mean lift 56 -> 72 of 120 mm) for twice the
+    time, but some poses tremble (1.7 mm a frame at 720, 5.8 at 1440; 0.01 at 480). One lift of ten trembles by chance
+    with any setting: compare at least 40 (`tests/liftset.sh` now also prints volume and squashed tets).
+- Paint mode rewritten (user: never used it properly):
+  - The map is shown as colours on the skin: a second `SkinnedMeshRenderer` on the same bones with only the breast
+    triangles (`C2MaterialBrush`, rows from `C2SoftMeshPaint`). No inspection, so steps still overlap. Costs 4 of 106 FPS.
+  - The brush works on the undeformed pose, on the large volume's points (`C2PaintMap`), also for small breasts. Through:
+    a column along the skin's normal, without the far side's skin. Mirror: nearest point across the middle of both.
+  - Camera: only a press on the breast is the brush's (`SBInputGuard` has its own owner for camera and wheel).
+  - Undo keeps whole maps per stroke. Paint goes off when the volume is rebuilt (Skin detail, focus on another character).
+- Collision shapes (`C2BoneCapsules`): palms, torso and feet are flat capsules (a box with round edges), arms, fingers and
+  shoulders have their own thickness at each end, all fitted to the skin. Capsules tab with changes per character
+  (`SBCapsuleEdits`, kept by character name in `StudioSoftBody-data/capsules`) and a drawing in the scene (`SBCapsuleGizmo`).
+- "Dent spread" (`C2DentSpread`) and "Nipple pull" (was fixed at what is now 1; default .3).
+- Clothes (`C2GarmentFollow`, `C2ClothWall`), faked for the picture; the physics, the paint and other followers keep the real skin:
+  - Only the top, the bra and accessories on the chest's own bones follow. Gloves were tied too (741 points of one pair)
+    and stretched from hand to breast. Cloth carried by arm or leg bones is left out, and so is skin on arms and legs.
+  - Skin is held under the cloth as it lies now: from each skin point backwards along its normal to the cloth. Pushes are
+    spread over the skin around (`Sheet`), seams pushed as one. Each side of a seam on its own tore the skin by 11 mm.
+    What was already through at rest is left alone. 5 to 8 ms a frame in Mono.
+  - Double-sided cloth: the two sides cancelled out in the normals, which then pointed anywhere each frame (flicker).
+  - At most 12 pieces were followed, hidden ones included: a dress of many pieces left the half-open bra behind. Now 64.
+- Dead code removed, about 190 lines: values kept for nobody, an old transfer of the bank, unused overloads. Same results
+  bit for bit (`tests/OverlapHarness`, `tests/WallHarness`).
+- For later: detailed fingers of female characters; Gravity 0 and 2 look almost the same.

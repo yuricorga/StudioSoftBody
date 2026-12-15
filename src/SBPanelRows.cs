@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Globalization;
 using Studio;
 using UnityEngine;
@@ -37,7 +37,7 @@ namespace StudioSoftBody
             rows[(int)SB.SuctionOn] = new Row("Mouth suction", "A mouth on this breast gently draws the skin in front of the lips into it. Off: the mouth only touches.", 0, "", 1f);
             rows[(int)SB.Suction] = new Row("Suction strength", "How strongly a mouth draws the skin in.", 2, "", 1f);
             rows[(int)SB.PropGrip] = new Row("Item grip", "How strongly firmly pressed skin sticks to a Studio item. Higher: a hard push carries the breast along instead of slipping, but rubbing drags the skin more.", 2, "", 1f);
-            rows[(int)SB.Garments] = new Row("Clothes follow the skin", "Tops, bras and other clothes over the breasts move with the soft skin. Cloth more than 3.5 cm away is left as it is.", 0, "", 1f);
+            rows[(int)SB.Garments] = new Row("Clothes follow the skin", "The top, the bra and accessories worn on the chest move with the soft skin and stay over it: the breasts do not come out through them. Gloves, sleeves and other clothes do not. Cloth more than 3.5 cm away is left as it is.", 0, "", 1f);
             rows[(int)SB.SmoothDents] = new Row("Smooth dents", "Evens out the skin around a pressing hand, so it wraps each finger in a rounded dent instead of spikes and sharp ridges.", 0, "", 1f);
             rows[(int)SB.SmallVolume] = new Row("Small breast volume", "Breasts under about 1.1 litres each use a lighter volume made for that size: they keep their shape better and cost less. Large breasts are not affected.", 0, "", 1f);
             rows[(int)SB.SkinDetail] = new Row("Skin detail", "Splits the breast skin into smaller triangles so fingers leave their own shape. Body mesh is the normal look. x2 and x4 give sharper finger edges and cost more. Changing it restarts the soft body.", 0, "", 1f);
@@ -46,6 +46,8 @@ namespace StudioSoftBody
             rows[(int)SB.HandContact] = new Row("Hand collisions", "Hands and fingers touch this character's breasts: her own and other characters'. Off: they pass through.", 0, "", 1f);
             rows[(int)SB.EnvironmentContact] = new Row("Environment collisions", "Studio items and scenery touch this character's breasts. Off: they pass through.", 0, "", 1f);
             rows[(int)SB.DetailedFingers] = new Row("Detailed fingers", "Fingers touch with their real mesh shape instead of simple capsules, and the skin comes up between and around them. Works on the plain body mesh; Skin detail x2 or x4 makes the edges sharper. Other characters' hands only; palms stay simple. Costs more.", 0, "", 1f);
+            rows[(int)SB.DentSpread] = new Row("Dent spread", "How far the skin around a press is pulled in with it. 0: only what the finger touches sinks, a sharp mark. Higher: a soft dip around every finger, wider the deeper it presses.", 2, "", 1f);
+            rows[(int)SB.NipplePull] = new Row("Nipple pull", "How much of the skin around a nipple goes in with it when it is pushed into the breast. Low: the nipple sinks in on its own. 1: the areola and the skin around go along, as before 0.4.12.", 2, "", 1f);
             return rows;
         }
 
@@ -151,9 +153,11 @@ namespace StudioSoftBody
         // A value as the panel shows it goes to its setting.
         void Put(string id, OCIChar who, float value)
         {
+            if (id.StartsWith("cap.", StringComparison.Ordinal)) { PutCapsule(id, value); return; }
             if (id == "opacity") { owner.panelOpacity.Value = Mathf.Clamp(value * .01f, .2f, 1f); return; }
-            if (id == "pradius") { owner.PaintRadius = value * .01f; return; }
-            if (id == "ptarget") { owner.PaintTarget = value; return; }
+            if (id == "pradius") { owner.Brush.Radius = Mathf.Clamp(value * .01f, .01f, .15f); return; }
+            if (id == "pstrength") { owner.Brush.Strength = Mathf.Clamp(value * .01f, .05f, 1f); return; }
+            if (id == "ptarget") { owner.Brush.Value = Mathf.Clamp(value, C2PaintMap.Least(owner.Brush.Elastic), C2PaintMap.Most(owner.Brush.Elastic)); return; }
             int f = SBField.Find(id); if (f >= 0) owner.Set(who, (SB)f, value / Rows[f].Scale);
         }
         void CommitEdit()
