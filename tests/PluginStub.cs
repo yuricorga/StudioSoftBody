@@ -1,0 +1,2 @@
+namespace StudioSoftBody { internal static class SBPlugin { internal static void LogInfo(string s) { } internal static void LogQuiet(string s) { LogInfo(s); } internal static void LogWarning(string s) { System.Console.WriteLine("warning: " + s); } } }
+namespace StudioSoftBody { internal static class C2NativeRuntime { internal static byte[] ReadResource(string name, int most) { return System.IO.File.ReadAllBytes("assets/Mono.Simd.dll"); } } }

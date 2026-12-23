@@ -43,9 +43,9 @@ namespace StudioSoftBody
             }
         }
 
-        internal static IC2DeformationFactory CreateFactory(int skinDetail)
+        internal static IC2DeformationFactory CreateFactory(int skinDetail,bool lowerBody)
         {
-            return new C2FastSoftRefinedFactory(BankPath(),skinDetail);
+            return new C2FastSoftRefinedFactory(BankPath(),skinDetail,lowerBody);
         }
     }
 }

@@ -34,7 +34,6 @@ namespace StudioSoftBody
             internal Transform Root;
             internal C2CharacterContactMesh Snapshot;
             internal Bounds Bounds;
-            internal float[] NativeWorld;
             internal IC2OwnedCaptureSource Source;
             internal string Failure = "owned renderer has no current native publication";
         }
@@ -49,7 +48,6 @@ namespace StudioSoftBody
         private static readonly ActorOwner[] actors = new ActorOwner[2];
         private static int threadId, frame = -1;
         private static bool active, sealedFrame;
-        private static long ownedReads, externalReads, externalCopies;
         internal static bool Active { get { return active; } }
 
         private static void RequireThread()
@@ -65,7 +63,7 @@ namespace StudioSoftBody
             if (threadId == 0) threadId = Thread.CurrentThread.ManagedThreadId;
             frame = unityFrame; active = true; sealedFrame = false; external.Clear();
             foreach (OwnedRenderer row in owned.Values)
-            { row.MarkFrame = -1; row.CaptureFrame = -1; row.Snapshot = null; row.NativeWorld = null; row.Source = null; row.Failure = "owned renderer has no current native publication"; }
+            { row.MarkFrame = -1; row.CaptureFrame = -1; row.Snapshot = null; row.Source = null; row.Failure = "owned renderer has no current native publication"; }
             for (int i = 0; i < actors.Length; ++i) if (actors[i] != null) actors[i].MarkFrame = -1;
         }
         internal static void MarkOwnedActor(int slot, int actorId, Transform root)
@@ -91,32 +89,8 @@ namespace StudioSoftBody
             else { row = new OwnedRenderer(); owned.Add(rendererId, row); }
             row.Slot = slot; row.ActorId = actorId; row.Root = root; row.RendererId = rendererId;
             row.MeshId = sourceMeshId; row.MarkFrame = frame; row.CaptureFrame = -1;
-            row.Snapshot = null; row.NativeWorld = null; row.Source = null;
+            row.Snapshot = null; row.Source = null;
             row.Failure = "owned renderer has no current native publication";
-        }
-        internal static void RegisterOwner(int slot, int actorId, Transform root, int rendererId, int sourceMeshId,
-            float[] nativeWorldVertices, int[] originalTriangles, int[] simulatedSourceVertexIds,
-            float[] acceptedDisplayWorldVertices)
-        {
-            RequireRegistration();
-            OwnedRenderer row;
-            if (!owned.TryGetValue(rendererId, out row) || row.MarkFrame != frame || row.Slot != slot ||
-                row.ActorId != actorId || row.MeshId != sourceMeshId || !ReferenceEquals(row.Root, root))
-                throw new InvalidOperationException("renderer must be marked before native capture");
-            try
-            {
-                Bounds bounds;
-                C2CharacterContactMesh snapshot = CreateOwnedSnapshot(slot, actorId, rendererId, sourceMeshId,
-                    nativeWorldVertices, originalTriangles, simulatedSourceVertexIds, acceptedDisplayWorldVertices, out bounds);
-                row.Snapshot = snapshot; row.Bounds = bounds; row.NativeWorld = nativeWorldVertices;
-                row.CaptureFrame = frame; row.Failure = "";
-            }
-            catch (Exception error)
-            {
-                row.CaptureFrame = -1; row.Snapshot = null; row.NativeWorld = null;
-                row.Failure = "owned renderer capture incomplete: " + error.Message;
-                throw;
-            }
         }
         // Deferred registration: the snapshot is built by the first reader.
         internal static void RegisterOwner(int slot, int actorId, Transform root, int rendererId, int sourceMeshId,
@@ -127,7 +101,7 @@ namespace StudioSoftBody
             if (source == null || !owned.TryGetValue(rendererId, out row) || row.MarkFrame != frame || row.Slot != slot ||
                 row.ActorId != actorId || row.MeshId != sourceMeshId || !ReferenceEquals(row.Root, root))
                 throw new InvalidOperationException("renderer must be marked before native capture");
-            row.Snapshot = null; row.NativeWorld = null; row.Source = source;
+            row.Snapshot = null; row.Source = source;
             row.CaptureFrame = frame; row.Failure = "";
         }
         private static void BuildDeferred(OwnedRenderer row)
@@ -141,11 +115,11 @@ namespace StudioSoftBody
                 Bounds bounds;
                 row.Snapshot = CreateOwnedSnapshot(row.Slot, row.ActorId, row.RendererId, row.MeshId,
                     native, triangles, simulated, displayed, out bounds);
-                row.Bounds = bounds; row.NativeWorld = native;
+                row.Bounds = bounds;
             }
             catch (Exception error)
             {
-                row.CaptureFrame = -1; row.Snapshot = null; row.NativeWorld = null;
+                row.CaptureFrame = -1; row.Snapshot = null;
                 row.Failure = "owned renderer capture incomplete: " + error.Message;
             }
         }
@@ -185,7 +159,6 @@ namespace StudioSoftBody
             RequireThread();
             OwnedRenderer row;
             if (!owned.TryGetValue(rendererId, out row)) return false;
-            ownedReads++;
             if (!sealedFrame || unityFrame != frame || row.MarkFrame != frame || row.CaptureFrame != frame)
             { reason = row.Failure.Length == 0 ? "owned renderer has no coherent current-frame publication" : row.Failure; return true; }
             if (GetOwnerSlot(row.ActorId, row.Root) != row.Slot)
@@ -210,7 +183,6 @@ namespace StudioSoftBody
             if (owned.ContainsKey(rendererId)) { reason = "owned private renderer cannot use an external bake fallback"; return true; }
             ExternalFrame row;
             if (!external.TryGetValue(rendererId, out row)) return false;
-            externalReads++;
             if (row.MeshId != meshId) { reason = "external mesh identity changed during the shared frame"; return true; }
             snapshot = row.Snapshot; reason = row.Failure;
             return true;
@@ -226,17 +198,6 @@ namespace StudioSoftBody
             if (snapshot != null && (snapshot.RendererId != rendererId || snapshot.MeshId != meshId || snapshot.SharedOwned))
                 throw new InvalidOperationException("external numeric snapshot identity does not match its source");
             external.Add(rendererId, new ExternalFrame { MeshId = meshId, Snapshot = snapshot, Failure = reason ?? "" });
-            externalCopies++;
-        }
-        internal static string PerformanceJson()
-        {
-            int published = 0;
-            foreach (OwnedRenderer row in owned.Values) if (row.CaptureFrame == frame && row.MarkFrame == frame) published++;
-            return "{\"active\":" + (active ? "true" : "false") + ",\"frame\":" + frame +
-                ",\"sealed\":" + (sealedFrame ? "true" : "false") + ",\"ownedRenderers\":" + owned.Count +
-                ",\"publishedOwnedRenderers\":" + published + ",\"externalCopiesThisFrame\":" + external.Count +
-                ",\"ownedReadsTotal\":" + ownedReads + ",\"externalReadsTotal\":" + externalReads +
-                ",\"externalCopiesTotal\":" + externalCopies + "}";
         }
         // Pure numeric construction; no source renderer/mesh or Unity query is
         // involved. Null domain means preparation is incomplete, while an

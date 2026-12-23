@@ -15,7 +15,7 @@ namespace StudioSoftBody
     //   a partner's breasts, testicles: spheres; the penis chain: plain capsules
     internal sealed class C2BoneCapsules
     {
-        internal static bool Enabled = true;
+        internal static bool Enabled = true, InspectAll;
         // Soft-body characters whose breast skin the solvers get this frame (their bust capsules are left out).
         internal static readonly HashSet<OCIChar> SoftPeers = new HashSet<OCIChar>();
         // Mouths: the face mesh comes in as triangles (see
@@ -91,17 +91,19 @@ namespace StudioSoftBody
         internal int FingerCount;
         // Fingers of the character being collected whose segments are all built: their capsules are left out.
         readonly bool[] fitted = new bool[10], fingerPending = new bool[10];
-        internal string Note = "character capsules: none";
 
         // World capsules (ax ay az bx by bz r) of every other character near the query box.
         internal void Update(OCIChar own, Bounds query, bool ownArms)
         { Update(own, query, ownArms, true, true, true, false); }
         internal void Update(OCIChar own, Bounds query, bool ownArms, bool body, bool hands, bool environment, bool detailedFingers)
+        { Update(own, query, ownArms, body, hands, environment, detailedFingers, false, new Bounds()); }
+        // Per capsule: 1 near the breasts (query), 2 near the butt and thighs (lower), 3 both; 0 near neither, listed for Inspection only.
+        internal byte[] Parts = new byte[64];
+        internal void Update(OCIChar own, Bounds query, bool ownArms, bool body, bool hands, bool environment, bool detailedFingers, bool withLower, Bounds lower)
         {
             Count = 0; MouthCount = 0; FingerCount = 0;
             if (!Enabled || !Studio.Studio.IsInstance()) return;
             if (Time.realtimeSinceStartup >= nextScan) Rescan(own, query.center);
-            int caps = 0, chars = 0;
             foreach (Character c in characters.Values)
             {
                 if (c.Root == null || !c.Root.gameObject.activeInHierarchy) continue;
@@ -120,7 +122,6 @@ namespace StudioSoftBody
                 if (!c.Measured) Measure(c);
                 if (!c.Measured) continue;
                 if (c.Mouth != MouthContact && !c.Own && c.Item == null) { c.Measured = false; continue; }
-                chars++;
                 // Mouths are listed with suction off too: the solver also uses them to know
                 // where the opening between the lips is (suction itself checks its strength).
                 if (body && c.Mouth && c.Lips0 != null && c.Lips1 != null && c.Cavity != null && c.Head != null)
@@ -149,24 +150,26 @@ namespace StudioSoftBody
                 {
                     if (cap.A == null || (cap.B == null && !cap.Sphere)) continue;
                     if (c.Item == null && (cap.Kind == KindBody ? !body : !hands)) continue;
-                    if (cap.Finger >= 0 && cap.Finger < 10 && fitted[cap.Finger]) continue; // detailed fingers stand in for it
+                    bool fittedFinger = cap.Finger >= 0 && cap.Finger < 10 && fitted[cap.Finger]; // at the breasts, detailed fingers stand in for it
+                    if (fittedFinger && !withLower) continue;
                     if (cap.Gate != null && !(cap.Gate.enabled && cap.Gate.gameObject.activeInHierarchy)) continue;
                     if (cap.Bust && c.Actor != null && SoftPeers.Contains(c.Actor)) continue;
                     Shape s; if (!Place(c, cap, out s)) continue; // turned off in the Capsules tab
                     Vector3 a = s.A, b = s.B; float r = Mathf.Max(s.RA, s.RB) + Mathf.Max(s.WA, s.WB);
                     Vector3 lo = Vector3.Min(a, b) - new Vector3(r, r, r), hi = Vector3.Max(a, b) + new Vector3(r, r, r);
-                    if (hi.x < query.min.x || lo.x > query.max.x || hi.y < query.min.y || lo.y > query.max.y || hi.z < query.min.z || lo.z > query.max.z) continue;
+                    int part = fittedFinger || hi.x < query.min.x || lo.x > query.max.x || hi.y < query.min.y || lo.y > query.max.y || hi.z < query.min.z || lo.z > query.max.z ? 0 : 1;
+                    if (withLower && !(hi.x < lower.min.x || lo.x > lower.max.x || hi.y < lower.min.y || lo.y > lower.max.y || hi.z < lower.min.z || lo.z > lower.max.z)) part |= 2;
+                    if (part == 0 && !InspectAll) continue;
                     if ((Count + 1) * 7 > Data.Length) Array.Resize(ref Data, Data.Length * 2);
                     if (Count >= Ends.Length) Array.Resize(ref Ends, Ends.Length * 2);
                     if ((Count + 1) * 5 > Wide.Length) Array.Resize(ref Wide, Wide.Length * 2);
                     int w = Count * 5; Wide[w] = s.Side.x; Wide[w + 1] = s.Side.y; Wide[w + 2] = s.Side.z; Wide[w + 3] = s.WA; Wide[w + 4] = s.WB;
+                    if (Count >= Parts.Length) Array.Resize(ref Parts, Parts.Length * 2); Parts[Count] = (byte)part;
                     Ends[Count] = s.RB;
                     int o = Count++ * 7;
                     Data[o] = a.x; Data[o + 1] = a.y; Data[o + 2] = a.z; Data[o + 3] = b.x; Data[o + 4] = b.y; Data[o + 5] = b.z; Data[o + 6] = s.RA;
-                    caps++;
                 }
             }
-            Note = "character capsules: " + chars + " characters, " + caps + " capsules near";
         }
 
         void Rescan(OCIChar own, Vector3 centre)
@@ -462,7 +465,7 @@ namespace StudioSoftBody
 
             // Measure radii from the skin.
             SkinnedMeshRenderer body = FindSkin(c.Root, "o_body_a");
-            if (body == null || body.sharedMesh == null) { Note = "character capsules: no body mesh on " + c.Root.name; return; }
+            if (body == null || body.sharedMesh == null) return;
             c.BodyVertices = body.sharedMesh.vertexCount;
             Vector3 lateral = c.Root.right;
             if (c.Own)
@@ -1172,6 +1175,5 @@ namespace StudioSoftBody
             v.Sort(); return v[Mathf.Clamp((int)(q * (v.Count - 1)), 0, v.Count - 1)];
         }
 
-        internal void Clear() { characters.Clear(); Count = 0; }
     }
 }

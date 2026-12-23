@@ -11,9 +11,7 @@ namespace StudioSoftBody
         internal System.Collections.Generic.HashSet<long> Diagonals; internal bool Turned; // see C2BreastSubdivision.Straighten
         internal readonly float[] SourceBarycentric;
         internal readonly string SourceGeometryHash;
-        internal C2RefinedRenderLayout(int sourceCount,int[] triples,float[] bary,int[] refined,int[] parents)
-            :this(sourceCount,triples,bary,refined,parents,null) { }
-        internal C2RefinedRenderLayout(int sourceCount,int[] triples,float[] bary,int[] refined,int[] parents,string sourceGeometryHash)
+        internal C2RefinedRenderLayout(int sourceCount,int[] triples,float[] bary,int[] refined,int[] parents,string sourceGeometryHash=null)
         {
             if(sourceCount<3||sourceCount>196608||triples==null||bary==null||refined==null||parents==null||
                 triples.Length%3!=0||bary.Length!=triples.Length||refined.Length%3!=0||parents.Length!=refined.Length/3)

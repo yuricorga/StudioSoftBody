@@ -7,8 +7,6 @@ namespace StudioSoftBody
     {
         // All hosts have already captured native poses and immutable contacts.
         // Nothing below waits for a worker. Results enter the display together.
-        internal static long Publish(IList<C2SkinContact> actors)
-        {bool restored;return Publish(actors,out restored);}
         internal static long Publish(IList<C2SkinContact> actors,out bool restored)
         {
             restored=false;

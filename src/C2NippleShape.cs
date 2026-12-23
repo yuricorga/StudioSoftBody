@@ -26,8 +26,10 @@ namespace StudioSoftBody
         internal static int Iterations = 10;
 
         // Results of the last Solve, besides the positions: the base's shift (world).
-        internal float Compression, Bend, Dx, Dy, Dz;
-        internal int Pressed; // rows touched in the last pass
+        internal float Dx, Dy, Dz;
+#if TESTVER
+        internal float Compression, Bend;
+#endif
 
         float[] u = new float[0], q = new float[0];
 
@@ -36,7 +38,7 @@ namespace StudioSoftBody
         // base's shift (Dx, Dy, Dz), which the caller spreads over the skin around it.
         internal void Solve(float[] p, int count, float cx, float cy, float cz, float nx, float ny, float nz, float hardness, Probe probe, float[] o)
         {
-            Compression = Bend = Dx = Dy = Dz = 0; Pressed = 0;
+            Dx = Dy = Dz = 0;
             if (count <= 0) return;
             if (u.Length < count) { u = new float[count]; q = new float[count * 3]; }
             float h = Math.Max(0f, Math.Min(1f, hardness));
@@ -71,7 +73,6 @@ namespace StudioSoftBody
                     float sx = px - along * nx, sy = py - along * ny, sz = pz - along * nz, s = (float)Math.Sqrt(sx * sx + sy * sy + sz * sz);
                     if (s > 1e-7f) { lx += sx * len; ly += sy * len; lz += sz * len; lw += len; latSum += s * len; if (s > latMax) { latMax = s; latU = u[i]; } }
                 }
-                Pressed = pressed;
                 if (pressed == 0 || down < 1e-5f && latMax < 1e-5f) break;
                 // Down the axis: part shortens the nipple (as far as it can), the rest sinks it.
                 if (down > 0)
@@ -113,7 +114,10 @@ namespace StudioSoftBody
                 }
             }
             Build(p, count, cx, cy, cz, nx, ny, nz, lo, span, comp, bx, by, bz, 0, 0, 0, o);
-            Compression = comp; Bend = (float)Math.Sqrt(bx * bx + by * by + bz * bz); Dx = dx; Dy = dy; Dz = dz;
+#if TESTVER
+            Compression = comp; Bend = (float)Math.Sqrt(bx * bx + by * by + bz * bz);
+#endif
+            Dx = dx; Dy = dy; Dz = dz;
         }
 
         internal static float SegmentDistance2(float px, float py, float pz, float ax, float ay, float az, float bx, float by, float bz)

@@ -61,13 +61,21 @@ namespace StudioSoftBody
             // millimetres deep and points the push sideways, so skin that gets in stays in.
             // Keep only faces with the inside of the union on one side and the outside on
             // the other; the sign still uses every face (the union's winding number).
+#if TESTVER
             long tw0 = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
             float[] sv = outerOnly ? OuterSurface(tv, valid, extent) : tv;
+#if TESTVER
             LastOuterTicks = System.Diagnostics.Stopwatch.GetTimestamp() - tw0; LastWindingCalls = 0;
+#endif
             if (!outerOnly && sv.Length != valid * 9) { sv = new float[valid * 9]; Array.Copy(tv, sv, valid * 9); }
             int surf = sv.Length / 9;
             float[] d = new float[nx * ny * nz];
+#if TESTVER
             Bins bins = BruteForce ? null : new Bins(sv, surf, bx0, by0, bz0, bx1, by1, bz1);
+#else
+            Bins bins = new Bins(sv, surf, bx0, by0, bz0, bx1, by1, bz1);
+#endif
             for (int k = 0; k < nz; ++k)
                 for (int j = 0; j < ny; ++j)
                 {
@@ -76,7 +84,11 @@ namespace StudioSoftBody
                     {
                         float px = bx0 + i * h, py = by0 + j * h, pz = bz0 + k * h;
                         float best = float.MaxValue;
-                        if (bins != null) best = bins.Nearest(sv, px, py, pz);
+#if TESTVER
+                        if (bins != null)
+#endif
+                            best = bins.Nearest(sv, px, py, pz);
+#if TESTVER
                         else
                             for (int t = 0; t < surf; ++t)
                             {
@@ -86,13 +98,20 @@ namespace StudioSoftBody
                                 float dx = px - qx, dy = py - qy, dz = pz - qz, d2 = dx * dx + dy * dy + dz * dz;
                                 if (d2 < best) best = d2;
                             }
+#endif
                         float dist = (float)Math.Sqrt(best);
                         bool inside;
                         // Inside-ness of the union only changes across the outer surface, which
                         // cannot lie between two neighbours whose distances sum past the spacing,
                         // so the sign carries over without another winding sum.
                         if (prevDist >= 0 && prevDist + dist > h * 1.001f) inside = prevInside;
-                        else { inside = Inside(Winding(tv, valid, px, py, pz)); ++LastWindingCalls; }
+                        else
+                        {
+                            inside = Inside(Winding(tv, valid, px, py, pz));
+#if TESTVER
+                            ++LastWindingCalls;
+#endif
+                        }
                         prevInside = inside; prevDist = dist;
                         d[(k * ny + j) * nx + i] = inside ? -dist : dist;
                     }
@@ -100,8 +119,10 @@ namespace StudioSoftBody
             return new C2FastSdf(bx0, by0, bz0, h, nx, ny, nz, d);
         }
 
+#if TESTVER
         internal static bool BruteForce; // tests: measure every cell to every face (the reference)
         internal static long LastOuterTicks; internal static int LastWindingCalls; // tests
+#endif
 
         // Faces bucketed in a coarse grid over the sampling box. The nearest face to a point is
         // searched ring by ring outward from the point's bucket, and the search stops once no

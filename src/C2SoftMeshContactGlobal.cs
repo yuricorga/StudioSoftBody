@@ -48,8 +48,8 @@ namespace StudioSoftBody
             globalWorld=world;globalCohort=cohort;globalTime=(float)time;
             globalDt=Clamp(dt,.001f,.05f,1f/60f);
             if(factory!=null&&!ReferenceEquals(collisionWorld,world)){Reset();collisionWorld=world;}
-            long started=Stopwatch.GetTimestamp();
-            try{BeginSurfaceFollowers();}finally{followerTiming.Add(started);}
+            long started=0;Clock(ref started);
+            try{BeginSurfaceFollowers();}finally{Took("follower",started);}
             if(Time.realtimeSinceStartup>=nextRefresh||Changed())Refresh();
             preparedEmpty=meshes.Count==0;
             foreach(Lease mesh in meshes)
@@ -66,8 +66,8 @@ namespace StudioSoftBody
             {
                 Lease mesh=meshes[m];mesh.CapturedNow=false;CheckBoundsOwnership(mesh);
                 if(!Active(mesh)){Restore(mesh);continue;}
-                string reason;long am=C2AllocProfile.Mark();bool ok=Capture(mesh,out reason);C2AllocProfile.Add(C2AllocProfile.CaptureSkin,ref am);
-                if(!ok)
+                string reason;
+                if(!Capture(mesh,out reason))
                 {
                     if(mesh.Refinement!=null)SuspendRefinement(mesh,"unsupported native refinement pose: "+reason);
                     else{mesh.Status="waiting for a valid native pose; retained skin/state: "+reason;}
@@ -144,7 +144,7 @@ namespace StudioSoftBody
                 Lease mesh=meshes[m];if(!mesh.CapturedNow)continue;
                 EnsureBackend(mesh);
                 IC2DeformationDiagnostics diagnostics=mesh.Backend as IC2DeformationDiagnostics;
-                if(diagnostics!=null)diagnostics.SetDiagnosticMode(diagnosticMode,diagnosticPaused,diagnosticStep);
+                if(diagnostics!=null)diagnostics.SetDiagnosticMode(diagnosticPaused||diagnosticMesh||diagnosticPins,diagnosticPaused,diagnosticStep);
                 Consume(mesh);
             }
         }
@@ -173,10 +173,7 @@ namespace StudioSoftBody
         // on those, so uploading it would change nothing visible. Error never accumulates: the
         // comparison is always against the displayed delta.
         internal static float SettleTolerance=1e-4f; // 0.1 mm: below a pixel in close-ups; never accumulates
-        internal static bool SettleSkip=true, SettleMeasure;
-        internal static long SettledSkips;
-        // Diagnostics: per checked frame, the largest bind-space row change (metres), and a histogram.
-        internal static readonly long[] SettleHistogram=new long[8]; static readonly float[] SettleEdges={2e-5f,5e-5f,1e-4f,2e-4f,5e-4f,1e-3f,5e-3f}; // <2e-5,<5e-5,<1e-4,<2e-4,<5e-4,<1e-3,<5e-3,more
+        internal static bool SettleSkip=true;
         internal bool GlobalSettled
         {
             get
@@ -197,9 +194,8 @@ namespace StudioSoftBody
                         int v=rows[q];Vector3 a=pending[v],b=shown[v];
                         float dx=Math.Abs(a.x-b.x),dy=Math.Abs(a.y-b.y),dz=Math.Abs(a.z-b.z);
                         if(dx>most)most=dx;if(dy>most)most=dy;if(dz>most)most=dz;
-                        if(!(most<=tol)&&!SettleMeasure)break;
+                        if(!(most<=tol))break;
                     }
-                    {float[] edges=SettleEdges;int bin=edges.Length;for(int k=0;k<edges.Length;k++)if(most<edges[k]){bin=k;break;}SettleHistogram[bin]++;}
                     if(!(most<=tol))return false;
                     count++;
                 }
@@ -213,10 +209,9 @@ namespace StudioSoftBody
             {
                 if(!mesh.CapturedNow||mesh.Pending==null)continue;
                 mesh.DisplayedSequence=mesh.PendingSequence;mesh.LastPublishedAt=Time.realtimeSinceStartup;
-                mesh.Pending=null;mesh.PendingHasDelta=false;totalPublished++;
+                mesh.Pending=null;totalPublished++;
                 mesh.Status="settled; display "+mesh.DisplayedSequence+" kept (no upload)";
             }
-            SettledSkips++;
         }
         // Prepared, but this character has no supported breast body (a male, say): it takes no
         // part in the shared frame and must not hold the other characters' capture or display.
@@ -347,7 +342,7 @@ namespace StudioSoftBody
         {
             if(!globalPrepared||!globalCaptured)return null;
             PreparedDisplay prepared=new PreparedDisplay();int vertices=0;
-            long started=Stopwatch.GetTimestamp();
+            long started=0;Clock(ref started);
             try
             {
                 foreach(Lease mesh in meshes)
@@ -371,30 +366,17 @@ namespace StudioSoftBody
                     if(rows!=null&&!mesh.SyncedVertexStages.Contains(item.Vertices))
                     {Array.Copy(mesh.OriginalVertices,item.Vertices,item.Vertices.Length);mesh.SyncedVertexStages.Add(item.Vertices);}
                     if(rows==null)mesh.SyncedVertexStages.Remove(item.Vertices);
-                    int rowCount=rows!=null?rows.Length:delta.Length;
-                    for(int q=0;q<rowCount;q++)
-                    {
-                        int v=rows!=null?rows[q]:q;
-                        if(Exact(delta[v],Vector3.zero))
-                        {
-                            // Zero bind motion is zero world motion: no map needed.
-                            item.Vertices[v]=mesh.OriginalVertices[v]+delta[v];
-                            if(!Finite(item.Vertices[v])){mesh.Pending=null;mesh.PendingHasDelta=false;Reject(mesh,"rejected current-pose cohort displacement at vertex "+v);return null;}
-                            continue;
-                        }
-                        Vector3 world=Forward(mesh,v,delta[v]);item.Vertices[v]=mesh.OriginalVertices[v]+delta[v];
-                        if(!Finite(world)||world.sqrMagnitude>MaximumWorldDelta*MaximumWorldDelta||!Finite(item.Vertices[v]))
-                        {mesh.Pending=null;mesh.PendingHasDelta=false;Reject(mesh,"rejected current-pose cohort displacement at vertex "+v);return null;}
-                        if(!Exact(delta[v],Vector3.zero))item.Any=true;
-                    }
+                    int failed=StageRows(mesh,delta,item.Vertices,rows,out item.Any);
+                    if(failed>=0){mesh.Pending=null;Reject(mesh,"rejected current-pose cohort displacement at vertex "+failed);return null;}
                     if(rows==null)mesh.SyncedVertexStages.Add(item.Vertices);
-                    if(!BuildNormals(mesh,delta,item.Any,out item.Normals))
-                    {mesh.Pending=null;mesh.PendingHasDelta=false;Reject(mesh,"unsupported matching cohort normal reconstruction");return null;}
+                    if(item.Any)item.Normals=KnownNormals(mesh,delta,result);
+                    if(item.Normals==null&&!BuildNormals(mesh,delta,item.Any,out item.Normals))
+                    {mesh.Pending=null;Reject(mesh,"unsupported matching cohort normal reconstruction");return null;}
                     prepared.Meshes.Add(item);vertices+=mesh.Vertices.Length;
                 }
                 return prepared;
             }
-            finally{publishTiming.Add(started);}
+            finally{Took("publish",started);}
         }
 
         internal void CommitGlobalPublication(object token)
@@ -405,7 +387,7 @@ namespace StudioSoftBody
                 Lease mesh=item.Mesh;
                 if(!Active(mesh))throw new InvalidOperationException("Native mesh ownership changed during cohort publication");
                 item.Touched=true;mesh.Dirty=true;
-                UploadMeshBuffers(mesh,item.Vertices,item.Normals);
+                UploadMeshBuffers(mesh,item.Vertices,item.Normals,true);
                 mesh.Vertices=item.Vertices;mesh.UploadedNormals=item.Normals;mesh.Uploaded=item.Any;
                 mesh.SettleVertices=item.Vertices;mesh.SettleBase=mesh.OriginalVertices;
                 mesh.DisplayedDelta=item.Any?item.Delta:null;mesh.NormalBlendRevision=mesh.BlendRevision;
@@ -427,7 +409,7 @@ namespace StudioSoftBody
             foreach(PreparedMesh item in prepared.Meshes)
             {
                 published++;
-                if(item.NewResult){item.Mesh.Pending=null;item.Mesh.PendingHasDelta=false;totalPublished++;}
+                if(item.NewResult){item.Mesh.Pending=null;totalPublished++;}
             }
             prepared.Finalized=true;
         }
@@ -471,15 +453,14 @@ namespace StudioSoftBody
             if(!globalPrepared)return;
             try
             {
-                long started=Stopwatch.GetTimestamp();
-                try{if(globalCaptured)ApplySurfaceFollowers();else RestoreSurfaceFollowers();}finally{followerTiming.Add(started);}
-                UpdateDiagnosticOverlay();
+                long started=0;Clock(ref started);
+                try{if(globalCaptured)ApplySurfaceFollowers();else RestoreSurfaceFollowers();}finally{Took("follower",started);}
                 note=factory==null?"unsupported: no qualified backend connected":collisionStatus+"; shared scene cohort "+globalCohort;
             }
             finally
             {
-                long elapsed=Stopwatch.GetTimestamp()-globalStarted;applyTiming.Calls++;applyTiming.Ticks+=elapsed;
-                lastMilliseconds=(float)TicksToMilliseconds(elapsed);globalPrepared=false;
+                Took("apply",globalStarted);
+                lastMilliseconds=(float)TicksToMilliseconds(Stopwatch.GetTimestamp()-globalStarted);globalPrepared=false;
             }
         }
     }

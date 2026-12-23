@@ -31,12 +31,7 @@ static class FingerHarness
             var ci = System.Globalization.CultureInfo.InvariantCulture; string e;
             if ((e = Environment.GetEnvironmentVariable("OUTCUR")) != null) C2FastSoftSolver.OutwardFromCurrent = e == "1";
             if ((e = Environment.GetEnvironmentVariable("CAPONE")) != null) C2FastSoftSolver.CapsuleOneSided = e == "1";
-            if ((e = Environment.GetEnvironmentVariable("FACES")) != null) C2FastSoftSolver.CapsuleFaces = e != "0";
             if ((e = Environment.GetEnvironmentVariable("UNWRAP")) != null) C2FastSoftSolver.UnwrapStep = float.Parse(e, ci);
-            if ((e = Environment.GetEnvironmentVariable("FCORNER")) != null) C2FastSoftSolver.FaceCornerSkip = float.Parse(e, ci);
-            if ((e = Environment.GetEnvironmentVariable("FBAND")) != null) C2FastSoftSolver.FaceDeadBand = float.Parse(e, ci);
-            if ((e = Environment.GetEnvironmentVariable("FRELAX")) != null) C2FastSoftSolver.FaceRelax = float.Parse(e, ci);
-            if ((e = Environment.GetEnvironmentVariable("FACESALL")) != null) C2FastSoftSolver.FacesLastPassOnly = e != "1";
             if ((e = Environment.GetEnvironmentVariable("PREACH")) != null) C2FastSoftSolver.PrimitiveReach = float.Parse(e, ci);
             if ((e = Environment.GetEnvironmentVariable("ONESIDEDR")) != null) C2FastSoftSolver.OneSidedMaxRadius = float.Parse(e, ci);
             Palm = Environment.GetEnvironmentVariable("PALM") == "1"; int.TryParse(Environment.GetEnvironmentVariable("PALM"), out PalmKind);

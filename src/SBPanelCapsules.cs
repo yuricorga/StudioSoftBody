@@ -39,8 +39,6 @@ namespace StudioSoftBody
             Say("The shapes " + name + " touches the breasts with. Changes are kept for " + name + " in every scene.", SBStyle.Dim);
             if (!capView.Ready) Say("No capsules could be measured on " + name + (capView.Problem != null ? ": " + capView.Problem : "."), SBStyle.Warn);
             if (Flip("Show capsules", "Draw this character's capsules, through everything. The chosen one is yellow, with the directions it moves in: red X, green Y, blue Z.", capShow)) capShow = !capShow;
-            if (owner.Get(null, SB.DetailedFingers) > .5f || owner.Get(who, SB.DetailedFingers) > .5f)
-                Say("Detailed fingers is on (Contact tab): it replaces the finger capsules on the breast. Turn it off to use the finger capsules.", SBStyle.Dim);
             Rect b = Inset(Line(26f));
             if (Act(Part(b, 0, 2), "Measure again", "Measure the capsules from the body again, for another outfit or body shape. Your changes stay.", false)) { capView = new C2BoneCapsules.View(who); capSel = -1; }
             GUI.enabled = SBCapsuleEdits.Any(name);

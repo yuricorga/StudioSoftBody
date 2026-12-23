@@ -15,11 +15,12 @@ namespace StudioSoftBody
 
         void DrawPaint()
         {
-            OCIChar on = scope ?? owner.ActiveCharacter; bool ready = on != null && owner.IsCharacterActive(on); C2MaterialBrush brush = owner.Brush; if (brush == null) return;
+            OCIChar on = scope ?? owner.ActiveCharacter; bool soft = on == null || owner.Get(on, SB.Breasts) > .5f, ready = soft && on != null && owner.IsCharacterActive(on); C2MaterialBrush brush = owner.Brush; if (brush == null) return;
             // Damping acts only on a breast that moves by itself.
             bool touched = on == null || owner.Get(on, SB.ContactOnly) > .5f; if (touched) brush.Elastic = true;
+            if (!soft) owner.PaintMode = false;
             Open("BRUSH");
-            Say(!ready ? "Turn the soft body on for a character to paint." : scope != null ? "Only for this character, saved with the scene." :
+            Say(!soft ? "Turn on Soft breasts (Breasts tab) to paint them." : !ready ? "Turn the soft body on for a character to paint." : scope != null ? "Only for this character, saved with the scene." :
                 "For every character without a map of their own" + (owner.Store.Find(on).HasMaps ? ". " + SBPlugin.Name(on) + " has one: select them to change it." : "."), SBStyle.Dim);
             GUI.enabled = ready;
             if (Flip("Paint", "Colours the breast and makes the left mouse button the brush while it points at the breast. Beside the breast, and with the right and middle button, the mouse still moves the camera.", owner.PaintMode)) owner.PaintMode = !owner.PaintMode;

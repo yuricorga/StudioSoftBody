@@ -101,8 +101,7 @@ namespace StudioSoftBody
         private int ownHandScopeCount, softSurfaceAdmissionDepth, ownHandParts, ownHandEnabled;
         private Transform ownHandRig;
         private float nextOwnHandRefresh;
-        private string ownHandNote = "own hands pending";
-        private int softFrame = -1, softQueries, softPatches, softRejected, softCandidates;
+        private int softFrame = -1, softQueries;
         private bool softDeferred;
         private long softCallStarted;
         private double softElapsedMs;
@@ -134,47 +133,20 @@ namespace StudioSoftBody
         private readonly List<int> removedItems = new List<int>();
         private readonly List<ItemRecord> publishedItems = new List<ItemRecord>();
         private readonly Dictionary<int, bool> admissionCache = new Dictionary<int, bool>(256);
-        private int admissionFrame = -1, geometryRevision;
-        private int perfFrame = -1, framePhysicsQueries, frameScopes, frameProxyToggles, frameCharacterRefits;
-        private long scopeStarted, totalPhysicsQueries, totalBakes, totalCooks, unchangedSkinChecks;
-        private double tickLastMs, tickMaxMs, physicsFrameMs, physicsQueryMaxMs, scopeMaxMs;
-        private double bakeLastMs, bakeMaxMs, cookLastMs, cookMaxMs;
+        private int admissionFrame = -1;
+        private double bakeLastMs, cookLastMs;
         private int generation, validateCursor, queryDepth, lastSceneSignature;
         private float nextInventory;
         private Vector3 centre;
         private bool disposed, sweepStarted, initialInventoryComplete, sceneSignatureKnown;
         private int rejectedMeshes, failedMeshCount;
         private int skippedCapacity, skippedLarge, skippedFailed, sweepCapacity, sweepLarge, sweepFailed;
-        private int cookFrame = -1, registryChanges, completedGeneration;
+        private int cookFrame = -1, registryChanges;
         private bool registryInterrupted;
         private string itemCoverage = "Workspace item inventory pending";
         private const int MaxContactCharacters = 16;
 
-        internal bool IsBuilding { get { return !disposed && (inventory.Count > 0 || itemIterator != null); } }
-        internal string ItemCoverageNote { get { return itemCoverage; } }
-        internal int InventoryVersion { get { return completedGeneration; } }
-        internal int GeometryRevision { get { return geometryRevision; } }
-        internal string CharacterCoverage { get { return measuredCharacters.Note+"; "+nativeCharacters.Note; } }
-        internal string SoftContactNote { get { return "skin contacts " + softPatches + ", candidates " + softCandidates +
-            ", physics " + softQueries + "/" + MaxSoftQueries + ", elapsed " +
-            Milliseconds(softElapsedMs) +
-            "ms, rejected " + softRejected + (softDeferred ? "; partial/budget-limited" : "") + "; " + ownHandNote; } }
         internal bool SoftContactDeferred { get { StartSoftFrame(); return softDeferred; } }
-        internal string PerformanceNote
-        {
-            get
-            {
-                return "environment tick last/max " + Milliseconds(tickLastMs) + "/" + Milliseconds(tickMaxMs) +
-                    "ms; physics " + framePhysicsQueries + " calls " + Milliseconds(physicsFrameMs) + "ms, worst call " + Milliseconds(physicsQueryMaxMs) +
-                    "ms; scopes " + frameScopes + ", toggles " + frameProxyToggles + ", body refits " + frameCharacterRefits +
-                    "; worst scope " + Milliseconds(scopeMaxMs) + "ms; bakes/cooks " + totalBakes + "/" + totalCooks +
-                    ", bake last/max " + Milliseconds(bakeLastMs) + "/" + Milliseconds(bakeMaxMs) +
-                    "ms, cook last/max " + Milliseconds(cookLastMs) + "/" + Milliseconds(cookMaxMs) +
-                    "ms; unchanged skin checks " + unchangedSkinChecks + "; total physics " + totalPhysicsQueries + "; " + SoftContactNote;
-            }
-        }
-        private static string Milliseconds(double value)
-        { return value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture); }
         internal string CoverageNote
         {
             get
@@ -198,30 +170,19 @@ namespace StudioSoftBody
                 foreach (KeyValuePair<int, ObjectCtrlInfo> row in studio.dicObjectCtrl)
                     if (ReferenceEquals(row.Value, owner)) { ownActorId = row.Key; break; }
             actorRoot = owner.charInfo != null ? owner.charInfo.transform : null;
-            measuredCharacters = new C2CharacterGeometry(actorRoot, RegisterMeasuredCharacter, RemoveMeasuredCharacter,
-                delegate { geometryRevision++; });
+            measuredCharacters = new C2CharacterGeometry(actorRoot, RegisterMeasuredCharacter, RemoveMeasuredCharacter);
             nativeCharacters = new C2CharacterContactMeshes(owner);
         }
 
         internal void Tick(float dt, Vector3 position)
         {
             if (disposed || !Finite(position)) return;
-            StartPerformanceFrame();
-            long started = Stopwatch.GetTimestamp();
-            try
-            {
-                TickCore(dt, position);
-                // Cached character meshes get an independent soft1.2ms slice.
-                measuredCharacters.Tick(position, Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * .0012));
-                // Exact numeric surfaces have an independent bounded discovery
-                // slice, and do not depend on FinalIK/fallback capsule readiness.
-                nativeCharacters.Tick(position, Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * .0012));
-            }
-            finally
-            {
-                tickLastMs = ElapsedMilliseconds(started);
-                tickMaxMs = Math.Max(tickMaxMs, tickLastMs);
-            }
+            TickCore(dt, position);
+            // Cached character meshes get an independent soft 1.2 ms slice.
+            measuredCharacters.Tick(position, Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * .0012));
+            // Exact numeric surfaces have an independent bounded discovery
+            // slice, and do not depend on FinalIK/fallback capsule readiness.
+            nativeCharacters.Tick(position, Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * .0012));
         }
 
         private void TickCore(float dt, Vector3 position)
@@ -330,7 +291,6 @@ namespace StudioSoftBody
                     if (!CharacterVisible(row.Value) || !registryInterrupted && row.Value.Seen != generation) staleCharacters.Add(row.Key);
                 foreach (int id in staleCharacters) RemoveCharacter(id);
                 PublishItems();
-                completedGeneration = generation;
                 sweepStarted = false;
                 if (!registryInterrupted) initialInventoryComplete = true;
                 skippedCapacity = sweepCapacity; skippedLarge = sweepLarge; skippedFailed = sweepFailed;
@@ -350,7 +310,7 @@ namespace StudioSoftBody
                     // may cover the entire room: recooking it at 4Hz freezes
                     // frames even though its rendered shape never changed.
                     surface.NextBake = Time.unscaledTime + .25f;
-                    if (!SkinPoseChanged(surface)) { unchangedSkinChecks++; continue; }
+                    if (!SkinPoseChanged(surface)) continue;
                     cookFrame = Time.frameCount;
                     if (!Rebake(surface)) RemoveSurface(surface);
                     break;
@@ -428,7 +388,6 @@ namespace StudioSoftBody
                 Rig = actor.charInfo.animBody != null ? actor.charInfo.animBody.transform : root,
                 LeftShoulder = b.leftUpperArm, RightShoulder = b.rightUpperArm };
             characters.Add(id, record);
-            geometryRevision++;
             float shoulder = Vector3.Distance(b.leftUpperArm.position, b.rightUpperArm.position);
             if (Single.IsNaN(shoulder) || Single.IsInfinity(shoulder) || shoulder < .05f) shoulder = .32f;
             record.ShoulderWidth = shoulder;
@@ -522,23 +481,22 @@ namespace StudioSoftBody
                         if (Mathf.Abs(part.Proxy.radius - radius) > .00005f) part.Proxy.radius = radius;
                         if (Mathf.Abs(part.Proxy.height - height) > .00005f) part.Proxy.height = height;
                         part.LastA = a; part.LastB = b; part.LastScale = scale; part.LastSize = size; part.HasPose = true;
-                        frameCharacterRefits++;
                     }
-                    part.Proxy.enabled = true; scopeProxies.Add(part.Proxy); frameProxyToggles++;
+                    part.Proxy.enabled = true; scopeProxies.Add(part.Proxy);
                 }
             }
-            frameProxyToggles += measuredCharacters.Enable(scopeProxies, centre);
+            measuredCharacters.Enable(scopeProxies, centre);
         }
 
         private void RegisterMeasuredCharacter(Collider collider)
         {
             proxyIds.Add(collider.GetInstanceID()); characterProxyIds.Add(collider.GetInstanceID());
-            proxyObjectIds.Add(collider.gameObject.GetInstanceID()); geometryRevision++;
+            proxyObjectIds.Add(collider.gameObject.GetInstanceID());
         }
         private void RemoveMeasuredCharacter(Collider collider)
         {
             proxyIds.Remove(collider.GetInstanceID()); characterProxyIds.Remove(collider.GetInstanceID());
-            proxyObjectIds.Remove(collider.gameObject.GetInstanceID()); geometryRevision++;
+            proxyObjectIds.Remove(collider.gameObject.GetInstanceID());
         }
 
         private void RemoveCharacter(int id)
@@ -554,19 +512,16 @@ namespace StudioSoftBody
                     UnityEngine.Object.Destroy(part.Proxy.gameObject);
                 }
             characters.Remove(id);
-            geometryRevision++;
         }
 
         private bool CharacterSurface(Collider collider)
         { return collider != null && characterProxyIds.Contains(collider.GetInstanceID()); }
 
         internal bool IsOtherCharacterContact(Collider collider) { return CharacterSurface(collider); }
-        internal bool CaptureCharacterMeshes(Bounds[] regions, int regionCount,
-            List<C2CharacterContactMesh> output, List<string> exclusions)
-        { return nativeCharacters.Capture(regions, regionCount, output, exclusions); }
-        internal bool CaptureMouthMeshes(Bounds[] regions, int regionCount,
-            List<C2CharacterContactMesh> output, List<string> exclusions)
-        { return nativeCharacters.Capture(regions, regionCount, output, exclusions, true); }
+        internal bool CaptureCharacterMeshes(Bounds[] regions, int regionCount, List<C2CharacterContactMesh> output)
+        { return nativeCharacters.Capture(regions, regionCount, output, false); }
+        internal bool CaptureMouthMeshes(Bounds[] regions, int regionCount, List<C2CharacterContactMesh> output)
+        { return nativeCharacters.Capture(regions, regionCount, output, true); }
 
         // Native skin capture obtains exact numeric character surfaces. Keep
         // legacy bone volumes out of its PhysX broad phase, including when the
@@ -583,7 +538,7 @@ namespace StudioSoftBody
                 nativeSuppressedCharacters.Clear();
                 foreach (Collider collider in scopeProxies)
                     if (collider != null && collider.enabled && CharacterSurface(collider))
-                    { nativeSuppressedCharacters.Add(collider); collider.enabled = false; frameProxyToggles++; }
+                    { nativeSuppressedCharacters.Add(collider); collider.enabled = false; }
             }
         }
         internal void EndNativeCollisionQueries()
@@ -599,7 +554,7 @@ namespace StudioSoftBody
                         if (queryDepth > 0)
                             foreach (Collider collider in nativeSuppressedCharacters)
                                 if (collider != null && scopeProxies.Contains(collider) && CharacterSurface(collider))
-                                { collider.enabled = true; frameProxyToggles++; }
+                                { collider.enabled = true; }
                     }
                     finally { nativeSuppressedCharacters.Clear(); }
                 }
@@ -632,7 +587,6 @@ namespace StudioSoftBody
             if (!identityChanged && Time.unscaledTime < nextOwnHandRefresh) return;
             nextOwnHandRefresh = Time.unscaledTime + 2f;
             Array.Clear(ownHandCandidateJoints, 0, ownHandCandidateJoints.Length);
-            bool limited = false;
             for (int h = 0; h < ownHands.Length; ++h)
             {
                 OwnHand hand = ownHands[h]; Transform wrist = h == 0 ? left : right;
@@ -648,11 +602,10 @@ namespace StudioSoftBody
                         { ownHandCandidateJoints[h * 20 + j] = current; break; }
                     for (int c = current.childCount - 1; c >= 0; --c)
                     {
-                        if (pending == ownHandSearch.Length) { limited = true; break; }
+                        if (pending == ownHandSearch.Length) break;
                         ownHandSearch[pending++] = current.GetChild(c);
                     }
                 }
-                if (pending > 0) limited = true;
                 Array.Clear(ownHandSearch, 0, ownHandSearch.Length);
                 bool changed = identityChanged || hand.Wrist != wrist;
                 for (int j = 0; !changed && j < hand.Joints.Length; ++j)
@@ -675,8 +628,6 @@ namespace StudioSoftBody
             }
             ownHandRig = rig;
             Array.Clear(ownHandCandidateJoints, 0, ownHandCandidateJoints.Length);
-            ownHandNote = "own hands " + ownHandParts + "/" + MaxOwnHandParts + " measured palm/finger primitives" +
-                (limited ? "; hand hierarchy scan limited" : "");
         }
 
         private void AddOwnHandPart(OwnHand hand, Transform start, Transform end, bool palm, bool thumb)
@@ -701,13 +652,13 @@ namespace StudioSoftBody
             proxy.enabled = false;
             hand.Parts.Add(new OwnHandPart { Start = start, End = end, Proxy = proxy, Palm = palm, Thumb = thumb,
                 ReferenceLength = length });
-            ownHandProxyIds.Add(proxy.GetInstanceID()); proxyObjectIds.Add(obj.GetInstanceID()); ownHandParts++; geometryRevision++;
+            ownHandProxyIds.Add(proxy.GetInstanceID()); proxyObjectIds.Add(obj.GetInstanceID()); ownHandParts++;
         }
 
         private void EnableOwnHandQueries()
         {
             if (!OwnActorCurrent() || ownActor.finalIK == null || ownActor.finalIK.references == null)
-            { ownHandNote = "own hands unavailable/hidden"; return; }
+            return;
             RefreshOwnHands(); ownHandEnabled = 0;
             foreach (OwnHand hand in ownHands)
             {
@@ -734,9 +685,8 @@ namespace StudioSoftBody
                         if (capsule != null) { capsule.radius = radius; capsule.height = length + radius * 2f; }
                         else ((SphereCollider)part.Proxy).radius = radius;
                         part.LastA = a; part.LastB = b; part.LastScale = scale; part.LastRadius = radius; part.HasPose = true;
-                        frameCharacterRefits++;
                     }
-                    part.Proxy.enabled = true; ownHandEnabled++; frameProxyToggles++;
+                    part.Proxy.enabled = true; ownHandEnabled++;
                 }
             }
         }
@@ -746,7 +696,7 @@ namespace StudioSoftBody
             if (ownHandEnabled == 0) return;
             foreach (OwnHand hand in ownHands)
                 foreach (OwnHandPart part in hand.Parts)
-                    if (part.Proxy != null && part.Proxy.enabled) { part.Proxy.enabled = false; frameProxyToggles++; }
+                    if (part.Proxy != null && part.Proxy.enabled) { part.Proxy.enabled = false; }
             ownHandEnabled = 0;
         }
 
@@ -756,7 +706,7 @@ namespace StudioSoftBody
                 if (part.Proxy != null)
                 {
                     ownHandProxyIds.Remove(part.Proxy.GetInstanceID()); proxyObjectIds.Remove(part.Proxy.gameObject.GetInstanceID());
-                    part.Proxy.enabled = false; UnityEngine.Object.Destroy(part.Proxy.gameObject); ownHandParts--; geometryRevision++;
+                    part.Proxy.enabled = false; UnityEngine.Object.Destroy(part.Proxy.gameObject); ownHandParts--;
                 }
             hand.Parts.Clear(); Array.Clear(hand.Joints, 0, hand.Joints.Length);
             hand.Wrist = hand.Index = hand.Middle = hand.Little = null;
@@ -765,7 +715,7 @@ namespace StudioSoftBody
         private void StartSoftFrame()
         {
             if (softFrame == Time.frameCount) return;
-            softFrame = Time.frameCount; softQueries = softPatches = softRejected = softCandidates = 0;
+            softFrame = Time.frameCount; softQueries = 0;
             softDeferred = false; softElapsedMs = 0; softCallStarted = 0;
         }
 
@@ -814,13 +764,13 @@ namespace StudioSoftBody
                     { complete = false; continue; }
                     if (!SoftQueryAvailable()) { complete = false; break; }
                     Vector3 halfExtents = region.extents + Vector3.one * .006f;
-                    int found = OverlapBoxNonAlloc(region.center, halfExtents, overlaps, -1, QueryTriggerInteraction.Ignore);
+                    int found = Physics.OverlapBoxNonAlloc(region.center, halfExtents, overlaps, Quaternion.identity, -1, QueryTriggerInteraction.Ignore);
                     Collider[] buffer = overlaps;
                     if (found == overlaps.Length)
                     {
                         if (SoftQueryAvailable())
                         {
-                            found = OverlapBoxNonAlloc(region.center, halfExtents, largeOverlaps, -1, QueryTriggerInteraction.Ignore);
+                            found = Physics.OverlapBoxNonAlloc(region.center, halfExtents, largeOverlaps, Quaternion.identity, -1, QueryTriggerInteraction.Ignore);
                             buffer = largeOverlaps;
                         }
                         else complete = false;
@@ -869,7 +819,6 @@ namespace StudioSoftBody
                         else complete = false;
                     }
                 if (!complete) softDeferred = true;
-                softCandidates += count;
                 return complete;
             }
             catch (Exception) { softDeferred = true; return false; }
@@ -983,9 +932,9 @@ namespace StudioSoftBody
                 if (skin != null)
                 {
                     baked = new Mesh(); baked.name = "C2.PropContactSnapshot"; baked.hideFlags = HideFlags.HideAndDontSave;
-                    long bakeStarted = Stopwatch.GetTimestamp(); totalBakes++;
+                    long bakeStarted = Stopwatch.GetTimestamp();
                     try { skin.BakeMesh(baked); }
-                    finally { bakeLastMs = ElapsedMilliseconds(bakeStarted); bakeMaxMs = Math.Max(bakeMaxMs, bakeLastMs); }
+                    finally { bakeLastMs = ElapsedMilliseconds(bakeStarted); }
                     if (baked.vertexCount == 0) throw new InvalidOperationException("Prop skin produced no vertices");
                 }
                 item = new GameObject("C2.QueryGeometry");
@@ -995,9 +944,9 @@ namespace StudioSoftBody
                 MeshCollider collider = item.AddComponent<MeshCollider>();
                 collider.enabled = false;
                 collider.convex = false;
-                long cookStarted = Stopwatch.GetTimestamp(); totalCooks++;
+                long cookStarted = Stopwatch.GetTimestamp();
                 try { collider.sharedMesh = baked != null ? baked : mesh; }
-                finally { cookLastMs = ElapsedMilliseconds(cookStarted); cookMaxMs = Math.Max(cookMaxMs, cookLastMs); }
+                finally { cookLastMs = ElapsedMilliseconds(cookStarted); }
                 Surface surface = new Surface { Filter = filter, Renderer = renderer,
                     Mesh = mesh, Skin = skin, Baked = baked, Proxy = collider, Seen = generation, Id = id,
                     ItemId = owner == null ? -1 : owner.Id, Owner = owner, NextBake = Time.unscaledTime + SkinRefreshDelay(),
@@ -1007,7 +956,6 @@ namespace StudioSoftBody
                 byFilter[id] = surface;
                 proxyIds.Add(collider.GetInstanceID());
                 proxyObjectIds.Add(item.GetInstanceID());
-                geometryRevision++;
                 return true;
             }
             catch (Exception)
@@ -1100,7 +1048,7 @@ namespace StudioSoftBody
             try
             {
                 RefreshSkinLayout(surface);
-                long bakeStarted = Stopwatch.GetTimestamp(); totalBakes++;
+                long bakeStarted = Stopwatch.GetTimestamp();
                 // Bake into the spare mesh and hand the collider a different
                 // instance. Clearing and re-assigning the same instance left
                 // the collider empty on every other re-bake once it had been
@@ -1110,16 +1058,15 @@ namespace StudioSoftBody
                 { surface.Spare = new Mesh(); surface.Spare.name = "C2.PropContactSnapshot"; surface.Spare.hideFlags = HideFlags.HideAndDontSave; }
                 Mesh next = surface.Spare;
                 try { surface.Skin.BakeMesh(next); }
-                finally { bakeLastMs = ElapsedMilliseconds(bakeStarted); bakeMaxMs = Math.Max(bakeMaxMs, bakeLastMs); }
+                finally { bakeLastMs = ElapsedMilliseconds(bakeStarted); }
                 if (next.vertexCount == 0) return false;
-                long cookStarted = Stopwatch.GetTimestamp(); totalCooks++;
+                long cookStarted = Stopwatch.GetTimestamp();
                 try { surface.Proxy.sharedMesh = next; }
-                finally { cookLastMs = ElapsedMilliseconds(cookStarted); cookMaxMs = Math.Max(cookMaxMs, cookLastMs); }
+                finally { cookLastMs = ElapsedMilliseconds(cookStarted); }
                 if (surface.Proxy.sharedMesh != next) return false;
                 surface.Spare = surface.Baked; surface.Baked = next;
                 CaptureSkinPose(surface);
                 surface.NextBake = Time.unscaledTime + SkinRefreshDelay();
-                geometryRevision++;
                 return true;
             }
             catch (Exception)
@@ -1167,7 +1114,6 @@ namespace StudioSoftBody
         {
             byFilter.Remove(surface.Id);
             surfaces.Remove(surface);
-            geometryRevision++;
             if (surface.Proxy != null)
             {
                 proxyIds.Remove(surface.Proxy.GetInstanceID());
@@ -1268,14 +1214,13 @@ namespace StudioSoftBody
         private void BeginQueries()
         {
             if (queryDepth++ > 0) return;
-            StartPerformanceFrame(); frameScopes++; scopeStarted = Stopwatch.GetTimestamp();
             scopeProxies.Clear();
             for (int i = 0; i < surfaces.Count; ++i)
             {
                 Surface surface = surfaces[i];
                 if (!RefreshSurface(surface)) continue;
                 surface.Proxy.enabled = true;
-                scopeProxies.Add(surface.Proxy); frameProxyToggles++;
+                scopeProxies.Add(surface.Proxy);
             }
             if (nativeCollisionDepth == 0) EnableCharacterQueries();
         }
@@ -1285,9 +1230,8 @@ namespace StudioSoftBody
             if (queryDepth <= 0) return;
             if (--queryDepth > 0) return;
             for (int i = 0; i < scopeProxies.Count; ++i)
-                if (scopeProxies[i] != null) { scopeProxies[i].enabled = false; frameProxyToggles++; }
+                if (scopeProxies[i] != null) { scopeProxies[i].enabled = false; }
             scopeProxies.Clear();
-            scopeMaxMs = Math.Max(scopeMaxMs, ElapsedMilliseconds(scopeStarted));
             DisableOwnHandQueries(); ownHandScopeCount = 0;
             queryDepth = 0;
         }
@@ -1304,7 +1248,7 @@ namespace StudioSoftBody
             {
                 StartSoftFrame(); long started = Stopwatch.GetTimestamp();
                 try { EnableOwnHandQueries(); }
-                catch (Exception) { DisableOwnHandQueries(); softDeferred = true; ownHandNote = "own hands unavailable; preparation failed"; }
+                catch (Exception) { DisableOwnHandQueries(); softDeferred = true; }
                 finally { softElapsedMs += ElapsedMilliseconds(started); }
             }
         }
@@ -1321,41 +1265,19 @@ namespace StudioSoftBody
         private static double ElapsedMilliseconds(long started)
         { return (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency; }
 
-        private void StartPerformanceFrame()
-        {
-            if (perfFrame == Time.frameCount) return;
-            perfFrame = Time.frameCount; framePhysicsQueries = frameScopes = frameProxyToggles = frameCharacterRefits = 0;
-            physicsFrameMs = 0.0;
-        }
-
-        private void RecordPhysics(long started)
-        {
-            double elapsed = ElapsedMilliseconds(started);
-            framePhysicsQueries++; totalPhysicsQueries++; physicsFrameMs += elapsed;
-            physicsQueryMaxMs = Math.Max(physicsQueryMaxMs, elapsed);
-        }
-
-        private int OverlapBoxNonAlloc(Vector3 centre, Vector3 halfExtents, Collider[] results, int mask, QueryTriggerInteraction trigger)
-        {
-            StartPerformanceFrame(); long started = Stopwatch.GetTimestamp();
-            try { return Physics.OverlapBoxNonAlloc(centre, halfExtents, results, Quaternion.identity, mask, trigger); }
-            finally { RecordPhysics(started); }
-        }
-
         internal void Clear()
         {
             DisableOwnHandQueries();
             foreach (OwnHand hand in ownHands) RemoveOwnHand(hand);
             ownHandProxyIds.Clear(); ownHandRig = null; nextOwnHandRefresh = 0f;
             ownHandScopeCount = softSurfaceAdmissionDepth = ownHandParts = 0;
-            ownHandNote = "own hands pending";
             measuredCharacters.Clear();
             nativeCharacters.Clear();
             for (int i = surfaces.Count - 1; i >= 0; --i) RemoveSurface(surfaces[i]);
             List<int> characterKeys = new List<int>(characters.Keys);
             foreach (int id in characterKeys) RemoveCharacter(id);
             byFilter.Clear(); proxyIds.Clear(); proxyObjectIds.Clear(); inventory.Clear(); visited.Clear(); failedMeshes.Clear();
-            characterProxyIds.Clear(); admissionCache.Clear(); admissionFrame = -1; geometryRevision++;
+            characterProxyIds.Clear(); admissionCache.Clear(); admissionFrame = -1;
             staleCharacters.Clear(); removedItems.Clear(); publishedItems.Clear();
             if (itemIterator != null) { itemIterator.Dispose(); itemIterator = null; }
             items.Clear(); itemRoots.Clear();

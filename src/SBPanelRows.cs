@@ -28,6 +28,7 @@ namespace StudioSoftBody
             rows[(int)SB.OnePiece] = new Row("Lift as one piece", "A breast lifted or pulled by a hand comes along whole. 0: normal. 1: twice as strong, it keeps its round shape more and dents less. Breasts that use the small volume are not affected.", 2, "", 1f);
             rows[(int)SB.Damping] = new Row("Damping", "How fast movement dies out. Low: the breasts keep moving after a push or a pose change. High: they settle almost at once.", 1, "/s", 1f);
             rows[(int)SB.Gravity] = new Row("Gravity", "How heavy the tissue is. 1 is normal gravity, 0 is weightless, 2 is twice as heavy.", 2, "g", 1f);
+            rows[(int)SB.Breasts] = new Row("Soft breasts", "The breasts are soft: hands, bodies and items press into them. Off: they keep the shape and movement the game and other plugins give them, and cost almost nothing. Butt, thighs and skirts can still be on.", 0, "", 1f);
             rows[(int)SB.ContactOnly] = new Row("Simulate", "Only when touched: the breasts are simulated only while something touches them, and then only deform. Costs the least. Always: they also have weight, sway and bounce of their own.", 0, "", 1f);
             rows[(int)SB.Separation] = new Row("Press against each other", "Left and right breast do not overlap: where their shapes overlap they flatten against each other, and where something presses them together they meet.", 0, "", 1f);
             rows[(int)SB.SeparationGap] = new Row("Spacing", "A small space kept between the two breasts where they meet.", 1, "mm", 1000f);
@@ -37,18 +38,35 @@ namespace StudioSoftBody
             rows[(int)SB.SuctionOn] = new Row("Mouth suction", "A mouth on this breast gently draws the skin in front of the lips into it. Off: the mouth only touches.", 0, "", 1f);
             rows[(int)SB.Suction] = new Row("Suction strength", "How strongly a mouth draws the skin in.", 2, "", 1f);
             rows[(int)SB.PropGrip] = new Row("Item grip", "How strongly firmly pressed skin sticks to a Studio item. Higher: a hard push carries the breast along instead of slipping, but rubbing drags the skin more.", 2, "", 1f);
-            rows[(int)SB.Garments] = new Row("Clothes follow the skin", "The top, the bra and accessories worn on the chest move with the soft skin and stay over it: the breasts do not come out through them. Gloves, sleeves and other clothes do not. Cloth more than 3.5 cm away is left as it is.", 0, "", 1f);
+            rows[(int)SB.Garments] = new Row("Clothes follow the skin", "Clothes over the breasts, and over the butt and thighs while they are soft, move with the skin and stay over it. So do accessories worn on the chest. Gloves and sleeves do not. Cloth more than 3.5 cm away is left as it is.", 0, "", 1f);
+            rows[(int)SB.Skirts] = new Row("Skirts lie on her", "Skirts hang like cloth, lie on her hips and legs, and hands, arms, bodies, items, the ground and furniture hold them off; a jacket's hem over one and a petticoat under it go along. Off: the game's own skirt, which floats around her and lets the thighs through. Needs Clothes follow the skin. A skirt posed by hand (FK) is left alone.", 0, "", 1f);
             rows[(int)SB.SmoothDents] = new Row("Smooth dents", "Evens out the skin around a pressing hand, so it wraps each finger in a rounded dent instead of spikes and sharp ridges.", 0, "", 1f);
             rows[(int)SB.SmallVolume] = new Row("Small breast volume", "Breasts under about 1.1 litres each use a lighter volume made for that size: they keep their shape better and cost less. Large breasts are not affected.", 0, "", 1f);
             rows[(int)SB.SkinDetail] = new Row("Skin detail", "Splits the breast skin into smaller triangles so fingers leave their own shape. Body mesh is the normal look. x2 and x4 give sharper finger edges and cost more. Changing it restarts the soft body.", 0, "", 1f);
             rows[(int)SB.NippleHardness] = new Row("Nipple hardness", "How firm the nipples are under a finger. 0: they flatten to about 60% of their height. 1: they hardly flatten and press into the breast instead. The areola stays as soft as the breast. Studio's own Nipple Stiffness still sets how erect they are.", 2, "", 1f);
-            rows[(int)SB.BodyContact] = new Row("Body collisions", "Other characters' bodies touch this character's breasts: torso, arms, legs, head, face and mouth, penis, and another character's breasts. Also her own arms. Off: they pass through.", 0, "", 1f);
-            rows[(int)SB.HandContact] = new Row("Hand collisions", "Hands and fingers touch this character's breasts: her own and other characters'. Off: they pass through.", 0, "", 1f);
-            rows[(int)SB.EnvironmentContact] = new Row("Environment collisions", "Studio items and scenery touch this character's breasts. Off: they pass through.", 0, "", 1f);
+            rows[(int)SB.BodyContact] = new Row("Body collisions", "Other characters' bodies touch this character's soft skin and skirt: torso, arms, legs, head, face and mouth, penis and breasts. Also her own arms. Off: they pass through.", 0, "", 1f);
+            rows[(int)SB.HandContact] = new Row("Hand collisions", "Hands and fingers touch this character's soft skin and skirt: her own and other characters'. Off: they pass through.", 0, "", 1f);
+            rows[(int)SB.EnvironmentContact] = new Row("Environment collisions", "Studio items, the ground and scenery touch this character's soft skin and skirt. Off: they pass through.", 0, "", 1f);
             rows[(int)SB.DetailedFingers] = new Row("Detailed fingers", "Fingers touch with their real mesh shape instead of simple capsules, and the skin comes up between and around them. Works on the plain body mesh; Skin detail x2 or x4 makes the edges sharper. Other characters' hands only; palms stay simple. Costs more.", 0, "", 1f);
             rows[(int)SB.DentSpread] = new Row("Dent spread", "How far the skin around a press is pulled in with it. 0: only what the finger touches sinks, a sharp mark. Higher: a soft dip around every finger, wider the deeper it presses.", 2, "", 1f);
             rows[(int)SB.NipplePull] = new Row("Nipple pull", "How much of the skin around a nipple goes in with it when it is pushed into the breast. Low: the nipple sinks in on its own. 1: the areola and the skin around go along, as before 0.4.12.", 2, "", 1f);
+            PartRows(rows, SB.Butt, "Soft butt", "butt", "cheek"); PartRows(rows, SB.Thighs, "Soft thighs", "thighs", "thigh");
+            rows[(int)SB.ThighsReach] = new Row("Jiggle reach", "How far down the thighs the jiggle and its ripple go. 0: only the upper thigh, below the butt. 1: almost down to the knee. It always fades out before the knee.", 2, "", 1f);
             return rows;
+        }
+
+        static void PartRows(Row[] rows, SB first, string on, string part, string one)
+        {
+            int f = (int)first;
+            rows[f] = new Row(on, "The " + part + " are soft: hands, bodies and items press into them, and they jiggle when the body moves. Butt and upper thighs share one simulation beside the breasts. Clothes and stockings move with it. Turning on the first of the two, or turning off the last, restarts the soft body.".Replace("The butt are soft: hands, bodies and items press into them, and they jiggle", "The butt is soft: hands, bodies and items press into it, and it jiggles"), 0, "", 1f);
+            rows[f + 1] = new Row("Firmness", "How firm the flesh is to the touch. Low: a finger leaves its own soft dent. High: tight flesh, the skin around is pushed in with it, springs back fast, and it all jiggles less.", 2, "x", 1f);
+            rows[f + 2] = new Row("Shape hold", "How strongly the flesh keeps its own shape and goes back to it after a press. High: it comes back at once and jiggles less. Low: it comes back slowly and swings farther.", 2, "x", 1f);
+            rows[f + 3] = new Row("Jiggle", "How far the " + part + " swing when the body moves, stops or lands. 0: no jiggle. 1: normal. 3: very exaggerated. Low Firmness and Shape hold make it swing farther.", 2, "x", 1f);
+            rows[f + 4] = new Row("Speed", "Bounces per second. Low: slow and heavy. High: quick and tight.", 2, "Hz", 1f);
+            rows[f + 5] = new Row("Settling", "How quickly the jiggle stops. Low: it keeps wobbling, at 0.1 and under for seconds. 1: it swings back once without wobbling.", 2, "", 1f);
+            rows[f + 6] = new Row("Ripple", "0: each " + one + " swings as one piece. Higher: the bottom swings slower than the top, so the motion runs through it as a wave.", 2, "", 1f);
+            rows[f + 7] = new Row("Jiggle from touch", "How much a press, a slap or a hand letting go sets it swinging. A slap also sends waves through the flesh, the stronger the faster and deeper it lands; the butt makes bigger ones than the thighs. 0: no slap waves, only the body's own movement makes it swing.", 2, "x", 1f);
+            rows[f + 8] = new Row("Dent spread", "How far the skin around a press is pulled in with it, much wider than on the breasts. 0: only close to the finger. 1: a wide, soft dip. Higher Firmness makes it wider still. Waves run faster the higher it is.", 2, "", 1f);
         }
 
         // The number box being typed in: its row, whose setting it is, and its text.
@@ -60,7 +78,7 @@ namespace StudioSoftBody
 
         // A character's own value carries the accent mark; its arrow goes back to the global one.
         // On Global the arrow goes back to the default.
-        bool CanReset(SB s) { return scope != null ? owner.Store.Own(scope, s) : Math.Abs(owner.Get(null, s) - SBField.All[(int)s].Default) > 1e-5f; }
+        bool CanReset(SB s) { return !SBField.All[(int)s].Locked && (scope != null ? owner.Store.Own(scope, s) : Math.Abs(owner.Get(null, s) - SBField.All[(int)s].Default) > 1e-5f); }
         void ResetRow(SB s) { if (scope != null) owner.Store.Edit(scope).UseGlobal(s); else owner.Set(null, s, SBField.All[(int)s].Default); }
         string ResetTip(SB s)
         {
@@ -68,7 +86,7 @@ namespace StudioSoftBody
             string value;
             if (s == SB.ContactOnly) value = v > .5f ? "only when touched" : "always";
             else if (s == SB.SkinDetail) { int parts = SBPlugin.Parts(v); value = parts == 0 ? "body mesh" : "x" + parts; }
-            else if (s == SB.Separation || s == SB.OwnArms || s == SB.HandsReach || s == SB.SuctionOn || s == SB.Garments || s == SB.SmoothDents || s == SB.SmallVolume || s == SB.BodyContact || s == SB.HandContact || s == SB.EnvironmentContact || s == SB.DetailedFingers) value = v > .5f ? "on" : "off";
+            else if (s == SB.Separation || s == SB.OwnArms || s == SB.HandsReach || s == SB.SuctionOn || s == SB.Garments || s == SB.Skirts || s == SB.SmoothDents || s == SB.SmallVolume || s == SB.BodyContact || s == SB.HandContact || s == SB.EnvironmentContact || s == SB.Breasts || s == SB.Butt || s == SB.Thighs) value = v > .5f ? "on" : "off";
             else value = (v * row.Scale).ToString("F" + row.Decimals, Invariant) + (row.Unit.Length > 0 ? " " + row.Unit : "");
             return (scope != null ? "Use the global setting (" : "Back to the default (") + value + ").";
         }
@@ -90,7 +108,7 @@ namespace StudioSoftBody
             int result = 0; Rect r = Line(28f);
             Over(r); Mark(r, own);
             SBStyle.Write(new Rect(r.x + 8f, r.y, r.width - 76f, r.height), title, SBStyle.Label, Shade(SBStyle.Text));
-            Pill(new Rect(r.xMax - 64f, r.y + 4f, 38f, 20f), value);
+            Pill(new Rect(r.xMax - 64f, r.y + 4f, 38f, 20f), value); Point(s, r);
             if (GUI.Button(new Rect(r.x, r.y, r.width - 24f, r.height), Content("", help), GUIStyle.none)) result = 1;
             if (ResetButton(r, reset, s)) result = 2;
             Describe(help); return result;
@@ -231,8 +249,8 @@ namespace StudioSoftBody
             for (int i = 0; i < count; ++i)
             {
                 Rect t = new Rect(r.x + 3f + (r.width - 6f) / count * i, r.y + 3f, (r.width - 6f) / count, r.height - 6f);
-                if (i == value) SBStyle.Fill(t, SBStyle.Accent, 4);
-                SBStyle.Write(t, i == 0 ? a : i == 1 ? b : c, SBStyle.Center, i == value ? SBStyle.OnAccent : Pointed(t) ? SBStyle.Text : SBStyle.Dim);
+                if (i == value) SBStyle.Fill(t, Shade(SBStyle.Accent), 4);
+                SBStyle.Write(t, i == 0 ? a : i == 1 ? b : c, SBStyle.Center, i == value ? SBStyle.OnAccent : Shade(Pointed(t) ? SBStyle.Text : SBStyle.Dim));
                 if (GUI.Button(t, Content("", help), GUIStyle.none) && i != value) picked = i;
             }
             return picked;

@@ -26,6 +26,15 @@ namespace StudioSoftBody
             internal Vector3[] Base, Turned, FineBase, FineTurned, Offset, Smooth;
             internal bool[] GroupDetail, RowDetail;
             internal float[] Expose;              // per row: how far its normal may be put right (0 on nipples, fading in around them)
+            internal FaceSums CoarseSums, FineSums;
+            // The same surface with scratch of its own, for another thread.
+            internal SurfaceNormals Copy()
+            {
+                SurfaceNormals s = (SurfaceNormals)MemberwiseClone(); int g = GroupCount, n = Offset.Length;
+                s.Base = new Vector3[g]; s.Turned = new Vector3[g]; s.Offset = new Vector3[n]; s.CoarseSums = s.FineSums = null;
+                if (FineFaces != null) { s.FineBase = new Vector3[g]; s.FineTurned = new Vector3[g]; s.Smooth = new Vector3[n]; s.GroupDetail = new bool[g]; s.RowDetail = new bool[n]; }
+                return s;
+            }
             internal float Facing;                // 1 or -1: the faces' winding against the authored normals
         }
 
@@ -216,16 +225,39 @@ namespace StudioSoftBody
         // metres) are shaped on their own (a finger's edge): their faces add their own turn.
         internal static float DetailOffset = 2e-5f;
 
-        // normals already holds the native normals (copied by the caller).
-        bool BuildSurfaceNormals(Lease mesh, Vector3[] delta, Vector3[] normals)
+        // The faces around each point, so that points can be summed over several threads. Listed in the order
+        // the serial loop adds them (a face with two corners at one point twice): the same sums, bit for bit.
+        sealed class FaceSums
         {
-            SurfaceNormals s = SurfaceFor(mesh, delta.Length);
+            internal int[] Triangles, Points, Start, Face; internal Vector3[] Before, After;
+            internal FaceSums(int[] tri, int[] group, int groups)
+            {
+                Triangles = tri; int[] count = new int[groups]; int points = 0; foreach (int v in tri) if (count[group[v]]++ == 0) points++;
+                Points = new int[points]; Start = new int[points + 1]; int[] at = new int[groups]; int p = 0;
+                for (int g = 0; g < groups; g++) if (count[g] > 0) { Points[p] = g; Start[p + 1] = Start[p] + count[g]; at[g] = Start[p++]; }
+                Face = new int[tri.Length]; for (int i = 0; i < tri.Length; i++) Face[at[group[tri[i]]]++] = i / 3;
+                Before = new Vector3[tri.Length / 3]; After = new Vector3[tri.Length / 3];
+            }
+        }
+        bool BuildSurfaceNormals(Lease mesh, Vector3[] delta, Vector3[] normals) { return mainNormals.Build(mesh, SurfaceFor(mesh, delta.Length), delta, normals); }
+        static readonly SurfaceWork mainNormals = new SurfaceWork(null, false);
+        // One at work at a time on each: the main thread's, and one per body on its skin thread (C2ReadySkin).
+        sealed class SurfaceWork
+        {
+        internal C2WorkerPool Pool; readonly bool ready; // Pool null: the main thread's; ready: the pose and offsets are already there
+        readonly C2WorkerPool.Body poseRows, faceRows, pointRows, detailRows, turnRows;
+        internal SurfaceWork(C2WorkerPool pool, bool ready) { Pool = pool; this.ready = ready; poseRows = PoseRows; faceRows = FaceRows; pointRows = PointRows; detailRows = DetailRows; turnRows = TurnRows; }
+        void For(int count, int chunks, C2WorkerPool.Body body) { if (chunks <= 1) body(0, count, 0); else if (Pool == null) C2HostParallel.For(count, chunks, body); else Pool.Run(count, chunks, body); }
+
+        // normals already holds the native normals (copied by the caller).
+        internal bool Build(Lease mesh, SurfaceNormals s, Vector3[] delta, Vector3[] normals)
+        {
             surfaceMesh = mesh; surfaceOut = normals; surfaceDelta = delta;
             try
             {
-                int chunks = Chunks(s.Skinned.Length); C2HostParallel.For(s.Skinned.Length, chunks, PoseRows); if (Failed(chunks)) return false;
+                int chunks = Chunks(s.Skinned.Length); For(s.Skinned.Length, chunks, poseRows); if (Failed(chunks)) return false;
                 foreach (int g in s.CoarseGroups) s.Base[g] = s.Turned[g] = Vector3.zero;
-                AddFaces(s.CoarseFaces, s.Group, mesh.World, s.Offset, null, s.Base, s.Turned);
+                AddFaces(ref s.CoarseSums, s.GroupCount, s.CoarseFaces, s.Group, mesh.World, s.Offset, null, s.Base, s.Turned);
                 foreach (int g in s.CoarseGroups)
                 {
                     // An unmoved surround gives the same sum twice, bit for bit: exactly no turn.
@@ -235,27 +267,75 @@ namespace StudioSoftBody
                     s.Base[g] = b / bl; s.Turned[g] = t / tl;
                 }
                 if (s.FineFaces != null) AddDetail(mesh, s);
-                chunks = Chunks(s.Out.Length); C2HostParallel.For(s.Out.Length, chunks, TurnRows);
+                chunks = Chunks(s.Out.Length); For(s.Out.Length, chunks, turnRows);
                 return !Failed(chunks);
             }
             finally { surfaceMesh = null; surfaceOut = surfaceDelta = null; }
         }
-        static int Chunks(int count) { int n = C2HostParallel.ChunkCount(count); for (int c = 0; c < n; c++) surfaceFail[c] = false; return n; }
-        static bool Failed(int chunks) { for (int c = 0; c < chunks; c++) if (surfaceFail[c]) return true; return false; }
-        static Lease surfaceMesh; static Vector3[] surfaceOut, surfaceDelta;
-        static readonly bool[] surfaceFail = new bool[C2HostParallel.MaxChunks];
+        int Chunks(int count) { int n = C2HostParallel.ChunkCount(count); for (int c = 0; c < n; c++) surfaceFail[c] = false; return n; }
+        bool Failed(int chunks) { for (int c = 0; c < chunks; c++) if (surfaceFail[c]) return true; return false; }
+        Lease surfaceMesh; Vector3[] surfaceOut, surfaceDelta;
+        readonly bool[] surfaceFail = new bool[C2HostParallel.MaxChunks];
 
         // Current pose and world displacement of every row that takes part.
-        static readonly C2WorkerPool.Body PoseRows = delegate (int start, int end, int chunk)
+        void PoseRows(int start, int end, int chunk)
         {
             Lease mesh = surfaceMesh; SurfaceNormals s = mesh.Surface; Vector3[] delta = surfaceDelta;
             for (int q = start; q < end; q++)
             {
-                int v = s.Skinned[q]; SkinVertex(mesh, v);
+                int v = s.Skinned[q]; if (ready) continue; SkinVertex(mesh, v);
                 Vector3 d = delta[v]; s.Offset[v] = d.x == 0f && d.y == 0f && d.z == 0f ? Vector3.zero : Forward(mesh, v, d);
                 if (!Finite(mesh.World[v]) || !Finite(s.Offset[v])) { surfaceFail[chunk] = true; return; }
             }
-        };
+        }
+
+        FaceSums sumFaces; int[] sumGroup; Vector3[] sumWorld, sumOffset, sumBefore, sumAfter; SurfaceNormals sumDetail;
+        void FaceRows(int start, int end, int chunk)
+        {
+            int[] tri = sumFaces.Triangles, group = sumGroup; Vector3[] world = sumWorld, offset = sumOffset, before = sumFaces.Before, after = sumFaces.After; SurfaceNormals detail = sumDetail;
+            for (int t = start; t < end; t++)
+            {
+                int f = t * 3, a = tri[f], b = tri[f + 1], c = tri[f + 2];
+                if (detail != null && !detail.GroupDetail[group[a]] && !detail.GroupDetail[group[b]] && !detail.GroupDetail[group[c]]) continue;
+                FaceVectors(world, offset, detail, a, b, c, out before[t], out after[t]);
+            }
+        }
+        void PointRows(int start, int end, int chunk)
+        {
+            FaceSums s = sumFaces; int[] tri = s.Triangles, group = sumGroup; bool[] only = sumDetail != null ? sumDetail.GroupDetail : null;
+            for (int p = start; p < end; p++)
+            {
+                int g = s.Points[p]; Vector3 b = sumBefore[g], a = sumAfter[g];
+                for (int k = s.Start[p]; k < s.Start[p + 1]; k++)
+                {
+                    int t = s.Face[k]; if (only != null && !only[g] && !only[group[tri[t * 3]]] && !only[group[tri[t * 3 + 1]]] && !only[group[tri[t * 3 + 2]]]) continue;
+                    Vector3 n = s.Before[t], m = s.After[t]; b.x += n.x; b.y += n.y; b.z += n.z; a.x += m.x; a.y += m.y; a.z += m.z;
+                }
+                sumBefore[g] = b; sumAfter[g] = a;
+            }
+        }
+        static void FaceVectors(Vector3[] world, Vector3[] offset, SurfaceNormals detail, int a, int b, int c, out Vector3 n, out Vector3 m)
+        {
+            Vector3 wa = world[a], wb = world[b], wc = world[c];
+            float ux = wb.x - wa.x, uy = wb.y - wa.y, uz = wb.z - wa.z, vx = wc.x - wa.x, vy = wc.y - wa.y, vz = wc.z - wa.z;
+            Vector3 oa = offset[a], ob = offset[b], oc = offset[c];
+            float px = ux + (ob.x - oa.x), py = uy + (ob.y - oa.y), pz = uz + (ob.z - oa.z), qx = vx + (oc.x - oa.x), qy = vy + (oc.y - oa.y), qz = vz + (oc.z - oa.z);
+            if (detail != null)
+            {
+                Vector3 sa = detail.Smooth[a], sb = detail.Smooth[b], sc = detail.Smooth[c];
+                ux += sb.x - sa.x; uy += sb.y - sa.y; uz += sb.z - sa.z; vx += sc.x - sa.x; vy += sc.y - sa.y; vz += sc.z - sa.z;
+            }
+            n.x = uy * vz - uz * vy; n.y = uz * vx - ux * vz; n.z = ux * vy - uy * vx;
+            m.x = py * qz - pz * qy; m.y = pz * qx - px * qz; m.z = px * qy - py * qx;
+        }
+        void AddFaces(ref FaceSums sums, int groups, int[] tri, int[] group, Vector3[] world, Vector3[] offset, SurfaceNormals detail, Vector3[] before, Vector3[] after)
+        {
+            int chunks = Spread ? C2HostParallel.ChunkCount(tri.Length / 3) : 1; if (chunks <= 1) { AddFaces(tri, group, world, offset, detail, before, after); return; }
+            if (sums == null) sums = new FaceSums(tri, group, groups);
+            sumFaces = sums; sumGroup = group; sumWorld = world; sumOffset = offset; sumDetail = detail; sumBefore = before; sumAfter = after;
+            try { For(tri.Length / 3, chunks, faceRows); For(sums.Points.Length, C2HostParallel.ChunkCount(sums.Points.Length), pointRows); }
+            finally { sumFaces = null; sumGroup = null; sumWorld = sumOffset = sumBefore = sumAfter = null; sumDetail = null; }
+        }
 
         // Face area vectors of the posed surface with offset a (or at rest if null) and offset b, summed per point.
         // only: null for every face, or the points whose faces are wanted.
@@ -284,28 +364,35 @@ namespace StudioSoftBody
         // The body's own faces turn each point smoothly; subdivided rows blend their corners' turns,
         // so a flat subdivided face does not show as a facet. Where rows were shaped on their own,
         // the difference between that shape and the straight blend turns the normal further.
-        static void AddDetail(Lease mesh, SurfaceNormals s)
+        void AddDetail(Lease mesh, SurfaceNormals s)
         {
-            int source = mesh.Refinement.SourceCount; int[] tri = mesh.Refinement.SourceTriangles; float[] bary = mesh.Refinement.SourceBarycentric;
             foreach (int g in s.CoarseGroups) { s.GroupDetail[g] = false; s.FineBase[g] = s.FineTurned[g] = Vector3.zero; }
-            bool any = false; float limit = DetailOffset * DetailOffset;
-            foreach (int v in s.Skinned)
+            bool any = false; int chunks = Spread ? C2HostParallel.ChunkCount(s.Skinned.Length) : 1; Array.Clear(detailAny, 0, detailAny.Length);
+            For(s.Skinned.Length, chunks, detailRows); for (int c = 0; c < detailAny.Length; c++) any |= detailAny[c];
+            if (!any) return;
+            int[] f = s.FineFaces, group = s.Group;
+            for (int i = 0; i < f.Length; i += 3)
+                if (s.RowDetail[f[i]] || s.RowDetail[f[i + 1]] || s.RowDetail[f[i + 2]]) s.GroupDetail[group[f[i]]] = s.GroupDetail[group[f[i + 1]]] = s.GroupDetail[group[f[i + 2]]] = true;
+            AddFaces(ref s.FineSums, s.GroupCount, f, group, mesh.World, s.Offset, s, s.FineBase, s.FineTurned);
+        }
+        readonly bool[] detailAny = new bool[C2HostParallel.MaxChunks];
+        void DetailRows(int start, int end, int chunk)
+        {
+            Lease mesh = surfaceMesh; SurfaceNormals s = mesh.Surface; bool any = false; float limit = DetailOffset * DetailOffset;
+            int source = mesh.Refinement.SourceCount; int[] tri = mesh.Refinement.SourceTriangles; float[] bary = mesh.Refinement.SourceBarycentric;
+            for (int q = start; q < end; q++)
             {
-                s.RowDetail[v] = false;
+                int v = s.Skinned[q]; s.RowDetail[v] = false;
                 if (v < source) { s.Smooth[v] = s.Offset[v]; continue; }
                 int o = (v - source) * 3; Vector3 x = s.Offset[tri[o]], y = s.Offset[tri[o + 1]], z = s.Offset[tri[o + 2]]; float a = bary[o], b = bary[o + 1], c = bary[o + 2];
                 Vector3 m = new Vector3(x.x * a + y.x * b + z.x * c, x.y * a + y.y * b + z.y * c, x.z * a + y.z * b + z.z * c), d = s.Offset[v];
                 float dx = d.x - m.x, dy = d.y - m.y, dz = d.z - m.z;
                 if (dx * dx + dy * dy + dz * dz > limit) { s.RowDetail[v] = any = true; s.Smooth[v] = m; } else s.Smooth[v] = d;
             }
-            if (!any) return;
-            int[] f = s.FineFaces, group = s.Group;
-            for (int i = 0; i < f.Length; i += 3)
-                if (s.RowDetail[f[i]] || s.RowDetail[f[i + 1]] || s.RowDetail[f[i + 2]]) s.GroupDetail[group[f[i]]] = s.GroupDetail[group[f[i + 1]]] = s.GroupDetail[group[f[i + 2]]] = true;
-            AddFaces(f, group, mesh.World, s.Offset, s, s.FineBase, s.FineTurned);
+            detailAny[chunk] = any;
         }
 
-        static readonly C2WorkerPool.Body TurnRows = delegate (int start, int end, int chunk)
+        void TurnRows(int start, int end, int chunk)
         {
             Lease mesh = surfaceMesh; SurfaceNormals s = mesh.Surface; Vector3[] normals = surfaceOut;
             int source = mesh.Refinement != null ? mesh.Refinement.SourceCount : int.MaxValue;
@@ -354,7 +441,8 @@ namespace StudioSoftBody
                 normals[v] = local - mesh.BlendNormalOffset[v];
                 if (!Finite(normals[v])) { surfaceFail[chunk] = true; return; }
             }
-        };
+        }
+        }
 
         // Seam copies show exactly their head row.
         static void CloseSeams(Lease mesh, Vector3[] vertices, Vector3[] normals)

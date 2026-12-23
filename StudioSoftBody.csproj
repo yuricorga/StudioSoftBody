@@ -25,6 +25,7 @@
     <NoConfig>true</NoConfig>
     <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
     <Optimize>true</Optimize>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DebugType>none</DebugType>
     <WarningLevel>4</WarningLevel>
     <NoWarn>675;169;414;649</NoWarn>
@@ -46,6 +47,8 @@
     <Reference Include="0Harmony"><HintPath>$(GameRoot)\BepInEx\core\0Harmony.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="ExtensibleSaveFormat"><HintPath>$(GameRoot)\BepInEx\plugins\KK_BepisPlugins\ExtensibleSaveFormat.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="KKAPI"><HintPath>$(GameRoot)\BepInEx\plugins\KKAPI.dll</HintPath><Private>False</Private></Reference>
+    <!-- The game's Mono turns this library's calls into vector instructions (src\C2Vectors.cs); it is compiled in below. Source: lib\simd -->
+    <Reference Include="Mono.Simd"><HintPath>assets\Mono.Simd.dll</HintPath><Private>False</Private></Reference>
   </ItemGroup>
 
   <ItemGroup>
@@ -60,8 +63,14 @@
     <EmbeddedResource Include="assets\small-breast-volume.bin">
       <LogicalName>StudioSoftBody.small-breast-volume.bin</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="assets\lower-body-volume.bin">
+      <LogicalName>StudioSoftBody.lower-body-volume.bin</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="assets\default.materials.json">
       <LogicalName>StudioSoftBody.default.materials.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="assets\Mono.Simd.dll">
+      <LogicalName>StudioSoftBody.Mono.Simd.dll</LogicalName>
     </EmbeddedResource>
     <EmbeddedResource Include="src\breast-source-reference.txt">
       <LogicalName>StudioSoftBody.breast-source-reference.txt</LogicalName>

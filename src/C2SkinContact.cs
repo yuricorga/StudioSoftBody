@@ -16,8 +16,6 @@ namespace StudioSoftBody
         internal string Line {get{return "Skin: "+(Enabled?mesh.Line:"deformation off");}}
         internal string Summary {get{return Enabled?mesh.Summary:"Body deformation is off.";}}
         internal string DiagnosticLine {get{return mesh.DiagnosticLine;}}
-        internal string PerformanceJson(){return mesh.PerformanceJson();}
-        internal C2DeformationDebugFrame InspectionFrame {get{return mesh.InspectionFrame;}}
         internal C2PaintSurface PaintSurface(C2PaintSurface surface,bool body){return mesh.PaintSurface(surface,body);}
         internal SBSettings Settings{get{return mesh.Settings;}set{mesh.Settings=value;}}
         internal C2FastSoftBackend Solver{get{return mesh.Solver;}}

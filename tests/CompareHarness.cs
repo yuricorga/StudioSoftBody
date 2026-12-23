@@ -17,7 +17,7 @@ namespace StudioSoftBody
     {
         internal static void LogInfo(string s) { if (s.StartsWith("Soft body timing")) Last = s; }
         internal static string Last = "";
-        internal static void LogWarning(string s) { Console.WriteLine("warning: " + s); }
+        internal static void LogQuiet(string s) { LogInfo(s); } internal static void LogWarning(string s) { Console.WriteLine("warning: " + s); }
     }
 }
 static class OverlapHarness
@@ -31,6 +31,7 @@ static class OverlapHarness
     {
         // The hands come in from 6 cm, then knead 4 mm; the body sways 2 cm, so nothing is the same twice.
         float s = time < .6 ? .06f * (1f - (float)(time / .6)) : .004f * (float)Math.Sin((time - .6) * 8), b = .02f * (float)Math.Sin(time * 3);
+        if (cpu == "still") { b = 0f; if (time >= .6) s = 0f; } if (cpu == "sway") s = .5f;
         float[] w = (float[])native.Clone(), r = render == null ? null : (float[])render.Clone();
         for (int i = 0; i < w.Length; i += 3) w[i] += b; if (r != null) for (int i = 0; i < r.Length; i += 3) r[i] += b;
         var input = new C2DeformationInput(1, 1, seq, time, dt, w, null, r); input.Settings = settings;
@@ -74,6 +75,20 @@ static class OverlapHarness
         while (b.GetSimulatedSourceVertices().Length == 0) { Thread.Sleep(5); if (w.ElapsedMilliseconds > 30000 || fail.GetValue(b) as string != null && ((string)fail.GetValue(b)).Contains(":")) { Console.WriteLine("did not start: " + fail.GetValue(b)); Environment.Exit(2); } } Thread.Sleep(50); while (b.TryConsume(out o)) { } return b;
     }
     static double total, solve;
+    // CPU=still, sway or hands: processor time of the whole process for one frame at 40 a second, all threads together.
+    static string cpu = Environment.GetEnvironmentVariable("CPU");
+    static void Cpu()
+    {
+        var b = Start(true); var w = Stopwatch.StartNew(); double next = 0, prev = 0, from = 3.5, at = 0; long seq = 0; int sent = 0; TimeSpan first = TimeSpan.Zero; C2DeformationOutput o;
+        while (w.Elapsed.TotalSeconds < from + 4)
+        {
+            double now = w.Elapsed.TotalSeconds; if (now < next) { Thread.Sleep(1); continue; } next = now + 1 / 40.0;
+            while (b.TryConsume(out o)) { }
+            if (at == 0 && now > from) { at = now; first = Process.GetCurrentProcess().TotalProcessorTime; } if (at > 0) ++sent;
+            b.Submit(Input(++seq, now, (float)(now - prev))); prev = now;
+        }
+        double used = (Process.GetCurrentProcess().TotalProcessorTime - first).TotalMilliseconds; Console.WriteLine("{0}: {1:F1} ms of processor time a frame, {2:F2} threads busy", cpu, used / sent, used / 1000 / (w.Elapsed.TotalSeconds - at)); b.Dispose();
+    }
     static uint[] Run(bool overlap, int frames, out string last)
     {
         var b = Start(overlap); var pending = typeof(C2FastSoftBackend).GetField("pending", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -112,9 +127,18 @@ static class OverlapHarness
         if (parts != 0 && layout == null) { Console.WriteLine("no layout"); return 1; }
         if (layout != null)
         {
-            def = new C2DeformationDefinition(1, 1, true, "test", bind, def.Triangles, bones, weights, null, layout); render = new float[layout.RenderCount * 3]; Array.Copy(native, render, native.Length);
+#if NEW
+            def = new C2DeformationDefinition(1, 1, true, "test", bind, def.Triangles, bones, weights, layout);
+#else
+            def = new C2DeformationDefinition(1, 1, true, "test", bind, def.Triangles, bones, weights, null, layout);
+#endif
+            render = new float[layout.RenderCount * 3]; Array.Copy(native, render, native.Length);
             for (int r = bind.Length / 3, k = 0; r < layout.RenderCount; ++r, k += 3) for (int c = 0; c < 3; ++c) for (int j = 0; j < 3; ++j) render[r * 3 + c] += layout.SourceBarycentric[k + j] * native[layout.SourceTriangles[k + j] * 3 + c];
         }
+#if NEW
+        C2Vectors.Start(); if (Environment.GetEnvironmentVariable("VEC") == "0") C2Vectors.On = false; Console.WriteLine("vectors " + (C2Vectors.On ? "on" : "off")); // as the plugin does
+#endif
+        if (cpu != null) { Cpu(); return 0; }
         string last; Run(false, 130, out last); Console.WriteLine("average of 40 frames: {0:F1} ms, physics {1:F1}, skin {2:F1}", total / 40, solve / 40, (total - solve) / 40); return 0;
     }
 }

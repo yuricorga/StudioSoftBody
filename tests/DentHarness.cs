@@ -18,7 +18,7 @@ namespace StudioSoftBody
     {
         internal static void LogInfo(string s) { if (s.StartsWith("Soft body timing")) Last = s; }
         internal static string Last = "";
-        internal static void LogWarning(string s) { Console.WriteLine("warning: " + s); }
+        internal static void LogQuiet(string s) { LogInfo(s); } internal static void LogWarning(string s) { Console.WriteLine("warning: " + s); }
     }
 }
 static class DentHarness
@@ -114,11 +114,11 @@ static class DentHarness
         }
         float[] v = (float[])SBStore.DefaultValues().Clone(); v[(int)SB.DetailedFingers] = fingers ? 1 : 0; if (Environment.GetEnvironmentVariable("YURI") != null) { v[(int)SB.Elasticity] = .1f; v[(int)SB.Core] = 0; v[(int)SB.NippleHardness] = 1; v[(int)SB.NipplePull] = 0; } { string e = Environment.GetEnvironmentVariable("SPREAD"); if (e != null) v[(int)SB.DentSpread] = float.Parse(e, System.Globalization.CultureInfo.InvariantCulture); Console.WriteLine("dent spread " + v[(int)SB.DentSpread]); } settings = new SBSettings(v, null, null);
         int[] bones = new int[bind.Length / 3 * 4]; float[] weights = new float[bones.Length]; for (int i = 0; i < weights.Length; i += 4) weights[i] = 1;
-        def = new C2DeformationDefinition(1, 1, true, "test", bind, I("0.tris.i32"), bones, weights, null); C2RefinedRenderLayout layout = parts == 0 ? null : new C2FastSoftRefinedFactory(C2NativeRuntime.EmbeddedBankName, parts).PrepareRenderLayout(def);
+        def = new C2DeformationDefinition(1, 1, true, "test", bind, I("0.tris.i32"), bones, weights); C2RefinedRenderLayout layout = parts == 0 ? null : new C2FastSoftRefinedFactory(C2NativeRuntime.EmbeddedBankName, parts).PrepareRenderLayout(def);
         int[] tris = def.Triangles;
         if (layout != null)
         {
-            def = new C2DeformationDefinition(1, 1, true, "test", bind, def.Triangles, bones, weights, null, layout); render = new float[layout.RenderCount * 3]; Array.Copy(native, render, native.Length);
+            def = new C2DeformationDefinition(1, 1, true, "test", bind, def.Triangles, bones, weights, layout); render = new float[layout.RenderCount * 3]; Array.Copy(native, render, native.Length);
             for (int r = bind.Length / 3, k = 0; r < layout.RenderCount; ++r, k += 3) for (int c = 0; c < 3; ++c) for (int j = 0; j < 3; ++j) render[r * 3 + c] += layout.SourceBarycentric[k + j] * native[layout.SourceTriangles[k + j] * 3 + c];
             tris = layout.RefinedTriangles;
         }

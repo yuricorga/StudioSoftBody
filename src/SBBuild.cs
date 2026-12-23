@@ -24,10 +24,11 @@ namespace StudioSoftBody
         internal const string ReleasedGuid = "org.codex.koikatsu.studiosoftbody";
 
         // Test build: the released plugin already runs this character (two would fight over one mesh).
+#if TESTVER
         static Func<OCIChar, bool> released; static bool looked;
         internal static bool ReleasedRuns(OCIChar actor)
         {
-            if (!Test || actor == null) return false;
+            if (actor == null) return false;
             if (!looked)
             {
                 looked = true;
@@ -41,5 +42,8 @@ namespace StudioSoftBody
             }
             return released != null && released(actor);
         }
+#else
+        internal static bool ReleasedRuns(OCIChar actor) { return false; }
+#endif
     }
 }

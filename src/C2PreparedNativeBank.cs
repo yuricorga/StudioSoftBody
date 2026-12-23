@@ -231,9 +231,8 @@ namespace StudioSoftBody
         // with the bank and must never be modified by the consumer.
         internal sealed class SolverRegion
         {
-            internal string Name;
             internal int Offset, NodeCount;
-            internal float Density, Mu, Lambda, Damping;
+            internal float Density, Mu, Lambda;
             internal float[] Rest;
             internal int[] Tets, Pins;
         }
@@ -243,8 +242,8 @@ namespace StudioSoftBody
             for (int r = 0; r < regions.Length; ++r)
             {
                 Region source = regions[r];
-                result[r] = new SolverRegion { Name = source.Name, Offset = source.Offset, NodeCount = source.NodeCount,
-                    Density = source.Density, Mu = source.Mu, Lambda = source.Lambda, Damping = source.Damping,
+                result[r] = new SolverRegion { Offset = source.Offset, NodeCount = source.NodeCount,
+                    Density = source.Density, Mu = source.Mu, Lambda = source.Lambda,
                     Rest = source.Rest, Tets = source.Tets, Pins = source.Pins };
             }
             return result;

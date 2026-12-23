@@ -28,49 +28,20 @@ namespace StudioSoftBody
     {
         int[] GetSimulatedSourceVertices();
     }
-    // Optional numeric-only diagnostics. No Unity object crosses this boundary.
+    // What Inspection reads of a backend. No Unity object is in it.
     internal interface IC2DeformationDiagnostics
     {
         void SetDiagnosticMode(bool enabled,bool paused,int stepRequest);
         C2DeformationDebugFrame DebugFrame { get; }
+        // Main thread only: the frame's points on the pose captured this frame (it was solved against an older one, so it would trail
+        // the body in motion). native: the body in the world; bones: 12 numbers each. Null: switched off, or not there yet.
+        float[] BreastsNow(C2DeformationDebugFrame frame, UnityEngine.Vector3[] native);
+        float[] LowerNow(C2DeformationDebugFrame frame, float[] bones);
     }
-    // Main thread only: moves a debug frame's nodes onto the body pose captured this frame
-    // (the frame was solved against an older pose, so it trails the body during motion).
-    // A backend whose last step had nothing touching the tissue and the tissue back on its
-    // animated shape. The host may then stop capturing and simulating until something comes near.
-    internal interface IC2RestState
-    {
-        bool Resting { get; }
-    }
-    internal interface IC2DebugFramePresenter
-    {
-        float[] PresentDebugNodes(C2DeformationDebugFrame frame, UnityEngine.Vector3[] currentNativeWorld);
-    }
+    // One step as it was solved: how far each point is off the pose (xyz, metres). Null: that part is switched off.
     internal sealed class C2DeformationDebugFrame
     {
-        internal readonly float[] WorldNodes;
-        internal readonly int[] Triangles,Pins;
-        internal readonly C2NativeCollisionSnapshot Collisions;
-        internal readonly string Status;
-        internal readonly bool Simulated;
-        internal readonly double SimulationSeconds,LagSeconds;
-        internal readonly long Sequence;
-        // Fast solver only: the prop poses this step ended with.
-        internal int SdfCount; internal object[] Sdfs; internal float[] SdfPose, SdfBounds;
-        // Fast solver: the animated (reference) node positions this step was solved against.
-        internal float[] ReferenceNodes;
-        // Fast solver: the shapes it collided with this step (world): capsules (a, b, r), spheres
-        // (c, r), mouths (lips, cavity, reach), prop bounds (min, max), and the other character's
-        // breast skin as a vertex count.
-        internal float[] SolverCapsuleEnds, SolverCapsuleWide; // radius at b of each; side direction, half width at a and b
-        internal float[] SolverCapsules, SolverSpheres, SolverMouths, SolverBounds;
-        internal bool[] SolverBoundsFinger;   // per prop bounds: a detailed finger segment
-        internal int SolverCapsuleCount, SolverSphereCount, SolverMouthCount, SolverBoundsCount, SolverTriangleCount, SolverPeerVertices;
-        // Detailed fingers the skin was fitted to: segments (C2FingerMesh.Segment) and world poses.
-        internal object[] FingerSegments; internal float[] FingerPoses; internal int FingerCount;
-        internal C2DeformationDebugFrame(float[] nodes,int[] triangles,int[] pins,
-            C2NativeCollisionSnapshot collisions,string status,bool simulated,double seconds,double lag,long sequence)
-        {WorldNodes=nodes;Triangles=triangles;Pins=pins;Collisions=collisions;Status=status;Simulated=simulated;SimulationSeconds=seconds;LagSeconds=lag;Sequence=sequence;}
+        internal float[] Breasts, Lower; internal int[] BreastFaces, BreastPins, LowerFaces, LowerPins; internal bool Paused;
     }
     internal enum C2DeformationCoordinates { SubmittedWorldPositions, BindLocalDeltas }
 
@@ -83,23 +54,21 @@ namespace StudioSoftBody
         // Original mesh bind-space render vertices and exact source triangles.
         // Reduction/transfer/pins must be qualified by a backend; none are invented here.
         internal readonly float[] BindVertices;
-        internal readonly int[] Triangles, BoneIndices, Regions;
+        internal readonly int[] Triangles, BoneIndices;
         internal readonly float[] BoneWeights;
         // Exact original source arrays above retain the C2SRC001 identity.
         // A refined clone has a separate output domain; v1 banks must reject it.
         internal readonly C2RefinedRenderLayout RenderLayout;
         // Per source vertex: 0, or 1/2 for a vertex of the left/right nipple (null: unknown).
         internal int[] NippleSides;
+        internal string[] BoneNames; // of BoneIndices (null: unknown)
         internal C2DeformationDefinition(long instance, int generation, bool body, string name,
-            float[] bindVertices, int[] triangles, int[] boneIndices, float[] boneWeights, int[] regions)
-            : this(instance,generation,body,name,bindVertices,triangles,boneIndices,boneWeights,regions,null) { }
-        internal C2DeformationDefinition(long instance, int generation, bool body, string name,
-            float[] bindVertices, int[] triangles, int[] boneIndices, float[] boneWeights, int[] regions,
-            C2RefinedRenderLayout renderLayout)
+            float[] bindVertices, int[] triangles, int[] boneIndices, float[] boneWeights,
+            C2RefinedRenderLayout renderLayout = null)
         {
             Instance=instance; Generation=generation; Body=body; SourceName=name;
             BindVertices=bindVertices; Triangles=triangles; BoneIndices=boneIndices;
-            BoneWeights=boneWeights; Regions=regions;
+            BoneWeights=boneWeights;
             RenderLayout=renderLayout;
         }
     }
@@ -122,8 +91,13 @@ namespace StudioSoftBody
         // Detailed fingers: finger segments as solids of their own mesh (C2FastSdf), their world
         // poses (12 floats each: row-major rotation, translation) and segments (C2FingerMesh.Segment).
         internal object[] FingerSdfs, FingerSegments; internal float[] FingerPoses; internal int FingerCount;
+        // For the butt and upper thighs (C2LowerBody), null without them: 12 numbers per bone of the body
+        // mesh (rows of bind space -> world), and the characters' capsules near them.
+        internal float[] BoneMatrices, LowerCapsules, LowerCapsuleEnds, LowerCapsuleWide; internal int LowerCapsuleCount;
         // Mouths drawing the skin in (lips xyz, cavity xyz, reach) and the suction strength.
         internal float[] Mouths; internal int MouthCount; internal float MouthSuction;
+        internal delegate void Finisher(C2DeformationOutput output,C2WorkerPool pool);
+        internal Finisher Finish; // called with the result on the backend's own thread before it is handed over (null: nothing)
         internal SBSettings Settings=SBSettings.Default; // the character this frame belongs to
         // Other soft-body characters' breast skin as displayed this frame (their soft result):
         // world xyz per vertex and outward triangles. Each side holds its skin outside the other.

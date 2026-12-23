@@ -927,3 +927,221 @@ height, vertex by vertex: neighbours ended at different heights (the folds).
 - Dead code removed, about 190 lines: values kept for nobody, an old transfer of the bank, unused overloads. Same results
   bit for bit (`tests/OverlapHarness`, `tests/WallHarness`).
 - For later: detailed fingers of female characters; Gravity 0 and 2 look almost the same.
+
+## 0.4.13: butt and thighs
+
+- Slap waves, wider dents, Firmness/Shape hold/Settling (user: dent spread on the thighs much stronger than the breasts', Firmness and
+  Shape hold weak, Settling too strong even at .1, a slap must send waves, stronger on the butt). New `C2LowerWaves`: the volume's
+  surface as a stretched sheet, `depth'' = c^2 * spread - w^2 * depth - damping`, a press holds it at least as deep as its dent. Drawn only,
+  the solver never sees it. Width of the dip = c / w ("Dent spread", `butt_spread` .6, `thighs_spread` .7; wider with Firmness), w from Shape hold.
+  - A slap: dent growing over .2 m/s, then stopping: a wide patch is thrown back (`Slap`, `ThighSlap`), under the hand when it lets go.
+    By depth gained, not speed, and once per slap (`given`): else 30 fps got half and 144 fps double. Strength: "Jiggle from touch" (now to 3).
+  - Settling is settling^1.5 of critical damping now (`Zeta`), from .01; neighbour rubbing `Together` 10 -> 5 plus an elastic pull that damps
+    nothing. Weak damping lets neighbours drift out of step and crumple the skin: `C2LowerJiggle.Hold` limits it to 45% strain.
+  - Firmness to 16, Shape hold to 6; both make it jiggle less too (`Softness`, 1 at the defaults).
+  - Little damping also left flesh trembling under a still hand (1.26 mm): `Under` and `Quiet` calm it only there.
+  - Numbers (`SLAP=1`, `FPS=`, `TRACE=1` with tests/lower.sh): hand 25 mm in, mean inward at 5-7 / 7-9 cm: butt .2 / .2 -> 3.1 / 1.5 mm, thigh
+    1.0 / .5 -> 3.8 / 1.2. After a slap: butt 12.7 / 10.8 / 13.5 mm at 30 / 60 / 144 fps, thigh 5.7 / 6.3 / 5.8, over in about a second (before: 0.1).
+    Four fingers 30 mm: shakes .06 mm (was .25). Breasts bit for bit the same. At 36 mm deep one row shakes 1.8 mm.
+  - In Studio too (`softbody-video/butt/block_final.py`, a cube item, 2 m/s, 40 mm, both sides at once, `BLOCK=1` is the same offline): both sides 23 to 30 mm in,
+    then up to 10 mm out, over 1 mm for .5 to .7 s at 28 FPS; the skin shows 2 to 3 frames after the cube. No plugin errors.
+- Thigh jiggle reach (user: the jiggle died too high up, nothing to see from the middle of the thigh down). New slider
+  "Jiggle reach" (`SB.ThighsReach`, `thighs_reach`, default .6; 0 is the short one it was). Three things ended it early:
+  the height fade in `C2LowerJiggle`, the 12 cm fade toward skin that keeps still (`C2LowerBody.Rim`, now 4.5 cm over the
+  knee at full reach), and the volume itself, pinned below 64 cm. The volume is longer now: `butt/build2.py 20 .4 v20m .55 .65`
+  (it was .60 .72), then `pack.py v20m`; the old asset is `butt/lower-body-volume-v20.bin`. 7% more cells, no more collapsed
+  cells than before in almost every pose; .53 .64 was worse in a deep squat. The mesh tool is in `softbody-video/meshvenv`.
+  Her Timeline scene, most movement in mm by height (knee 52 cm, fold under the cheek 88), 4 cm bands from 52 cm:
+  reach 0: 0 0 0 0 2 4 8 9 9; .6: 0 0 4 10 12 11 10 9 10; 1: 2 3 13 14 13 11 10 10 10.
+- Speed, her Timeline scene playing, butt and thighs on: 25 -> 30 to 32 FPS (off: 38 to 41 -> 42 to 44). Same results bit for bit, compared in
+  Studio (normals, clothes, cloth wall); `C2SoftMeshContact.Spread = false` is the old way, for comparing.
+  - The cloth wall had taken in the butt and thigh rows (12,338 points instead of 2,078): the clothes step 17 -> 8.5 ms.
+  - Clothes and face sums of the normals over the host's threads. The normals only gained .5 ms of 4.6.
+  - The skin's vertices were sent twice a frame with clothes on; now once, by `LayerJiggle`.
+  - What is left with butt and thighs on (ms a frame): clothes 8.5, normals 4.4, capture 3, refined skin 2.
+- Still open: pantyhose, skirts and other clothes over the butt and thighs do not follow, the skin comes out through them.
+
+- **Spikes and cracks in the skin of butt and thighs.** Causes: every skin row followed one flat volume triangle (1-2 cm), so
+  jiggle, dents and waves showed its edges as cracks; the last step of a frame was a push of every row on its own, so pressed
+  skin ended in spikes; and with only one of Butt/Thighs on, the push stopped at a hard border on the fold.
+  Now a row follows an average over the skin within 25 mm (`C2SkinSmooth.Blend`), smoothing is the last step
+  (`Settle`, wider for dents over 30 mm), single points that stand out are relaxed also in motion without contact (`Limit`),
+  and a part that is off fades over 16 cm (`Takes`). The skin may now lie some mm inside what presses it.
+  `ROUGH=1` in `tests/lower.sh` (`THRUST=mm`) measures it. Butt only, Firmness 16, Shape hold 6, hips 75 mm in: a point stands
+  out 20.3 -> 1.6 mm, edges a frame folded over 25 degrees 319 -> 13; block slap 5.2 -> 0.45 mm, 9 -> 0. A step with hips
+  pressed in takes about 37 ms instead of 28 in the test. Seen in Studio: the user finds it good, but slow (below).
+
+- **Speed with hips pressed in** (user's MMD Director scene: 4 characters, butt on, up to 3500 contacts, 1920x1080).
+  - Solver thread: at most 12 substeps a frame (a slow frame asked for more substeps, which made the next one slower),
+    each side's springs and volumes in two halves (`C2SoftHalves`), the long smoothing in one calculated step instead of
+    about 100 passes (`C2SkinSmooth.Spread`), waves, jiggle and tissue rows threaded. Butt and thighs 60 -> 29 ms a step.
+  - Then the main thread was the limit (20 ms a frame). `C2ReadySkin`: the backend's skin thread also turns its result into
+    bind-pose movement and builds the skin's normals, from the pose the result was made for; the main thread picks them up.
+    Retained displays keep their normals; the refined baseline and the shown rows are threaded. 18.5 -> 12-14 ms a frame.
+    `C2SoftMeshContact.ReadyOn = false` is the old way. Against it the normals are off by .02-.2 degrees (middle) and
+    about 1-5 for the 99th percentile; single rows in the folds (hip crease, between the legs) by 40 and more, where the old
+    way too jumps as much from one frame to the next.
+  - In the scene: 16 results a second (first version without cracks) -> 25 -> 30; frames 25 -> 30-33 a second, also with
+    Thighs on. A result is shown two frames after its pose, about 5% of frames repeat one. Breasts bit-identical (overlap.sh).
+  - What stands out most in motion (up to 5-7 mm at height .91) is no spike: skin in the fold between the legs is
+    stretched about six times, evenly.
+  - Pool sizes, spinning, fewer substeps and a coarser normal detail changed nothing worth having (tried live).
+  - What is left on the main thread: clothes 6, capture 3, collisions 2, mesh uploads 1.6. Moving the clothes to the
+    skin thread too could give about 4 ms, but then the solver (29 ms) is the limit, so it has to be split first.
+- Butt and thighs, touches faster (2026-12-16): `C2LowerBody` draws the skin of a step (pushes, waves, `Settle`) on its own
+  thread while the next step is solved, from a copy of the solve (`Job.State`, `Refs`, `Shift`, `Kick`). `Overlap = false`: one
+  after the other. Bit-identical both ways (`PIPE=1 sh tests/lower.sh 0`), breasts too (overlap.sh).
+  - Walking scene, a hand item pressing and rubbing on each thigh: 29.5 new skins a second at 36 FPS -> 34.8 at 34.8 FPS: no frame
+    repeats a skin. A new skin costs the main thread about 1.5 ms more a frame, hence the FPS. More threads made it worse
+    (32.7 FPS), so with `Overlap` the halves have no helper and the skin only one.
+  - Spikes: an object put down inside the flesh can meet the skin only, with no solver contact; then `Settle` did not run and
+    single points stood out (pole 60 mm in: 9.6 mm, now .12). It runs now whenever the skin was pushed.
+  - Objects that do not give way (`LIMIT=1`, also `PLACED=1` / `POP=1`), front of the thigh (148 mm thick), pushed in by 30 / 60 / 100 mm,
+    skin still inside by: ball 20 cm 5 / 26 / 44, block 20 cm 11 / 26 / 47, ball 10 cm 8 / 37 / gone through. Pole 4 cm 5 at 15 mm, swallowed from
+    30; board edge 2 cm from 15; ball 3 cm from 10-15. The skin gives 55-65 mm at most. No spike (under 1.3 mm offline, 2.5 walking in the
+    game), no shaking, back in .26 s. Faster than 2 m/s it clips more (block 20 mm in: 7 -> 13 mm at 3 m/s). An object that appears more than
+    about 5 mm inside is not pushed out at all (one-sided contact). 35 FPS walking into a 20 cm block 120 mm deep.
+  - A rigid item parented straight under a bone of hers is not a collider (the environment skips her own branch); skinned ones were.
+
+## Butt and thighs dent under a hand (2026-12-17)
+
+Report: a hand only pushed the thigh/butt away, no dent. Causes found offline (PROFILE=mm, PALM=1 in tests/LowerHarness.cs): the lower tissue's points are 3 cm apart, so fingers slipped between them (tissue moved 0.5-7 mm under a hand 25 mm in); the drawn skin is placed from the tissue each frame, so a finger deeper than its own thickness no longer met it; the smoothing then made one wide bowl. In the game the side of the palm pressed (capsules 16-21 mm, two-sided, never pushing the drawn skin).
+- C2FastSoftSolver.FingerReach/FingerSink/HandMax (lower solver only, breasts 0: bit-identical): a hand capsule (up to 22 mm, palm included) is a paddle 12 mm wider to each side for the tissue, only inward, stopping 5 mm short of its underside.
+- C2LowerBody: with a hand touching, the skin is settled with props only, then the hand's shape is pressed in (C2SkinSmooth.Relief, 5 passes, only near the hand). SdfWhich: solids push 0 all / 1 props / 2 hands.
+- User settings (firmness .25, hold .5, spread 0), palm 20 mm in: butt 18->21 mm under it, 5 cm away 7.5->5.7; thigh 14 (clipping 6) -> 17, 5 cm away 8->5. Two fingers: skin inside 6.0->1.9 mm; hands on thighs 7.9->6.1. Stand-out 0.3->0.55 / 0.54->1.0 mm, folds as before. Same speed. PIPE 0 differ.
+- Game (hand posed through the thigh above the knee): the leg was carved and pinched, skin up to 97 mm off. The "got past, to the inner side" rule with the palm counted as hand cut through. Now PressMost (3 cm from the animated place, tissue) and ReliefMost (12 mm, drawn shape): a deeper hand clips. Palm 60 mm in: skin moves at most 46 mm (butt) / 39 mm (thigh), without the cap 59 / 51.
+
+## Squeeze: flesh gives round a hand (2026-12-17)
+
+A touching hand only dented the butt and thighs as deep as it was posed (3–12 mm in the game), so the dent read as a wide shallow bowl. New per-part slider **Squeeze** (cm; butt 1.2, thighs 0.8, 0–3): skin round a touching hand piece (round, at most HandMax thick, at most 10 cm long: not rods or items) rises along its outward direction, none under the hand, full from 6 mm to its surface, gone at 3 cm, measured on the untouched skin. The lift is evened as vectors over 12 rings (scalar blur or the nodes' own outward directions left creases up to 175°), then Relief puts rows back under the fingers.
+- Palm 20 mm in, butt: 2.6 cm off the palm 9.5 mm in → 2.8 mm (the bowl becomes a dent with flesh up round it); four fingers 10 mm in: a 3 mm rise beside them.
+- ROUGH at default: two fingers 32° (17° off), hands on thighs 17° (15°); block slap, thrusting, landing unchanged. At 3 cm two fingers creases (112°), at 2 cm 42°.
+- About 2–5 ms more skin work a pressed step, 0–2 ms between skins with the overlap. PIPE 0 frames differ; breasts bit-identical.
+- Game feedback: flesh reached out to the hand like a magnet (Squeeze 3, hand at her side), and pressed skin sank so far the clothes stood off it ("jelly"). Now the squeeze only gives back what the press took, a soft min with the depth under the untouched skin (`soft`), never above it: a hand 4 mm off or 3 mm in moves skin out at most 0.3 mm (the jiggle's own). And `Sink`: on contact the drawn skin goes at most 1.5 cm under `soft`, easing from 8 mm, by shortening each row's whole move (shortening along the nodes' outward directions creased to 46°). Palm 45 mm in: ~15 mm instead of ~40. ROUGH default: two fingers 23°, hands on thighs 26°, thrusting 17°; at 3 cm hands 43°. PIPE 0 differ, breasts identical.
+
+## Slider pass after game testing (2026-12-17)
+
+Game feedback: Jiggle 0 did not stop it and 3 looked like 1; Speed and Ripple did nothing; Firmness barely changed; Shape hold 0.5 puffed the flesh up like a balloon when touched, more with Jiggle from touch at max; dents a wide bowl instead of a local dent (sketch: flat skin, a small dent round the finger).
+- **Local dent** (`Localize`, `C2SkinSmooth.Fade`): on contact, rows within 3 mm of a capsule (distance, any capsule) or that an item would push once 3 mm deeper are the touch; the rest keep the tissue's move less the farther they are over the skin (Dijkstra over the weld groups), none from 2 cm + Dent spread x 4 cm on, then 8 membrane passes between the touch and the untouched skin. Runs last, after Relief (Relief's 5 rings spread the palm's dent again when it ran first). Palm 20 mm in, thigh: 3.4 cm off the centre 6.8 → 0 mm (spread 0), 1.4 cm wider per 0.4 spread. It also takes away the sway the 2 cm tissue gives the whole part while touched, which no jiggle slider steers (likely the "jiggle at 0").
+- **Jiggle**: the swing's soft cap (Farthest 35 mm) now grows with sqrt(Jiggle); at 3 the neighbour strain limit still holds it (butt 26 → 35 mm on the landing).
+- **Ripple**: the bottom swings up to 60% slower than the top (was 30%): butt 27.6 → 19.3 mm, thighs 1.0 → 2.5 s.
+- **Firmness**: softness goes with (4/Firmness)^0.6 (was 0.35): 16 gives butt 14 mm instead of 21.
+- **Balloon**: the thigh swing's inward cut (Squeeze/Inward along the core) applied only inward, so any back-and-forth swing averaged outward; now both ways alike.
+- ROUGH defaults: all ≤ 25°, 0 edges over 25°. Spread 0 is steeper on purpose: thrusting 49°, hands on thighs 51°. PIPE 0 differ, breasts identical.
+- Game video (thigh, Shape hold 0.5, a second character's forearm touching on and off): the thigh swelled 3–6 mm all round from hip to knee right after each touch ended, and the jiggle stopped while touched. Live probe: during contact the mean outward offset was ~0 (Localize), between contacts +3–6.5 mm at .55–.80 m: the tissue springing back unfaded. And the jiggle's dent (tissue − pose, everywhere) was large all over with a weak shape hold, so the under-hand damping held the whole part still and Jiggle from touch kicked all of it. Now: after a touch the fade keeps using the last touched rows (`nearKept`) until nothing is marked; the jiggle's dent counts only near a capsule or item box (`NearTouch`, 1 at it, 0 from 4 cm). Release test (thigh, hold .5, touch 3): skin 6–25 cm off moves at most 2.3 mm instead of 6.2. A resting hand no longer damps the landing jiggle (thigh 15.6 mm, as untouched; was 14.2 with 5 turns instead of 9). ROUGH unchanged, slap waves unchanged, PIPE 0 differ, breasts identical.
+
+## Back to the peak build, then the breasts' own dent on the butt and thighs (2026-12-18)
+- Game feedback: the hand-dent work after the best build so far did not work: go back to that build, then make the butt and thighs use the same deformation as the breasts. The installed plugin was restored to that build, and the source rolled back to match it (same DLL size to the byte; settings, panel, solver, lower body, jiggle and smoothing as they were). Squeeze, Relief, Localize, Sink, near-touch and the slider changes of 12-17 are gone.
+- Same test on both: tests/dent.sh "0 3" presses one 8 mm fingertip 2/5/10 mm into a breast; LowerHarness `TIP=1 PROFILE=10` does the same on the butt and thigh. Breast at 10 mm, sink by distance from the finger 0-3/9-12/16-20/20-25/30-40 mm: 9.1 4.4 3.2 2.0 0.6. Peak butt: 5.1 4.5 3.4 2.5 0.7, with the finger 5.3 mm inside the skin: the lower body's settling after a touch (C2SkinSmooth.Settle) smooths after its last push, so the skin went back into the finger (the breasts' Smooth dents ends with the push).
+- Now, in the breasts' order: push, the breasts' Dent spread (C2DentSpread, by the parts' Dent spread slider), Smooth dents, ... settling, then Smooth dents once more (`EndPushed` 6 passes) so the skin ends out of the fingers. As the breasts' detailed fingers on a coarse mesh (C2FingerSkin.SinkMax), rows may stay up to `EndInside` 2 mm in a finger (net 0.8 mm past the skin margin) so the skin closes over a pit instead of creasing.
+- Butt at 10 mm: 6.8 6.7 5.6 4.5 3.8 3.2 2.4 1.5 0.7, finger 0.8 mm in: the rim matches the breast. ROUGH: thrusting, landing unchanged; block 36 deg (was 23), two fingers 25 mm deep 45 deg (17, the finger then 5.4 mm through), four fingers 25 mm into each thigh 81 deg, 3 edges a frame over 25 deg (9 deg, the fingers 7.9 mm through): the grooves and the flesh between fingers now show. Jiggle without touch unchanged (the new steps only run with something touching), slaps alike (butt block held 25 mm: 21.3 mm in at the middle, was 20.4), PIPE 0 differ, breasts identical. About 3-5 ms more a step while touched.
+
+## Clothes over the butt and thighs: the breasts' garment follow and cloth wall (2026-12-18)
+- Game feedback: the skin must not clip through the clothes; copy the breast solution and test it on the butt and thighs. The breasts have two parts: cloth near them follows the skin (C2GarmentFollow) and the drawn skin is held under the cloth (C2ClothWall). Both left the lower body out on purpose: garment binding looked only around breast skin, cloth on leg bones (pantyhose, shorts) was never bound, thigh skin was no candidate, and the wall dropped every butt/thigh row ("five times as many points").
+- Now: binding also looks around Buttocks/Thigh skin; there only arm, hand and skirt bones are left out (cloth whose nearest skin is breast keeps the old limb rule). The wall's sheet takes the butt/thigh rows some bound cloth lies on, rebuilt when the bound cloth changes.
+- Offline (LowerHarness `CLOTH=1`): tight cloth 1.5 mm over hips, butt and upper thighs, following the skin as FollowRows does, then the breasts' wall; landing, palm 25 mm into the butt, slap. Cloth not following (the game until now): skin through the cloth up to 29.5 mm landing, 17.5 mm slap, hundreds of points a frame. Following, cloth points as dense as the skin: 0. Cloth points 2 cm apart (`CELL=20`): 2.0 mm at about 1 point a frame; 3 cm: 1.1-2.9 mm, 0.4-4 points; the wall takes those in. Wall cost over 8.6k rows: about 6 ms a frame with 2 cm cloth, 12.5 ms with cloth as dense as the skin (Pose files every cloth face) - main thread, only while the cloth moves. Not yet seen in the game.
+- Game test: touch helped a little, the jiggle still clipped through her stockings everywhere. Live probe (Kashima, read only): the cloth is updated every frame, but her stockings were not among the garments at all: OwnGarment took only the clothes slots top and bra (and accessories on chest bones). Her stockings are the pantyhose slot (o_panst_00_a, 2674 points), the panties the shorts slot. Now bottom, shorts, pantyhose and socks are followed too, and accessories rigged to waist, hips, butt or thigh bones.
+- FPS in the game: 50 -> 15 with the leg clothes. Live timers (Kashima, read only), ms a frame: follow 15.4, shade 7.7, wall skin 2.9, wall hold 11.0, wall pose 3.0, spread 1.5 (frame 61.5). Bound: about 20000 cloth points over 12 meshes (shorts, two ribbons 3.2k each, pantyhose, bra...), wall sheet 12984 rows (was 3809).
+  - Each garment's wall walked every sheet row (12 x 13k a frame): now only the rows it covers at rest and their neighbours (`covered`). Offline results the same.
+  - Tighten (cloth pulled tight over narrow dents) is serial, 4-13 ms for 20k points (LowerHarness `TIGHTEN=1`); an early stop never stopped (smooth cloth keeps moving). Now it runs only for garments with points over the breasts (`OnBreasts`); over the butt and thighs it would sink cloth into every jiggle bulge anyway. Breast garments unchanged.
+  - Shading took each point's bone map again: it now reuses the follow's map from the same frame (same values).
+  - Sheet.SetReach (per-point search depth) added; offline it saved nothing, unused.
+  - Measured after these: frame 48.1 ms (21 FPS): follow 7.5, shade 6.3, wall 16.5 (skin 2.8, hold 8.5, pose 3.7, spread 1.5). The wall was taken off the butt and thighs: the sheet is the breasts only again, as before 12-18; leg clothes still follow the skin (offline: coarse cloth then lets skin through 1-3 mm at a few points in a strong jiggle).
+  - Without the leg wall: frame 37.0 ms (about 27 FPS): follow 7.5, shade 6.4, wall 5.4 (breasts only).
+  - Shading summed each face into its three vertices on one thread (about 25k faces): now faces on many threads, then each shading head sums its own faces in face order (Heads/HeadStart/HeadFaces), so the same bits as before. The weld copy back runs on many threads too.
+  - Threaded shading measured: frame 33.2 ms (about 30 FPS): follow 7.9, shade 4.2.
+  - New way for clothes off the breasts (`FollowDirect`, `DirectFollow`): the clothes and the body share a mesh space and bones, so each cloth point takes its skin's own soft offset (mesh space) with no bone maps, keeps off the skin as it sat at rest (mesh space), and turns its normal the way its skin's normal turned (no faces). `PrepareDirect` checks each garment once in the current pose: bone map against the nearest skin point's (under 3 %), its rest place (under 2 mm), bone weights by bone name (difference under .3). Under 90 % of points in the same space: the full way as before. Points whose bones differ take the full way for their offset.
+  - The breast wall now poses only clothes over the breasts (the leg clothes were posed and searched for nothing).
+  - Not measured yet in the game (Studio was in another scene); probe softbody-video/butt/direct_probe.py.
+  - In the game the first `FollowDirect` was refused by every garment (frame 36.1 ms, follow 7.8, shade 4.3: no gain). The clothes are on the body's own bones, but each mesh is saved in another place (about 1 m off; shorts and ribbons also a quarter turn). `SkinSpace`: ToSkin = body bind^-1 * garment bind, the same for every used bone (checked to .5 mm; live 0.00 mm). Body shape offsets (BlendOffset) now count in the rest gap.
+  - Points whose bone weights differ from their skin's by .2 or more, or which land over 1 mm or 3 % off, keep the old sums exactly (world gap, inverse). Live, new against old (fit_probe3.py): fast points pantyhose 81 %, ribbons 81-86 %, bra bottom 72 %, shorts 48-65 %, op_a 0 %; apart .1 mm typical, .75 mm at worst (99.9 %).
+  - Shading, new against old (shade_probe.py): the old turned normals up to 25-53 deg (99 %) on narrow straps that moved about 1 mm; the skin under them turned 2-9 deg, and so do the clothes now.
+  - Measured with `SkinSpace` working (every leg piece on the fast way): frame 31.3 ms, shade 4.3 -> 1.7, but follow still 7.2. Tighten is 0.8 of it (bra only); the rest was Unity's Vector3/Matrix4x4 temporaries, which this Mono copies on every operation.
+  - `C2ClothMath`: the same per-point loops in plain numbers, the gap against the skin summed in the same pass, bone maps from flat arrays, the weld by a ready table (HeadOf) instead of clearing and filling heads each frame. In the game's Mono (`sh tests/cloth.sh`, 13000 points, one thread): follow 17.2 -> 4.7 ms, weld and turn 4.2 -> 1.0, full way 15.8 -> 5.5; apart under .0002 mm. Used for the bra too (FollowRows, BackRows, and its face shading).
+  - Plain loops measured in the game: frame 28.4 ms (35-37 FPS): follow 7.2 -> 3.1, shade 1.7 -> .9. The host's whole work is 14.0 ms a frame (followers 9.2, capture 2.7, setters 1.6, collisions .7; softbody-video/butt/phases_probe.py); the other 12.5 ms are the game's.
+  - Breast wall: the ray test no longer copies a 60 byte face for every test, the grid of faces is filled in one pass (each face's cells kept, then counted and placed) and over several threads when one garment is worn. `sh tests/wall.sh` (real skin and cloth, the game's Mono): pose 1.4 -> .75 ms, hold 3.2 -> 1.8; results apart .0004 mm at most (rounding). Grid cells of 10 and 20 mm were no better than 15.
+  - WayRows in plain numbers; following is handed over from about 100 points a thread (a handover costs .0005 ms), so the small garments use every thread.
+  - Fast wall measured in the game: frame 23.9 ms (42 FPS), host 11.0 ms a frame: followers 6.7 (follow 2.75, shade .76, wall 2.2: skin .45, hold 1.10, pose .39, spread .27), capture 2.75, collisions .68. All of 12-18: 61.5 -> 23.9 ms with her leg clothes on (50 FPS before they followed).
+
+## Skin through the stockings on the back of the thighs (2026-12-18)
+
+- Cause: the stocking lies .4 mm over the skin and its faces are 41-55 mm wide there. It follows the skin at its own points only, so a bulge between the corners cut through the flat face. With no soft motion nothing came out.
+- `C2ClothCover` (from `C2GarmentFollow.CoverSkin`, both ways of following): each skin point under a face at rest is tied to its place on that face; where it would come nearer than at rest, the face's corners go out along their normals, just far enough (at most 20 mm). Outward only. `HoldBetween = false` switches it off. Every skin point counts, also skin that never moves.
+- Cloth that slid over .5 mm sideways off its place gets a little more room (`SlipPart`, at most 1.2 mm): under 1 % of the points.
+- Hips: a cloth point on leg bones counts as on a limb only as far as the skin under it is not. Before, 54 stocking points at the hips followed at part strength.
+- `C2LowerVolume.Carry` closes gaps in the soft skin (`Gaps`): at the front of the left hip two patches of 2 and 7 places lay nearest to fixed points of the volume, were not carried and stood still while the skin round them moved 10 mm. The jiggle's own fade still treats them as still, so the jiggle is as it was.
+- Over the knee (`Below`, .75 m in the bind pose) the skin nearest to fixed points is carried too, and what touching does fades out over `KneeEdge` = 5 cm (`C2LowerBody.Ease`). Before, a hand there pushed the last soft skin 20 mm away beside skin that cannot move: a torn step. Price: a hand pressed in the last centimetres over the knee sinks up to 8 mm into the skin.
+- `ROUGH=1 ONLY=7,8 sh tests/lower.sh 0` (a hand behind each knee): edges folded over 25 deg 34 / 48 -> 19 / 23 a frame. The other cases (hips, slaps, landing) and the breasts are unchanged; a hand on both thighs within 2 deg.
+- In the game (walking scene, fix off / on in the same run, 30 pairs a stage, butt/hold_test7.py + hold_look2.py), stocking: jiggle 3.0: 24 of 30 frames with skin out, 252 points -> 0. A hand pressing over the knee, jiggle 1.23: 20 frames, 226 points -> 0. Both at once: 28 frames, 284 points, 2.66 mm -> 3 frames, 1 point each, .32 mm. "Off" here switches off `HoldBetween` only, the skin changes are in both.
+- Not changed: one skin point at the crotch comes through the shorts (o_shorts_0) in some frames, with and without; bra_top_b cuts the skin with no soft motion as well.
+- Cost: following 2.41 -> 2.75 ms, frame 23.2 -> 23.6 ms (42 FPS).
+- Tests: `sh tests/cover.sh`, then `python butt/cover_check.py` in softbody-video. Its copied data has points at the crotch that are up to 11 mm off from the drawn ones; only the game counts there.
+
+## Dead code out of the DLL (2026-12-18)
+
+- Found with a Mono.Cecil check over the built DLL: every method and field not reached from Unity's messages, the Harmony patches or `SoftBodyApi`. A release build now has none. 785 lines fewer in `src`.
+- `C2SoftMeshContact`: the one-body path (`Apply`, `Publish`, `RefreshDisplayedNormals`, the breast spheres and the sleep/wake probe round them). Both characters have gone through `C2SoftMeshContactGlobal` since 0.4.11, so nothing called it. With it went the old whole-plugin sleep of *Only when touched*: what rests today is the solver (`breastsRest`, `C2LowerBody.SkipIdle`), the skin is still read every frame.
+- `C2FastSoftSolver.CollideFaces` and its helpers (`CapsuleFaces`, always off: faces popping in and out of contact made the surface twitch).
+- Notes and counters nobody read: the collision snapshot's lists and coverage texts, the notes of `C2Environment`, `C2CharacterGeometry`, `C2CharacterContactMeshes` and `C2BoneCapsules` (some were put together every frame).
+- What only the tests use is inside `#if TESTVER`: in the Test Ver and in `tests/*.sh` (`-define:TESTVER`), not in the released DLL.
+- The on/off switches used for comparing in Studio stay; they cost a few bytes. `Parallel` and `OneSided` are user settings.
+- The older harnesses compile again: `C2SoftHalves` asks `C2LowerBody` how many threads are free, `tests/HarnessStubs.cs` now answers.
+- Checked, code before against after: every `tests/*.sh` and the older harnesses give the same results (checksums equal, only times differ), the overlap checksums also built without `TESTVER`. In the walking scene: 23.7 ms a frame (was 23.6), stocking 322 points out -> 0 while jiggling. Two characters, inspection, pause/step, off and on (softbody-video/butt/two_bodies.py): the same as the build before.
+- Found there, in the build before too, not fixed: with a second character .2 m in front (the bodies inside each other) the solver gives 7 frames and then none for as long as she stays (14 s watched), the skin held as it was (124 mm out). At .3 m and 1.5 m it runs. Cause not looked for yet.
+
+## Spikes in the groin, garbage and big rooms (2026-12-21)
+
+- **Spikes when the inner thigh is touched:** at the edge of the butt's and thighs' volume a skin row's nearest node can face the cut side, so the skin was carried out over the fingers. Rows now use the skin's own direction in this pose (`C2SkinNormals`), and the hold fades at the front edge (`C2LowerBody.TopEdge`). 31 copied places: neighbours apart 24.7 -> 3.5 mm on average, torn edges 52.8 -> 1.1, faces turned over 40.2 -> 0. With the hand 30-40 mm deeper than in the scene steps of 9-18 mm remain.
+- **Butt and thigh step:** smoothing, waves and the capsule search use vectors and only the rows that are pushed (`C2SkinLanes`). 22.2 -> about 14 ms a step in the tests; `VEC=0 tests/lower.sh` runs the plain loops, at most .06 mm apart. The nine fast motions (`ROUGH=1`) come out the same.
+- **Half-second freezes:** one garbage collection stops Studio for 650 ms (1.7 GB heap), and the plugin made 8.9 MB of garbage a second. Bone names, paths and status texts are kept, the face copy, packed bones and small arrays are reused, and items' meshes are read every 30 captures. `Array.Sort` on floats boxes every comparison in this Mono: `C2DentSpread` sorts by itself. `tests/mono/MonoAlloc.cs` names who allocates.
+- A snapshot's face buffers go back once every step made from it has its result (`C2NativeCollisionSnapshot.Release`), never while something is inspected.
+- **"Inspection" is on by default** and made the solver copy every step, and kept a still pose from ever resting, even with nothing shown. Now it only counts while something is shown or paused. Breast solver, still pose: 9.9 -> 1.4 ms CPU a step.
+- **Rooms and floors:** a mesh over 1.5 m is passed over in blocks of 16 triangles (`C2ColliderBuilder.Extent`). A room of 128,000 triangles: 15 -> .1-.2 ms. `tests/rooms.sh` compares with looking at every triangle.
+- Breasts against the build before: the same while she sways, at most .13 mm apart with hands on them.
+
+## The main thread, not the processor (2026-12-21)
+
+- Live in the bar scene (Kashima, butt and thighs on, skin of 20,331 points): 40 FPS and 31 % CPU with soft body on, 158 FPS and 16 % off. The build before had already cut the CPU, but not the time of a frame: our `LateUpdate` was 16.9 of 24 ms, all on Studio's main thread. No collection in 40 s, longest frame 165 ms.
+- Where it went: skin held under the clothes 7.1 ms (it had moved to one thread with the vector loops), skirt 3.6, uploads of the skin 2 (about .9 each for vertices and normals, on a mesh of its own as well: that is Unity's own cost), clothes following 1, capture and collisions 1.1.
+- **The wall runs beside the main thread** (`HoldSkin`, `EndWall`): a thread of its own with two helpers. Meanwhile the main thread sends the normals and lays the skirt; `LayerJiggle` waits for it before the skin's vertices go out, so nothing is a frame late. Another plugin's jiggle on the skin: the old order. `C2WorkerPool.Begin/Join`; while it waits, the main thread takes pieces of the work itself.
+- The rays of `HoldFast` are split over threads: the same numbers to the last bit (`tests/wall.sh`), 3.4 -> 2.2 ms there.
+- **A skirt and what is near it** (`C2SkirtTouch.Look`): every point was measured against all 44 capsules of her arms, 1.2 ms a frame. Each has a box now: .59 -> .075 ms in the test, 1,500 random cases with the same contacts.
+- A skirt no longer sees the skin as the clothes push it in (the breasts only).
+- New timers in the parts list: `lastSkin`, `skirt`, `wWait`.
+
+## A skirt lies on the ground (2026-12-22)
+
+- The skirt met hands, bodies and small items, but no surfaces: it hung through floors, seats and walls. `C2SkirtGround` takes the triangles the breasts meet too, so everything around her that they know. The rule "no rooms for the skirt" is gone (`Room`, `PropAcross`, `propsFrom`, `small`): since big meshes are passed over in blocks they cost .1-.2 ms.
+- The breasts are pushed out of the nearest triangle whatever the depth. That isn't enough for cloth (thin floors, walls from behind). Each free point has up to three planes a frame, only of what it is in front of. One that went through a triangle keeps that plane until it is out. Where nobody knows the side (put on, moved far, a room has just come): the surface that carries her there, straight up, else the first between her leg and the point.
+- Tried and dropped: lifting the cloth from below bit by bit (caught under her shins); letting the ground rise under her while she puts it on (folds in the floor). Kept: putting it on again once the ground is known, if any point is over 3 cm deep.
+- `tests/ground.sh <scene> [out] floor=0 box=... wall=... tilt=... up=...`, picture with `softbody-video/butt/ground_look.py`. Kneeling on the floor: 0 points under it at rest (was up to 398 of about 820, 30 cm). Bench 2-7, box beside her 12-15, all at most 3.5 cm in and hidden by it. Slopes, dresses, the layered skirt, a stool: 0-12. One frame of a pose switch may still show some.
+- In the game's Mono: .2 ms a frame on a plain floor, .4 with 7 cm tiles, 1.5 with 2 cm tiles, nothing without ground. It still comes to a full stop.
+- Meshes of more than 3,000 points are read again less often (a hundredth of their points in captures): the copies of a map were megabytes of garbage.
+- Dance, layered skirt and breasts: the same numbers as the build before.
+
+## Ready for 0.4.13: measuring code out of the DLL (2026-12-23)
+
+- The timers and counters used for the speed work are out of the released DLL. `Clock`, `Lap` and `Took` are partial methods with a body only in `src/C2Timing.cs` (`TESTVER`), so a release build has neither them nor the calls. Gone altogether: the allocation profiler, every `PerformanceJson`, `SoftBodyApi.Performance()` (nothing used it) and the notes of `C2Environment` and the collision snapshot.
+- The "Soft body timing" line goes to the session log only, no longer to BepInEx's.
+- Help texts that were out of date: clothes do follow the butt and thighs, and the collision switches count for the skirt too.
+- `tests/game.sh` finds the game (`KK_GAME_ROOT`, or `tests/local.sh`, which git ignores) and builds the Mono host for the other scripts. Each script has a snapshot file of its own, so they can run side by side.
+- Checked against the build before: `overlap.sh` (same checksums), `lower.sh`, `rooms.sh` (0 of 240 wrong), `wall.sh`, `cloth.sh`, `pass.sh`, `cover.sh`, the dance, the layered skirt and the ground cases give the same results. The release DLL has no unused method, field or type.
+
+## Switches, a tutorial, and Detailed fingers locked (2026-12-23)
+
+- **Detailed fingers is locked off** for 0.4.13, to be reworked next. Its field has the range 0 to 0 (`SBField.Locked`), so the panel, a scene, a character or the config file cannot set it; the config entry goes back to false by itself. The panel shows it grey with a note. The code stays, and the test programs still run it by putting the value in directly. To bring it back: the range 0 to 1 in `SBSettings.cs`, the normal `Config.Bind` in `SBPlugin.cs`, the plain `Switch` in `DrawContact`, and the hint on the Capsules tab that it replaces the finger capsules.
+- **Soft breasts** (`SB.Breasts`, config "Breasts / Soft"): off, `Process` skips the solve (`LeaveBreasts`) and `Draw` copies the pose, so they are what the game and other plugins make them. Also off then: their skin detail, the collision capture round them, the wall of the clothes, the bust collider filter, and our hold on the jelly plugin's breast physics. Another soft character still meets their skin. No restart when it is switched.
+- New part of `tests/lower.sh`: breasts off, a finger 4 cm in moves the skin 0.0000 mm, on again 19.9 mm, off again 0; the butt under a hand is the same to the last bit with and without the breasts.
+- **Skirts lie on her** is off by default. Configs that already have the entry keep their value.
+- **Tutorial** (`SBPanelTour.cs`): six steps in a card at the foot of the panel; each turns to its tab and frames what it is about. Shown once per `TourOf` (config "Interface / Tutorial seen"), so a later version gets a new one by changing that constant and the steps. The Test Ver doesn't open it by itself.
+- `overlap.sh` gives the same checksums as before.
+
+## Inspection shows all of it (2026-12-23)
+
+- It drew only the breast volume, only while the breasts were on, and stopped at 2,800 lines of contact shapes: one other character's meshes (with "Characters as simple capsules" off) used them up before the rest came.
+- `C2Inspection.cs` puts together what is drawn, once a frame after the skirt: the points of the breasts and of the butt and thighs (`C2DeformationDebugFrame`: how far each is off the pose, put on the pose of now), the skirt's cloth, their pins, and the contact shapes by the solvers' own rules (`C2ColliderBuilder.Counts`). With Contact shapes on, `C2BoneCapsules` also lists capsules too far away to matter (`Parts` 0, drawn pale); no solver reads those.
+- `C2DeformationOverlay.cs` draws meshes as Unity meshes of lines, every edge once and without a limit; a mesh over 1.5 m only where it is near her. "Hide what is behind" shrinks the drawing a little towards the camera instead of moving every point.
+- Pause and One step hold the skirt too (`C2SkirtCloth.Carry`: it goes along with her hips as it hangs).
+- The Global tab shows every active character, a character's tab only that one.
+- An inspected step may run beside the main thread and rest like any other: looking changes nothing (`tests/lower.sh`: the skin is the same to the last bit for all seven mixes of the switches). The cyan points are the volume's: under a hand 1 cm in they move as far as the skin (8.9 and 8.7 mm); deeper, thin fingers slip between them and the skin's own contact makes the rest of the dent.
+- `tests/skirt.sh pause`: 40 paused frames of a dance slide the skirt 0.0001 mm on her. `overlap.sh`, `rooms.sh`, `dent.sh`, `wall.sh`, `cover.sh`, `pass.sh`, `cloth.sh` and the skirt give the same results as before.

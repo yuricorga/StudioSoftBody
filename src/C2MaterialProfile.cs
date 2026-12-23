@@ -39,47 +39,39 @@ namespace StudioSoftBody
         // Increments on every live change (sliders, paint, reload).
         internal static long Mutation { get { return System.Threading.Interlocked.Read(ref mutation); } }
         internal static string Status { get { return status; } }
-        internal static bool SeparationEnabled {get{lock(gate)return separationEnabled;}set{lock(gate){if(value==separationEnabled)return;separationEnabled=value;if(!ready)defaultSeparationEnabled=value;Changed();}}}
-        internal static float SeparationGap {get{lock(gate)return separationGap;}set{lock(gate){float v=Bound(value,.0005f,.005f,separationGap);if(v==separationGap)return;separationGap=v;if(!ready)defaultSeparationGap=v;Changed();}}}
-        internal static float SeparationStrength {get{lock(gate)return separationStrength;}set{lock(gate){float v=Bound(value,0f,1f,separationStrength);if(v==separationStrength)return;separationStrength=v;if(!ready)defaultSeparationStrength=v;Changed();}}}
+        internal static bool SeparationEnabled {set{lock(gate){if(value==separationEnabled)return;separationEnabled=value;if(!ready)defaultSeparationEnabled=value;Changed();}}}
+        internal static float SeparationGap {set{lock(gate){float v=Bound(value,.0005f,.005f,separationGap);if(v==separationGap)return;separationGap=v;if(!ready)defaultSeparationGap=v;Changed();}}}
+        internal static float SeparationStrength {set{lock(gate){float v=Bound(value,0f,1f,separationStrength);if(v==separationStrength)return;separationStrength=v;if(!ready)defaultSeparationStrength=v;Changed();}}}
         internal static float DampingRate
         {
-            get { lock(gate)return dampingRate; }
             set { lock(gate){float v=Bound(value,0f,40f,dampingRate);if(v==dampingRate)return;dampingRate=v;if(!ready)defaultDamping=v;Changed();} }
         }
         internal static float Elasticity
         {
-            get { lock(gate)return elasticity; }
             set { lock(gate){float v=Bound(value,.1f,2f,elasticity);if(v==elasticity)return;elasticity=v;if(!ready)defaultElasticity=v;Changed();} }
         }
         internal static float GravityScale
         {
-            get { lock(gate)return gravityScale; }
             set { lock(gate){float v=Bound(value,0f,2f,gravityScale);if(v==gravityScale)return;gravityScale=v;if(!ready)defaultGravityScale=v;Changed();} }
         }
         internal static float SupportStrength
         {
-            get { lock(gate)return supportStrength; }
             set { lock(gate){float v=Bound(value,.25f,4f,supportStrength);if(v==supportStrength)return;supportStrength=v;if(!ready)defaultSupportStrength=v;Changed();} }
         }
         internal static float CoreSupport
         {
-            get { lock(gate)return coreSupport; }
             set { lock(gate){float v=Bound(value,0f,3f,coreSupport);if(v==coreSupport)return;coreSupport=v;if(!ready)defaultCoreSupport=v;Changed();} }
         }
         internal static float WiggleFrequency
         {
-            get { lock(gate)return wiggleFrequency; }
             set { lock(gate){float v=Bound(value,1f,8f,wiggleFrequency);if(v==wiggleFrequency)return;wiggleFrequency=v;if(!ready)defaultWiggleFrequency=v;Changed();} }
         }
         internal static float WiggleDamping
         {
-            get { lock(gate)return wiggleDamping; }
             set { lock(gate){float v=Bound(value,.25f,2f,wiggleDamping);if(v==wiggleDamping)return;wiggleDamping=v;if(!ready)defaultWiggleDamping=v;Changed();} }
         }
         internal static float DeformationLimit
         {
-            get { lock(gate)return deformationLimit; }
             set { lock(gate){float v=Bound(value,.005f,.08f,deformationLimit);if(v==deformationLimit)return;deformationLimit=v;if(!ready)defaultDeformationLimit=v;Changed();} }
         }
 

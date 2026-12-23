@@ -10,10 +10,13 @@ namespace StudioSoftBody
     internal enum SB
     {
         Elasticity, Support, Core, Limit, Frequency, Settling, Bulk, OnePiece, Damping, Gravity,
-        ContactOnly, Separation, SeparationGap, SeparationStrength,
+        Breasts, ContactOnly, Separation, SeparationGap, SeparationStrength,
         OwnArms, HandsReach, SuctionOn, Suction, PropGrip,
-        Garments, SmoothDents, SmallVolume, SkinDetail,
+        Garments, Skirts, SmoothDents, SmallVolume, SkinDetail,
         NippleHardness, BodyContact, HandContact, EnvironmentContact, DetailedFingers, DentSpread, NipplePull,
+        // Two parts with the same settings in the same order (C2LowerBody.PartOf).
+        Butt, ButtFirmness, ButtHold, ButtJiggle, ButtSpeed, ButtSettling, ButtRipple, ButtTouch, ButtSpread,
+        Thighs, ThighsFirmness, ThighsHold, ThighsJiggle, ThighsSpeed, ThighsSettling, ThighsRipple, ThighsTouch, ThighsSpread, ThighsReach, // the last one only here
         Count
     }
 
@@ -21,6 +24,8 @@ namespace StudioSoftBody
     {
         internal readonly string Key; internal readonly float Min, Max, Default;
         SBField(string key, float min, float max, float value) { Key = key; Min = min; Max = max; Default = value; }
+        // Not to be changed in this version: nothing can set it, neither the panel nor a scene or the config file.
+        internal bool Locked { get { return Max <= Min; } }
         internal float Clamp(float v) { return float.IsNaN(v) || float.IsInfinity(v) ? Default : Math.Max(Min, Math.Min(Max, v)); }
 
         // skin_parts: 0 body mesh, 2 or 4 parts per triangle (was skin_detail to 0.4.10: 0, 1 x4, 2 x16; see Read).
@@ -29,12 +34,16 @@ namespace StudioSoftBody
             new SBField("elasticity", .1f, 2f, .35f), new SBField("support", .25f, 4f, .25f), new SBField("core", 0f, 3f, .5f),
             new SBField("limit", .005f, .08f, .08f), new SBField("frequency", 1f, 8f, 1.8f), new SBField("settling", .25f, 2f, .55f),
             new SBField("bulk", 0f, .95f, .95f), new SBField("one_piece_more", 0f, 1f, 0f), new SBField("damping", 0f, 40f, 4f), new SBField("gravity", 0f, 2f, .67f),
-            new SBField("contact_only", 0f, 1f, 1f), new SBField("separation", 0f, 1f, 1f), new SBField("separation_gap", .0005f, .005f, .005f), new SBField("separation_strength", 0f, 1f, 1f),
+            new SBField("breasts", 0f, 1f, 1f), new SBField("contact_only", 0f, 1f, 1f), new SBField("separation", 0f, 1f, 1f), new SBField("separation_gap", .0005f, .005f, .005f), new SBField("separation_strength", 0f, 1f, 1f),
             new SBField("own_arms", 0f, 1f, 1f), new SBField("hands_reach", 0f, 1f, 1f), new SBField("suction_on", 0f, 1f, 1f), new SBField("suction", 0f, 1f, .5f), new SBField("prop_grip", 0f, 1f, .1f),
-            new SBField("garments", 0f, 1f, 1f), new SBField("smooth_dents", 0f, 1f, 1f), new SBField("small_volume", 0f, 1f, 1f), new SBField("skin_parts", 0f, 4f, 0f),
+            new SBField("garments", 0f, 1f, 1f), new SBField("skirts", 0f, 1f, 0f), new SBField("smooth_dents", 0f, 1f, 1f), new SBField("small_volume", 0f, 1f, 1f), new SBField("skin_parts", 0f, 4f, 0f),
             new SBField("nipple_hardness", 0f, 1f, .5f),
-            new SBField("body_contact", 0f, 1f, 1f), new SBField("hand_contact", 0f, 1f, 1f), new SBField("environment_contact", 0f, 1f, 1f), new SBField("detailed_fingers", 0f, 1f, 0f),
-            new SBField("dent_spread", 0f, 1f, .5f), new SBField("nipple_pull", 0f, 1f, .3f)
+            new SBField("body_contact", 0f, 1f, 1f), new SBField("hand_contact", 0f, 1f, 1f), new SBField("environment_contact", 0f, 1f, 1f), new SBField("detailed_fingers", 0f, 0f, 0f),
+            new SBField("dent_spread", 0f, 1f, .5f), new SBField("nipple_pull", 0f, 1f, .3f),
+            new SBField("butt", 0f, 1f, 0f), new SBField("butt_firmness", .25f, 16f, 4f), new SBField("butt_hold", .5f, 6f, 2f), new SBField("butt_jiggle", 0f, 3f, 1f),
+            new SBField("butt_speed", 1f, 8f, 2.6f), new SBField("butt_settling", .01f, 1f, .17f), new SBField("butt_ripple", 0f, 1f, .5f), new SBField("butt_touch", 0f, 3f, .6f), new SBField("butt_spread", 0f, 1f, .6f),
+            new SBField("thighs", 0f, 1f, 0f), new SBField("thighs_firmness", .25f, 16f, 4f), new SBField("thighs_hold", .5f, 6f, 2f), new SBField("thighs_jiggle", 0f, 3f, 1f),
+            new SBField("thighs_speed", 1f, 8f, 4.2f), new SBField("thighs_settling", .01f, 1f, .22f), new SBField("thighs_ripple", 0f, 1f, .25f), new SBField("thighs_touch", 0f, 3f, .6f), new SBField("thighs_spread", 0f, 1f, .7f), new SBField("thighs_reach", 0f, 1f, .6f)
         };
         internal static int Find(string key) { for (int i = 0; i < All.Length; ++i) if (All[i].Key == key) return i; return -1; }
     }
@@ -48,6 +57,7 @@ namespace StudioSoftBody
         internal readonly float[] ElasticityMap, DampingMap;
         internal SBSettings(float[] resolved, float[] elasticityMap, float[] dampingMap) { values = resolved; ElasticityMap = elasticityMap; DampingMap = dampingMap; }
         internal float this[SB setting] { get { return values[(int)setting]; } }
+        internal bool Lower { get { return On(SB.Butt) || On(SB.Thighs); } }
         internal bool On(SB setting) { return values[(int)setting] > .5f; }
         internal static readonly SBSettings Default = new SBSettings(SBStore.DefaultValues(), null, null);
     }
@@ -113,10 +123,11 @@ namespace StudioSoftBody
                 string key = part.Substring(0, eq), value = part.Substring(eq + 1);
                 if (key == "map_elasticity") c.elasticityMap = ReadMap(value);
                 else if (key == "map_damping") c.dampingMap = ReadMap(value);
+                else if (key == "butt_thighs") { c.Set(SB.Butt, value == "1" ? 1f : 0f); c.Set(SB.Thighs, value == "1" ? 1f : 0f); } // the first test version's one switch
                 else
                 {
                     bool old = key == "skin_detail"; int f = SBField.Find(old ? "skin_parts" : key); float v;
-                    if (f >= 0 && float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) c.Set((SB)f, old && v > .5f ? 4f : v);
+                    if (f >= 0 && !SBField.All[f].Locked && float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) c.Set((SB)f, old && v > .5f ? 4f : v);
                 }
             }
             return c;

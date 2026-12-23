@@ -30,7 +30,6 @@ namespace StudioSoftBody
         sealed class FollowerSourcePose
         {
             internal Lease Mesh;
-            internal Matrix4x4[] Matrices;
             // A refined native bind baseline changes with the pose. Capture the
             // complete native world surface once, never combine old matrices
             // with a newer baseline during a multi-frame triangle scan.
@@ -236,7 +235,7 @@ namespace StudioSoftBody
                 for (int b = 0; b < mesh.BoneProfiles.Length && !sameBranch; b++)
                     sameBranch = mesh.BoneProfiles[b].Start == follower.Branch && (int)mesh.BoneProfiles[b].Region == follower.Region;
                 if (sameBranch) scan.Sources.Add(new FollowerSourcePose { Mesh = mesh,
-                    Matrices = (Matrix4x4[])mesh.Matrices.Clone(), NativeWorld=(Vector3[])mesh.World.Clone(), BlendRevision = mesh.BlendRevision });
+                    NativeWorld=(Vector3[])mesh.World.Clone(), BlendRevision = mesh.BlendRevision });
             }
             return scan.Sources.Count > 0 ? scan : null;
         }

@@ -22,15 +22,16 @@ namespace StudioSoftBody
         }
         static C2DeformationDefinition SourceDefinition(Lease mesh,C2RefinedRenderLayout layout)
         {
-            int count=mesh.SourceVertices.Length;int[] ids=new int[count*4],regions=new int[count];float[] weights=new float[ids.Length];
+            int count=mesh.SourceVertices.Length;int[] ids=new int[count*4];float[] weights=new float[ids.Length];
             for(int i=0;i<count;i++)
             {
                 BoneWeight w=mesh.SourceWeights[i];int at=i*4;ids[at]=w.boneIndex0;ids[at+1]=w.boneIndex1;ids[at+2]=w.boneIndex2;ids[at+3]=w.boneIndex3;
-                weights[at]=w.weight0;weights[at+1]=w.weight1;weights[at+2]=w.weight2;weights[at+3]=w.weight3;regions[i]=(int)mesh.SourceProfiles[i].Region;
+                weights[at]=w.weight0;weights[at+1]=w.weight1;weights[at+2]=w.weight2;weights[at+3]=w.weight3;
             }
             C2DeformationDefinition definition=new C2DeformationDefinition(mesh.Instance,mesh.Generation,mesh.Body,mesh.Original.name,
-                Pack(mesh.SourceVertices),(int[])mesh.SourceTriangles.Clone(),ids,weights,regions,layout);
+                Pack(mesh.SourceVertices),(int[])mesh.SourceTriangles.Clone(),ids,weights,layout);
             definition.NippleSides=SourceNippleSides(mesh);
+            definition.BoneNames=new string[mesh.Bones.Length];for(int b=0;b<mesh.Bones.Length;b++)definition.BoneNames[b]=mesh.Bones[b]!=null?mesh.Bones[b].name:"";
             return definition;
         }
         // Nipple bones (the areola, cf_s_bnip01, stays skin): 0 none, 1 left, 2 right.
@@ -63,7 +64,7 @@ namespace StudioSoftBody
         void PrepareRefinement(Lease mesh)
         {
             mesh.Authoring=mesh.Original;mesh.SourceVertices=mesh.OriginalVertices;mesh.SourceTriangles=mesh.Triangles;
-            mesh.SourceWeights=mesh.Weights;mesh.SourceProfiles=mesh.Profiles;
+            mesh.SourceWeights=mesh.Weights;
             IC2RefinedDeformationFactory refined=factory as IC2RefinedDeformationFactory;
             if(refined==null)return;
             C2DeformationDefinition source=SourceDefinition(mesh,null);C2RefinedRenderLayout layout=refined.PrepareRenderLayout(source);
@@ -98,7 +99,6 @@ namespace StudioSoftBody
         }
         // 0.02 mm in bind space: far below one texel or shading change.
         internal static float RefinedBaselineTolerance=2e-5f;
-        static long refinedBaselineKept,refinedBaselineBuilds;
         static Lease refMesh;
         static readonly float[] refDrift=new float[C2HostParallel.MaxChunks];
         static readonly bool[] refFail=new bool[C2HostParallel.MaxChunks];
@@ -107,6 +107,9 @@ namespace StudioSoftBody
             Lease mesh=refMesh;int first=mesh.SourceVertices.Length;
             C2RefinedRenderLayout layout=mesh.Refinement;int[] tri=layout.SourceTriangles;float[] bary=layout.SourceBarycentric;
             Vector3[] current=mesh.OriginalVertices;float drift=0;
+            if(C2Vectors.On&&C2ClothLanes.Refined(mesh.Matrices,mesh.BoneRevision,mesh.BlendRevision,mesh.PoseRevision,mesh.Weights,current,mesh.BlendOffset,first,tri,bary,mesh.SkinFrame,mesh.SkinCheckedRevision,
+                mesh.ValidMapRevision,mesh.ValidMap,mesh.World,mesh.AxisX,mesh.AxisY,mesh.AxisZ,mesh.RefCorrected,mesh.RefTrans,start,end,out drift)){refDrift[chunk]=drift;return;}
+            drift=0; // a row it will not have: one by one, to know which
             for(int i=first+start;i<first+end;i++)
             {
                 int revision=SkinRevision(mesh,i);
@@ -127,6 +130,19 @@ namespace StudioSoftBody
                 mesh.SkinFrame[i]=revision;mesh.ValidMapRevision[i]=revision;mesh.ValidMap[i]=true;
             }
             refDrift[chunk]=drift;
+        };
+        static Vector3[] refBase;
+        static readonly C2WorkerPool.Body RefinedBase=delegate(int start,int end,int chunk)
+        {
+            Lease mesh=refMesh;Vector3[] baseline=refBase;int first=mesh.SourceVertices.Length;
+            if(C2Vectors.On){if(!C2ClothLanes.Rebase(mesh.RefCorrected,mesh.RefTrans,mesh.BlendOffset,baseline,mesh.World,mesh.AxisX,mesh.AxisY,mesh.AxisZ,first,start,end))refFail[chunk]=true;return;}
+            for(int i=first+start;i<first+end;i++)
+            {
+                int r=i*3;Vector3 b=new Vector3(mesh.RefCorrected[r],mesh.RefCorrected[r+1],mesh.RefCorrected[r+2]);baseline[i]=b;
+                Vector3 p=b+mesh.BlendOffset[i],x=mesh.AxisX[i],y=mesh.AxisY[i],z=mesh.AxisZ[i];
+                mesh.World[i]=new Vector3(x.x*p.x+y.x*p.y+z.x*p.z+mesh.RefTrans[r],x.y*p.x+y.y*p.y+z.y*p.z+mesh.RefTrans[r+1],x.z*p.x+y.z*p.y+z.z*p.z+mesh.RefTrans[r+2]);
+                if(!Finite(mesh.World[i])){refFail[chunk]=true;return;}
+            }
         };
         static bool CaptureRefinedBaseline(Lease mesh,out string reason)
         {
@@ -163,7 +179,7 @@ namespace StudioSoftBody
             // stays within the display tolerance of it; error is bounded, never accumulated.
             if(mesh.BaselineRevision>=0&&!ReferenceEquals(current,mesh.AuthoredBase)&&drift<=RefinedBaselineTolerance)
             {
-                mesh.BaselineRevision=mesh.PoseRevision;refinedBaselineKept++;
+                mesh.BaselineRevision=mesh.PoseRevision;
                 return true;
             }
             // Complete staged baseline; previously displayed Vertices retains its old array
@@ -171,68 +187,11 @@ namespace StudioSoftBody
             // alternate; neither is ever Vertices.
             if(mesh.RefBaseA==null){mesh.RefBaseA=(Vector3[])mesh.AuthoredBase.Clone();mesh.RefBaseB=(Vector3[])mesh.AuthoredBase.Clone();}
             Vector3[] baseline=ReferenceEquals(current,mesh.RefBaseA)?mesh.RefBaseB:mesh.RefBaseA;
-            for(int i=first;i<count;i++)
-            {
-                int r=i*3;Vector3 b=new Vector3(mesh.RefCorrected[r],mesh.RefCorrected[r+1],mesh.RefCorrected[r+2]);baseline[i]=b;
-                Vector3 p=b+mesh.BlendOffset[i],x=mesh.AxisX[i],y=mesh.AxisY[i],z=mesh.AxisZ[i];
-                mesh.World[i]=new Vector3(x.x*p.x+y.x*p.y+z.x*p.z+mesh.RefTrans[r],x.y*p.x+y.y*p.y+z.y*p.z+mesh.RefTrans[r+1],x.z*p.x+y.z*p.y+z.z*p.z+mesh.RefTrans[r+2]);
-                if(!Finite(mesh.World[i])){reason="Nonfinite/singular appended native skin map";return false;}
-            }
-            mesh.OriginalVertices=baseline;mesh.BaselineRevision=mesh.PoseRevision;mesh.BaselineDirty=true;refinedBaselineBuilds++;
+            refMesh=mesh;refBase=baseline;
+            try { C2HostParallel.For(count-first,chunks,RefinedBase); } finally { refMesh=null;refBase=null; }
+            for(int c=0;c<chunks;c++)if(refFail[c]){reason="Nonfinite/singular appended native skin map";return false;}
+            mesh.OriginalVertices=baseline;mesh.BaselineRevision=mesh.PoseRevision;mesh.BaselineDirty=true;
             return true;
-        }
-        bool RefreshRefinedDisplay(Lease mesh)
-        {
-            long started=Stopwatch.GetTimestamp();
-            try { return RefreshRefinedDisplayCore(mesh); } finally { publishTiming.Add(started); }
-        }
-        bool RefreshRefinedDisplayCore(Lease mesh)
-        {
-            if(!Active(mesh))return false;
-            Vector3[] delta=mesh.DisplayedDelta??(mesh.RefreshZeroDelta!=null&&mesh.RefreshZeroDelta.Length==mesh.OriginalVertices.Length?mesh.RefreshZeroDelta:(mesh.RefreshZeroDelta=new Vector3[mesh.OriginalVertices.Length]));
-            Vector3[] vertices=StageDisplayVertices(mesh,delta.Length);
-            // Rows outside the movable set have zero delta and an unchanged original: a stage
-            // already holding them needs only the movable rows (and all refined rows) rewritten.
-            int[] rows=SparseFor(mesh,delta.Length);
-            if(rows==null||!mesh.SyncedVertexStages.Contains(vertices))
-            {
-                mesh.SyncedVertexStages.Remove(vertices);
-                for(int i=0;i<vertices.Length;i++)
-                {
-                    Vector3 world=Exact(delta[i],Vector3.zero)?Vector3.zero:Forward(mesh,i,delta[i]);vertices[i]=mesh.OriginalVertices[i]+delta[i];
-                    if(!Finite(vertices[i])||!Finite(world)||world.sqrMagnitude>MaximumWorldDelta*MaximumWorldDelta)
-                    {Restore(mesh);mesh.Status="Refinement display displacement capacity";return false;}
-                }
-                mesh.SyncedVertexStages.Add(vertices);
-            }
-            else
-            {
-                int first=mesh.SourceVertices.Length;
-                for(int q=0;q<rows.Length;q++)
-                {
-                    int i=rows[q];
-                    Vector3 world=Exact(delta[i],Vector3.zero)?Vector3.zero:Forward(mesh,i,delta[i]);vertices[i]=mesh.OriginalVertices[i]+delta[i];
-                    if(!Finite(vertices[i])||!Finite(world)||world.sqrMagnitude>MaximumWorldDelta*MaximumWorldDelta)
-                    {mesh.SyncedVertexStages.Remove(vertices);Restore(mesh);mesh.Status="Refinement display displacement capacity";return false;}
-                }
-            }
-            Vector3[] normals;if(!BuildNormals(mesh,delta,mesh.DisplayedDelta!=null,out normals))
-            {Restore(mesh);mesh.Status="Refinement matching normal reconstruction failed";return false;}
-            Vector3[] previous=mesh.Vertices,previousNormals=mesh.UploadedNormals;mesh.Dirty=true;
-            try
-            {
-                UploadMeshBuffers(mesh,vertices,normals);
-                mesh.Vertices=vertices;mesh.UploadedNormals=normals;mesh.Dirty=false;mesh.BaselineDirty=false;
-                mesh.NormalBlendRevision=mesh.BlendRevision;
-                // Do not refresh LastPublishedAt/Sequence. Native pose correction
-                // is not a new solver result and cannot extend stale physics.
-                return true;
-            }
-            catch
-            {
-                if(mesh.Skin!=null&&mesh.Skin.sharedMesh==mesh.Clone){UploadMeshBuffers(mesh,previous,previousNormals);}
-                mesh.Vertices=previous;mesh.UploadedNormals=previousNormals;mesh.Dirty=false;throw;
-            }
         }
     }
 }

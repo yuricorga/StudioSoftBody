@@ -23,7 +23,7 @@ namespace StudioSoftBody
         const int WindowId = SBBuild.WindowId;
         const string FieldPrefix = "sb_";
         static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
-        static readonly string[] TabNames = { "Feel", "Contact", "Look", "Paint", "Capsules", "Tools" };
+        static readonly string[] TabNames = { "Breasts", "Butt", "Thighs", "Contact", "Look", "Paint", "Capsules", "Tools" };
 
         SBPlugin owner;
         Rect windowRect;
@@ -99,6 +99,7 @@ namespace StudioSoftBody
         {
             if (disposed || owner == null) return;
             // The shown state is saved; wait for Studio itself before drawing over its loading screen.
+            if (KKAPI.Studio.StudioAPI.StudioLoaded) StartTour();
             shown = owner.Visible && KKAPI.Studio.StudioAPI.StudioLoaded;
             if (armed != null && Time.unscaledTime > armedUntil) armed = null;
             if (shown) FollowSelection(); else { typing = false; editId = null; lastSelected = null; people.Clear(); }
@@ -118,6 +119,7 @@ namespace StudioSoftBody
             owner.PanelCharacters(selected, scope, people);
             if (scope != null && !people.Contains(scope)) Show(null);
         }
+        internal bool Everyone { get { return scope == null; } } // the Global tab
         void Show(OCIChar character)
         {
             if (ReferenceEquals(scope, character)) return;
@@ -173,21 +175,24 @@ namespace StudioSoftBody
 
             DrawTitle();
             DrawScopes();
-            DrawWho();
+            DrawWho(); Point(Spot.Who);
             DrawTabs();
             scroll = GUILayout.BeginScrollView(scroll, false, false);
             GUILayout.BeginVertical(SBStyle.Page);
             switch (tab)
             {
                 case 0: DrawFeel(); break;
-                case 1: DrawContact(); break;
-                case 2: DrawLook(); break;
-                case 3: DrawPaint(); break;
-                case 4: DrawCapsules(); break;
+                case 1: DrawPart(SB.Butt); break;
+                case 2: DrawPart(SB.Thighs); break;
+                case 3: DrawContact(); break;
+                case 4: DrawLook(); break;
+                case 5: DrawPaint(); break;
+                case 6: DrawCapsules(); break;
                 default: DrawTools(); break;
             }
             GUILayout.EndVertical();
             GUILayout.EndScrollView();
+            DrawTour();
 
             DrawTip();
             windowRect = IMGUIUtils.DragResizeEatWindow(id, windowRect);
@@ -298,22 +303,27 @@ namespace StudioSoftBody
         {
             Rect r = Line(28f);
             SBStyle.Fill(new Rect(r.x, r.yMax - 1f, r.width, 1f), SBStyle.Control, 0);
+            float words = 0f; foreach (string name in TabNames) words += SBStyle.Center.CalcSize(new GUIContent(name)).x;
+            float room = (r.width - words) / TabNames.Length, at = r.x; // as wide as their names need
             for (int i = 0; i < TabNames.Length; ++i)
             {
-                Rect t = new Rect(r.x + r.width / TabNames.Length * i, r.y, r.width / TabNames.Length, r.height);
+                Rect t = new Rect(at, r.y, SBStyle.Center.CalcSize(new GUIContent(TabNames[i])).x + room, r.height); at = t.xMax;
                 SBStyle.Write(t, TabNames[i], SBStyle.Center, i == tab || Pointed(t) ? SBStyle.Text : SBStyle.Dim);
-                if (i == tab) SBStyle.Fill(new Rect(t.x + 10f, t.yMax - 3f, t.width - 20f, 3f), SBStyle.Accent, 1);
-                if (GUI.Button(t, GUIContent.none, GUIStyle.none) && tab != i)
-                { if (editId != null) CommitEdit(); tab = i; scroll = Vector2.zero; if (i != 3) owner.PaintMode = false; GUIUtility.ExitGUI(); }
+                if (i == tab) SBStyle.Fill(new Rect(t.x + 4f, t.yMax - 3f, t.width - 8f, 3f), SBStyle.Accent, 1);
+                if (GUI.Button(t, GUIContent.none, GUIStyle.none) && tab != i) { Turn(i); GUIUtility.ExitGUI(); }
+                if (i == 2) Point(Spot.Parts, new Rect(r.x, r.y, at - r.x, r.height)); // breasts, butt, thighs
             }
             GUILayout.Space(8f);
         }
 
+        void Turn(int to)
+        { if (editId != null) CommitEdit(); tab = to; scroll = Vector2.zero; if (to != 5) owner.PaintMode = false; }
+
         void DrawFeel()
         {
-            bool contact = owner.Get(scope, SB.ContactOnly) > .5f;
-            Open("SIMULATE");
-            int picked = Choice(SB.ContactOnly, contact ? 0 : 1, "Only when touched", "Always", null);
+            bool contact = owner.Get(scope, SB.ContactOnly) > .5f, on = Breasts;
+            Open("SIMULATE"); Switch(SB.Breasts);
+            GUI.enabled = on; int picked = Choice(SB.ContactOnly, contact ? 0 : 1, "Only when touched", "Always", null);
             if (picked >= 0) owner.Set(scope, SB.ContactOnly, picked == 0 ? 1f : 0f);
             Close();
             Open("SKIN"); Slide(SB.Elasticity); Slide(SB.Support); Slide(SB.Core); Slide(SB.Limit); Slide(SB.DentSpread); Close();
@@ -321,16 +331,32 @@ namespace StudioSoftBody
             Open("MOVEMENT"); Slide(SB.Frequency); Slide(SB.Settling); Slide(SB.Bulk); Slide(SB.OnePiece); Close();
             Open("WEIGHT");
             if (contact) Say("Gravity and damping act only with Simulate: Always.", SBStyle.Dim);
-            GUI.enabled = !contact; Slide(SB.Gravity); Slide(SB.Damping); GUI.enabled = true;
+            GUI.enabled = on && !contact; Slide(SB.Gravity); Slide(SB.Damping); GUI.enabled = true;
             Close();
+        }
+        // Whether the breasts are simulated at all: what only they use is grey without them.
+        bool Breasts { get { return owner.Get(scope, SB.Breasts) > .5f; } }
+
+        // Butt or thighs: the same settings for both (SB).
+        void DrawPart(SB first)
+        {
+            int f = (int)first; bool on = owner.Get(scope, first) > .5f;
+            Open("SIMULATE"); Switch(first); Close();
+            GUI.enabled = on;
+            Open("SKIN"); Slide((SB)(f + 1)); Slide((SB)(f + 2)); Slide((SB)(f + 8)); Close();
+            Open("JIGGLE"); Slide((SB)(f + 3)); if (first == SB.Thighs) Slide(SB.ThighsReach); for (int i = 4; i < 8; ++i) Slide((SB)(f + i)); Close();
+            GUI.enabled = true;
+            Say("What may touch is on the Contact tab, the same as for the breasts.", SBStyle.Dim);
         }
 
         void DrawContact()
         {
-            Open("COLLIDE WITH"); Switch(SB.BodyContact); Switch(SB.HandContact); Switch(SB.EnvironmentContact); Close();
-            Open("HANDS AND ITEMS"); Switch(SB.OwnArms); Switch(SB.HandsReach); Switch(SB.DetailedFingers); Slide(SB.PropGrip); Close();
-            Open("MOUTH");
-            if (!owner.mouthContact.Value)
+            Open("COLLIDE WITH"); Switch(SB.BodyContact); Switch(SB.HandContact); Switch(SB.EnvironmentContact); Close(); Point(Spot.Touch);
+            bool on = Breasts;
+            Open("HANDS AND ITEMS"); Switch(SB.OwnArms); GUI.enabled = on; Switch(SB.HandsReach); GUI.enabled = false; Switch(SB.DetailedFingers); GUI.enabled = true;
+            Say("Under maintenance: it comes back in a later update.", SBStyle.Warn); Slide(SB.PropGrip); Close();
+            Open("MOUTH"); GUI.enabled = on;
+            if (on && !owner.mouthContact.Value)
             {
                 Say("Suction does nothing now: it needs Mouth shapes, which is off for the whole scene.", SBStyle.Warn);
                 if (Act(Inset(Line(26f)), "Turn on Mouth shapes", "Lips and open mouths of other characters touch with their real shape, in the whole scene.", false)) owner.mouthContact.Value = true;
@@ -340,7 +366,7 @@ namespace StudioSoftBody
             Close();
             Open("LEFT AND RIGHT BREAST");
             Switch(SB.Separation);
-            if (owner.SimulatedCharacters >= 2 && owner.Get(scope, SB.Separation) > .5f)
+            if (on && owner.SimulatedCharacters >= 2 && owner.Get(scope, SB.Separation) > .5f)
             {
                 Say(owner.multiBreastCollision ? "In use with two characters: it costs performance and can make the breasts shake where the two touch." :
                     "Paused while two characters are on: it would cost performance and can make the breasts shake where the two touch.", SBStyle.Warn);
@@ -348,7 +374,7 @@ namespace StudioSoftBody
                 if (Act(Part(b, 0, 2), owner.multiBreastCollision ? "Pause it" : "Use it anyway", "For as long as both characters are on.", false)) owner.multiBreastCollision = !owner.multiBreastCollision;
                 GUILayout.Space(4f);
             }
-            Slide(SB.SeparationGap); Slide(SB.SeparationStrength);
+            Slide(SB.SeparationGap); Slide(SB.SeparationStrength); GUI.enabled = true;
             Close();
             if (scope != null) return;
             Open("WHOLE SCENE");
@@ -359,25 +385,29 @@ namespace StudioSoftBody
 
         void DrawLook()
         {
-            Open("SKIN DETAIL");
+            bool on = Breasts;
+            Open("SKIN DETAIL"); GUI.enabled = on;
             int picked = Choice(SB.SkinDetail, SBPlugin.Parts(owner.Get(scope, SB.SkinDetail)) / 2, "Body mesh", "x2", "x4");
             if (picked >= 0) owner.Set(scope, SB.SkinDetail, picked * 2f);
-            Close();
-            Open("SHAPE"); Switch(SB.SmoothDents); Switch(SB.Garments); Switch(SB.SmallVolume); Close();
+            GUI.enabled = true; Close();
+            Open("SHAPE"); Switch(SB.SmoothDents); Switch(SB.Garments); Switch(SB.Skirts); GUI.enabled = on; Switch(SB.SmallVolume); GUI.enabled = true; Close();
         }
 
         void DrawTools()
         {
             Open("PANEL");
             Slide("opacity", "Background", "How solid the panel's background is. Lower lets the scene show through; text stays readable.", Opacity * 100f, 20f, 100f, 0, "%", 100f);
+            GUILayout.Space(4f); Rect again = Inset(Line(26f)); bool tutorial = Act(again, "Show tutorial", "The short tour of this panel, as at the first start of this version.", false); Point(Spot.Again); GUILayout.Space(4f);
             Close();
+            if (tutorial) GoTour(0);
             Open("INSPECTION");
-            if (Flip("Inspection", "Lets you pause and step the soft body and draw its geometry. Animation, FK and IK keep working.", owner.DiagnosticMode)) owner.DiagnosticMode = !owner.DiagnosticMode;
+            if (Flip("Inspection", "Lets you pause and step the soft body and see what it works with. On the Global tab: every character with the soft body on; on a character's tab: only that one. Animation, FK and IK keep working.", owner.DiagnosticMode)) owner.DiagnosticMode = !owner.DiagnosticMode;
             GUI.enabled = owner.DiagnosticMode;
-            if (Flip("Wireframe", "Draw the solved skin over the native mesh.", owner.DiagnosticShowMesh)) owner.DiagnosticShowMesh = !owner.DiagnosticShowMesh;
-            if (Flip("Pins", "Draw the points that hold the skin to the body.", owner.DiagnosticShowPins)) owner.DiagnosticShowPins = !owner.DiagnosticShowPins;
-            if (Flip("Contact shapes", "Draw the hands, arms, bodies and items the skin collides with.", owner.DiagnosticShowColliders)) owner.DiagnosticShowColliders = !owner.DiagnosticShowColliders;
+            if (Flip("Wireframe", "Draw everything that is simulated: breasts, butt, thighs and skirt, each while it is switched on.", owner.DiagnosticShowMesh)) owner.DiagnosticShowMesh = !owner.DiagnosticShowMesh;
+            if (Flip("Pins", "Draw the points that hold the breasts, butt, thighs and skirt to the body.", owner.DiagnosticShowPins)) owner.DiagnosticShowPins = !owner.DiagnosticShowPins;
+            if (Flip("Contact shapes", "Draw everything they can touch: hands, arms, bodies, items, floors and rooms. What is switched off on the Contact tab is not there.", owner.DiagnosticShowColliders)) owner.DiagnosticShowColliders = !owner.DiagnosticShowColliders;
             if (Flip("Hide what is behind", "Draw only the lines you could see: not those behind the body, a hand or an item, or on the far side of a breast. Off: they show through everything.", owner.DiagnosticHideBehind)) owner.DiagnosticHideBehind = !owner.DiagnosticHideBehind;
+            if (owner.DiagnosticMode) Say("Cyan: breasts, butt, thighs. Blue: skirt. Yellow: pins. Pink: hands and bodies, pale while too far away to touch. Green: items and rooms. Red: mouths. Orange: paused.", SBStyle.Dim);
             GUILayout.Space(4f);
             Rect b = Inset(Line(26f));
             GUI.enabled = owner.BodyDeformation && owner.DiagnosticMode;

@@ -42,7 +42,7 @@ static class SpacingHarness
             len.Sort();
             Func<float, float> Q = p => len[(int)(p * (len.Count - 1))] * 1000f;
             Console.WriteLine(string.Format("{0}: nodes {1}, outer faces {2}, surface edges {3}; edge mm p10 {4:F1} p50 {5:F1} p90 {6:F1} max {7:F1}",
-                g.Name, g.NodeCount, faces.Count, len.Count, Q(.1f), Q(.5f), Q(.9f), Q(1f)));
+                "nodes from " + g.Offset, g.NodeCount, faces.Count, len.Count, Q(.1f), Q(.5f), Q(.9f), Q(1f)));
         }
         return 0;
     }

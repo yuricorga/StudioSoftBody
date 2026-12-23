@@ -14,16 +14,15 @@ namespace StudioSoftBody
         internal const int MaxRenderVertices = 65535; // Unity 5 meshes use 16-bit indices
 
         // selectedVertices: source vertices whose faces are refined (all three corners in it).
-        internal static C2RefinedRenderLayout Build(int sourceCount, int[] sourceTriangles, bool[] selectedVertices,
-            int levels, string sourceGeometryHash) { return Build(sourceCount, sourceTriangles, selectedVertices, levels, sourceGeometryHash, null); }
-
         // halve: positions of the source vertices; each face is split in two instead of four
         // (levels must be 1), see Strips. Call Straighten once it is validated.
+        // lower: other vertices (butt and thighs, away from the breasts) whose faces are split in four, lowerLevels times.
         internal static C2RefinedRenderLayout Build(int sourceCount, int[] sourceTriangles, bool[] selectedVertices,
-            int levels, string sourceGeometryHash, float[] halve)
+            int levels, string sourceGeometryHash, float[] halve = null, bool[] lower = null, int lowerLevels = 0)
         {
             if (halve != null && (levels != 1 || halve.Length != sourceCount * 3)) throw new ArgumentException("Halving is one level and needs every position");
-            if (levels < 1 || levels > 3) throw new ArgumentException("Subdivision levels must be 1 to 3");
+            if (levels < 0 || levels > 3 || lowerLevels < 0 || lowerLevels > 3 || levels + lowerLevels < 1) throw new ArgumentException("Subdivision levels must be 1 to 3");
+            if (lowerLevels > 0 && (lower == null || lower.Length != sourceCount)) throw new ArgumentException("Invalid lower body selection");
             if (sourceTriangles == null || sourceTriangles.Length % 3 != 0 || selectedVertices == null || selectedVertices.Length != sourceCount)
                 throw new ArgumentException("Invalid subdivision source");
             int faceCount = sourceTriangles.Length / 3;
@@ -38,13 +37,18 @@ namespace StudioSoftBody
             }
             HashSet<long> diagonals = null; int[] at = null; // halving: split edges go by place, so both sides of a UV seam split
             var rows = new List<int>(); var bary = new List<float>(); // appended rows: source triple + weights
-            for (int level = 0; level < levels; ++level)
+            for (int level = 0; level < levels + lowerLevels; ++level)
             {
+                if (level == levels)
+                {
+                    at = null;
+                    for (int f = 0; f < selected.Count; ++f) { int p = parents[f] * 3; selected[f] = lower[sourceTriangles[p]] && lower[sourceTriangles[p + 1]] && lower[sourceTriangles[p + 2]]; }
+                }
                 // Edges of refined faces split; a face with two split edges is refined too, so
                 // the transition ring only ever needs a single split.
                 var split = new HashSet<long>();
                 int n = parents.Count;
-                if (halve != null)
+                if (halve != null && level < levels)
                 {
                     at = Places(halve); diagonals = Strips(split, faces, selected, halve, at);
                     for (int f = 0; f < n; ++f) selected[f] = false; // bisected below

@@ -20,7 +20,7 @@ namespace StudioSoftBody
             internal int[] Faces, At;              // breast skin faces (its base's direction), sampled body rows
             internal float Cx, Cy, Cz, Ox, Oy, Oz, Ux, Uy, Uz, Wx, Wy, Wz; // frame: middle, outward, two directions along the chest
             internal float[] Fitted; internal bool Ready;
-            internal float U0, W0, U1, W1; internal int Nu, Nw; internal float[] H = new float[0];
+            internal float U0, W0, U1, W1; internal int Nu, Nw; internal float[] H = new float[0]; internal float[] Now;
         }
         Side[] sides;
 
@@ -109,7 +109,7 @@ namespace StudioSoftBody
             { int a = s.At[0] * 3; float x = body[a] - s.Cx, y = body[a + 1] - s.Cy, z = body[a + 2] - s.Cz, d = x * s.Ox + y * s.Oy + z * s.Oz; x -= d * s.Ox; y -= d * s.Oy; z -= d * s.Oz;
               float m = (float)Math.Sqrt(x * x + y * y + z * z); if (!(m > 1e-5f)) { s.Ready = false; return; } s.Ux = x / m; s.Uy = y / m; s.Uz = z / m; }
             s.Wx = s.Oy * s.Uz - s.Oz * s.Uy; s.Wy = s.Oz * s.Ux - s.Ox * s.Uz; s.Wz = s.Ox * s.Uy - s.Oy * s.Ux;
-            float[] q = new float[n * 3]; float change = s.Fitted == null || !s.Ready ? float.MaxValue : 0f;
+            float[] q = s.Now == null || s.Now.Length != n * 3 ? s.Now = new float[n * 3] : s.Now; float change = s.Fitted == null || !s.Ready ? float.MaxValue : 0f;
             for (int i = 0; i < n; ++i)
             {
                 int a = s.At[i] * 3; float x = body[a] - s.Cx, y = body[a + 1] - s.Cy, z = body[a + 2] - s.Cz;
@@ -117,7 +117,7 @@ namespace StudioSoftBody
                 if (change < float.MaxValue) for (int k = 0; k < 3; ++k) change = Math.Max(change, Math.Abs(q[i * 3 + k] - s.Fitted[i * 3 + k]));
             }
             if (change <= Refit) return;
-            s.Ready = Lay(s, q); s.Fitted = q;
+            s.Ready = Lay(s, q); s.Now = s.Fitted; s.Fitted = q;
         }
 
         // This frame's rib cage for a thread that reads it while Follow moves on (Above and Hold only). into: an earlier copy, or null.

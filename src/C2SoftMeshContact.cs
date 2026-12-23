@@ -28,8 +28,7 @@ namespace StudioSoftBody
             internal Vector3[] SourceVertices, AuthoredBase;
             internal int[] SourceTriangles;
             internal BoneWeight[] SourceWeights;
-            internal C2TissueProfiles.VertexProfile[] SourceProfiles;
-            internal bool BaselineDirty, PendingHasDelta;
+            internal bool BaselineDirty;
             internal int BaselineRevision=-1;
             internal float[] RefCorrected;
             internal Vector3[] RefBaseA, RefBaseB;
@@ -42,13 +41,14 @@ namespace StudioSoftBody
             // Vertices always denotes the complete successfully displayed state.
             internal Vector3[] OriginalVertices, Vertices, OriginalNormals, UploadedNormals;
             internal Vector3[] VertexStageA, VertexStageB;
-            internal Vector3[] JiggleV, JiggleN; internal bool JiggleShown; // C2JellyLayer
+            internal Vector3[] JiggleV, JiggleN, LateNormals; internal bool JiggleShown; // C2JellyLayer
             // Skin held under the clothes, for the picture only (C2ClothWall): added to Vertices once the display is final.
             internal Vector3[] WallPush, WallSkin, WallNormal; internal C2ClothWall.Sheet WallSheet; internal int[] WallRows, WallTriangles; internal bool WallOn, WallNew, WallShown, Reuploaded;
             internal Vector3[] World, AxisX, AxisY, AxisZ, BlendOffset, BlendNormalOffset;
             internal Vector3[] BlendWork, BlendNormalWork, ShapeLow, ShapeHigh, NormalLow, NormalHigh;
             internal Vector3[] NormalStageA, NormalStageB;
             internal SurfaceNormals Surface;
+            internal List<ReadySkin> Readies; internal SurfaceNormals ReadyOf, ReadySurface; internal SurfaceWork ReadyWork; internal ReadySkin PendingReady; // C2ReadySkin
             internal BoneWeight[] Weights;
             internal Matrix4x4[] Bind, Matrices;
             internal Transform[] Bones;
@@ -58,7 +58,6 @@ namespace StudioSoftBody
             internal int[] Triangles, SkinFrame, SkinCheckedRevision, BoneRevision;
             internal int[] ValidMapRevision;
             internal bool[] ValidMap;
-            internal long MapValidationBuilds;
             internal float[] BlendWeights, CapturedWeights;
             internal long Instance, NextSequence, DisplayedSequence, PendingSequence;
             internal int Generation=1;
@@ -74,7 +73,7 @@ namespace StudioSoftBody
             // Nipples in that skin (compact rows) and the ring of rows around each nipple's base.
             internal int[][] PeerNipples, PeerNippleRings;
             // Packed pose buffers returned by consumed submissions (fast backend only).
-            internal readonly Stack<float[]> FreePacked=new Stack<float[]>(),FreeSource=new Stack<float[]>();
+            internal readonly Stack<float[]> FreePacked=new Stack<float[]>(),FreeSource=new Stack<float[]>(),FreeBones=new Stack<float[]>();
             internal readonly Stack<Matrix4x4[]> FreeMatrices=new Stack<Matrix4x4[]>();
             // Reuse result conversion arrays without ever overwriting a pending
             // or successfully displayed frame. A third stage is lazy fallback
@@ -92,7 +91,6 @@ namespace StudioSoftBody
             // delta is exactly zero, so per-frame passes visit only these. Null: full passes.
             internal int[] SparseRows; internal bool SparseDisabled;
             internal readonly HashSet<Vector3[]> SyncedVertexStages=new HashSet<Vector3[]>(), UncleanDeltaStages=new HashSet<Vector3[]>();
-            internal Vector3[] RefreshZeroDelta;
             internal int[] SoftRows; internal C2TissueProfiles.VertexProfile[] SoftRowsProfiles;
             // What the last shared-cohort upload showed: settling compares against it.
             internal Vector3[] SettleVertices, SettleBase;
@@ -110,8 +108,10 @@ namespace StudioSoftBody
             // result is consumed (the fast backend has finished with it then).
             internal bool PooledNativeWorld;
             internal float[] PooledSource;     // with breast skin detail: the source rows of NativeWorld (pooled too)
+            internal float[] PooledBones; internal C2NativeCollisionSnapshot Collisions; // likewise done with when the result is here
             internal Matrix4x4[] Matrices;
             internal SubmittedMapValidation ValidatedMaps;
+            internal ReadySkin Ready;
         }
         // Only a complete successful native capture may issue this stamp. It is
         // tied to the exact lease buffers/revisions, never a current-pose hint
@@ -182,15 +182,10 @@ namespace StudioSoftBody
         readonly List<Lease> meshes=new List<Lease>();
         readonly List<long> removeSequences=new List<long>(MaxOutstanding);
         readonly Dictionary<int,Mesh> blockedRefinements=new Dictionary<int,Mesh>();
-        sealed class PhaseTiming
-        {
-            internal long Calls, Ticks;
-            internal void Add(long started) { Calls++; Ticks+=Stopwatch.GetTimestamp()-started; }
-        }
-        readonly PhaseTiming applyTiming=new PhaseTiming(),captureTiming=new PhaseTiming(),collisionTiming=new PhaseTiming(),
-            consumeTiming=new PhaseTiming(),publishTiming=new PhaseTiming(),normalTiming=new PhaseTiming(),setterTiming=new PhaseTiming(),
-            boundsTiming=new PhaseTiming(),submitTiming=new PhaseTiming(),followerTiming=new PhaseTiming(),overlayTiming=new PhaseTiming();
-        long mapValidationBuilds,boundsDuplicateSkips,validatedMapSubmissions,zeroWorldDeltaFastPaths,unchangedOutputsSkipped;
+        // How long each part takes: measured in the Test Ver only (C2Timing.cs); a release has neither these nor the calls to them.
+        static partial void Clock(ref long now);
+        static partial void Lap(ref long last,int part);
+        partial void Took(string phase,long started);
         IC2DeformationFactory factory;
         C2NativeCollisionSnapshotExporter collisionExporter;
         C2Environment collisionWorld;
@@ -203,71 +198,9 @@ namespace StudioSoftBody
         long totalPublished;
         string lastRejection="none";
         string note="unsupported: no qualified backend connected";
-        // Rest mode (SB.ContactOnly): while nothing is near the breasts and the
-        // tissue is back on its animated shape, nothing is captured or simulated and the native
-        // skin is shown. A light probe looks for colliders near the breasts and wakes it.
-        const float WakeMargin=.03f; const int SleepFrames=30, ProbeEvery=2;
-        bool asleep; int restFrames, probeCounter;
         readonly C2BoneCapsules boneCapsules=new C2BoneCapsules();
         internal SBSettings Settings=SBSettings.Default; // set by the host every frame
         internal C2FastSoftBackend Solver{get{for(int i=0;i<meshes.Count;i++){C2FastSoftBackend b=meshes[i].Backend as C2FastSoftBackend;if(b!=null)return b;}return null;}}
-        readonly Vector3[] breastLocal=new Vector3[2]; readonly float[] breastRadius=new float[2];
-        readonly Transform[] breastBone=new Transform[2]; int breastCount;
-        readonly Vector3[] breastCentre=new Vector3[2]; readonly Bounds[] probeRegions=new Bounds[2];
-        internal bool Asleep { get { return asleep; } }
-        bool diagnosticMode,diagnosticPaused,diagnosticMesh=true,diagnosticPins=true,diagnosticColliders=true;
-        int diagnosticStep;
-        C2DeformationOverlay diagnosticOverlay;
-        internal C2DeformationDebugFrame InspectionFrame {get;private set;}
-        string diagnosticStatus="Take control to inspect the simulation.";
-        internal string DiagnosticLine {get{return diagnosticOverlay!=null&&!String.IsNullOrEmpty(diagnosticOverlay.VisibilityIssue)?
-            diagnosticOverlay.VisibilityIssue+" "+diagnosticStatus:diagnosticStatus;}}
-        internal void SetDiagnosticOptions(bool enabled,bool paused,int stepRequest,bool showMesh,bool showPins,bool showColliders)
-        {
-            // Overlay/scheduling changes do not own the physical tissue state.
-            diagnosticMode=enabled;
-            diagnosticPaused=paused;diagnosticStep=stepRequest;diagnosticMesh=showMesh;
-            diagnosticPins=showPins;diagnosticColliders=showColliders;
-            if(!enabled&&diagnosticOverlay!=null)diagnosticOverlay.Clear();
-        }
-        void UpdateDiagnosticOverlay()
-        {
-            long started=Stopwatch.GetTimestamp();
-            try { UpdateDiagnosticOverlayCore(); } finally { overlayTiming.Add(started); }
-        }
-        void UpdateDiagnosticOverlayCore()
-        {
-            if(!diagnosticMode){diagnosticStatus="Inspection off; continuous simulation remains active.";return;}
-            C2DeformationDebugFrame debug=null; float[] shown=null;
-            for(int i=0;i<meshes.Count;i++)
-            {
-                IC2DeformationDiagnostics source=meshes[i].Backend as IC2DeformationDiagnostics;
-                if(source!=null){debug=source.DebugFrame;if(debug!=null)
-                {
-                    // Draw it on the pose captured this frame (it was solved against an older one).
-                    IC2DebugFramePresenter presenter=meshes[i].Backend as IC2DebugFramePresenter;
-                    if(presenter!=null&&meshes[i].CapturedNow)shown=presenter.PresentDebugNodes(debug,meshes[i].World);
-                    break;
-                }}
-            }
-            if(diagnosticOverlay==null)
-            {
-                GameObject overlayRoot=new GameObject("C2.SimulationInspection");
-                diagnosticOverlay=overlayRoot.AddComponent<C2DeformationOverlay>();
-            }
-            InspectionFrame=debug;
-            Camera camera=Camera.main;
-            if(Studio.Studio.IsInstance()&&Studio.Studio.Instance.cameraCtrl!=null)
-            {
-                Camera actual=Studio.Studio.Instance.cameraCtrl.GetComponent<Camera>();
-                if(actual!=null)camera=actual;
-            }
-            diagnosticOverlay.RenderCamera=camera;
-            diagnosticOverlay.SetFrame(debug,shown,diagnosticMesh,diagnosticPins,diagnosticColliders);
-            diagnosticStatus=debug==null?"Waiting for mesh preparation. No physics step shown.":
-                (debug.Simulated?"Cyan: simulated":"Amber: reference")+"; sim "+debug.SimulationSeconds.ToString("F2")+"s; behind "+debug.LagSeconds.ToString("F2")+"s\n"+debug.Status;
-        }
-
         internal C2SoftMeshContact(OCIChar target, Transform skeleton)
         { actor=target; root=skeleton; Refresh(); }
         internal string Line
@@ -280,53 +213,14 @@ namespace StudioSoftBody
                     "v; published this frame "+published+", total solver frames "+totalPublished+
                     ", rejected frames "+rejectedFrames+" (last: "+lastRejection+"), unsupported "+unsupported+
                     "; host "+lastMilliseconds.ToString("F2")+" ms; "+note+(states.Length>0?"; "+states:"")+
-                    (diagnosticMode?"; "+DiagnosticLine+(diagnosticOverlay==null?"":"; "+diagnosticOverlay.Summary):"");
+                    (diagnosticMode?"; "+DiagnosticLine:"");
             }
         }
         internal string Summary
         { get { return factory==null?"Unsupported: no qualified deformation backend connected.":
             "Experimental breast simulation; "+totalPublished+" complete solver mesh frames published. "+note; } }
 
-        // Cumulative instance-lifetime counters. Phases are inclusive: publication
-        // includes normals, setters and bounds; apply includes every host phase.
-        // Formatting allocates only when the diagnostic API explicitly requests it.
-        internal string PerformanceJson()
-        {
-            StringBuilder json=new StringBuilder(1400);
-            json.Append("{\"schemaVersion\":1,\"scope\":\"host\",\"cumulativeSince\":\"instance-created\",\"stopwatchFrequency\":");
-            json.Append(Stopwatch.Frequency.ToString(CultureInfo.InvariantCulture));
-            json.Append(",\"applyCalls\":").Append(applyTiming.Calls.ToString(CultureInfo.InvariantCulture));
-            json.Append(",\"applyTicks\":").Append(applyTiming.Ticks.ToString(CultureInfo.InvariantCulture));
-            json.Append(",\"applyMs\":").Append(TicksToMilliseconds(applyTiming.Ticks).ToString("R",CultureInfo.InvariantCulture));
-            json.Append(",\"phases\":{");
-            AppendPhase(json,"capture",captureTiming,false);AppendPhase(json,"collisions",collisionTiming,true);
-            AppendPhase(json,"consume",consumeTiming,true);AppendPhase(json,"publish",publishTiming,true);
-            AppendPhase(json,"normals",normalTiming,true);AppendPhase(json,"setters",setterTiming,true);
-            AppendPhase(json,"bounds",boundsTiming,true);AppendPhase(json,"submit",submitTiming,true);
-            AppendPhase(json,"followers",followerTiming,true);AppendPhase(json,"overlay",overlayTiming,true);
-            json.Append("}");
-            json.Append(",\"mapValidationBuilds\":").Append(mapValidationBuilds.ToString(CultureInfo.InvariantCulture));
-            json.Append(",\"boundsDuplicateSkips\":").Append(boundsDuplicateSkips.ToString(CultureInfo.InvariantCulture));
-            json.Append(",\"validatedMapSubmissions\":").Append(validatedMapSubmissions.ToString(CultureInfo.InvariantCulture));
-            json.Append(",\"zeroWorldDeltaFastPaths\":").Append(zeroWorldDeltaFastPaths.ToString(CultureInfo.InvariantCulture));
-            json.Append(",\"parts\":{");
-            for(int i=0;i<PartNames.Length;i++)json.Append(i==0?"":",").Append('"').Append(PartNames[i]).Append("\":").Append((PartTicks[i]*1000.0/Stopwatch.Frequency).ToString("F1",CultureInfo.InvariantCulture));
-            json.Append('}');
-            json.Append(",\"refinedBaselineKept\":").Append(refinedBaselineKept.ToString(CultureInfo.InvariantCulture));
-            json.Append(",\"refinedBaselineBuilds\":").Append(refinedBaselineBuilds.ToString(CultureInfo.InvariantCulture));
-            json.Append(",\"unchangedOutputsSkipped\":").Append(unchangedOutputsSkipped.ToString(CultureInfo.InvariantCulture));
-            json.Append(",\"collisionExport\":").Append(collisionExporter==null?"null":collisionExporter.PerformanceJson());
-            json.Append('}');return json.ToString();
-        }
         static double TicksToMilliseconds(long ticks) { return ticks*(1000.0/Stopwatch.Frequency); }
-        static void AppendPhase(StringBuilder json,string name,PhaseTiming timing,bool comma)
-        {
-            if(comma)json.Append(',');json.Append('"').Append(name).Append("\":{\"calls\":");
-            json.Append(timing.Calls.ToString(CultureInfo.InvariantCulture));
-            json.Append(",\"ticks\":").Append(timing.Ticks.ToString(CultureInfo.InvariantCulture));
-            json.Append(",\"ms\":").Append(TicksToMilliseconds(timing.Ticks).ToString("R",CultureInfo.InvariantCulture)).Append('}');
-        }
-
         // Explicit research wiring only; the default constructor stays native.
         internal void SetBackendFactory(IC2DeformationFactory value)
         {
@@ -344,115 +238,10 @@ namespace StudioSoftBody
             if(cageEnabled!=enabled)materialRevision++;
             cageEnabled=enabled;
         }
-        internal void Apply(C2Environment world,float dt)
-        {
-            if(disposed)return;
-            if(world==null||!cageEnabled)
-            { Reset(); frame=-1; note=world==null?"off; native skin restored":"deformation disabled; native skin restored"; return; }
-            if(frame==Time.frameCount)return;
-            frame=Time.frameCount; long applyStarted=Stopwatch.GetTimestamp(); published=0;
-            try
-            {
-                if(asleep)
-                {
-                    // Inspecting contact shapes keeps her awake, so the shapes are always drawn.
-                    if(!Settings.On(SB.ContactOnly)||factory==null||C2CharacterContactMeshes.InspectAll||ProbeWake(world))WakeUp();
-                    else{note="resting: nothing near the breasts; native skin shown, no capture or simulation";return;}
-                }
-                // Exact successful follower compensation is removed before native pose capture.
-                long followerStarted=Stopwatch.GetTimestamp();
-                try { BeginSurfaceFollowers(); } finally { followerTiming.Add(followerStarted); }
-                if(Time.realtimeSinceStartup>=nextRefresh||Changed())Refresh();
-                dt=Clamp(dt,.001f,.05f,1f/60f);
-                if(factory!=null&&!ReferenceEquals(collisionWorld,world))
-                { Reset(); collisionWorld=world; }
-                bool allCaptured=true; int publishVertices=0;
-                // Complete every native body capture before exporting contacts or
-                // publishing deformation. Garments share this one immutable DTO.
-                for(int m=0;m<meshes.Count;m++)
-                {
-                    Lease mesh=meshes[m];mesh.CapturedNow=false;CheckBoundsOwnership(mesh);
-                    if(!Active(mesh)) { Restore(mesh); continue; }
-                    string reason;
-                    if(!Capture(mesh,out reason))
-                    {
-                        if(mesh.Refinement!=null)SuspendRefinement(mesh,"unsupported native refinement pose: "+reason);
-                        else{mesh.Status="waiting for valid native pose; retained skin/state: "+reason;}
-                        allCaptured=false;continue;
-                    }
-                    mesh.CapturedNow=true;
-                }
-                C2NativeCollisionSnapshot collisions=CaptureCollisions(world);
-                for(int m=0;m<meshes.Count;m++)
-                {
-                    Lease mesh=meshes[m];if(!mesh.CapturedNow)continue;
-                    EnsureBackend(mesh);
-                    IC2DeformationDiagnostics diagnostics=mesh.Backend as IC2DeformationDiagnostics;
-                    if(diagnostics!=null)diagnostics.SetDiagnosticMode(diagnosticMode,diagnosticPaused,diagnosticStep);
-                    Consume(mesh);
-                    if(mesh.Pending!=null)
-                    {
-                        if(published<MaxPublishMeshes&&publishVertices+mesh.Vertices.Length<=MaxPublishVertices)
-                        {
-                            if(Publish(mesh)) { published++; publishVertices+=mesh.Vertices.Length; }
-                        }
-                        else mesh.Status="publish capacity deferred; previous complete display retained";
-                    }
-                    if(mesh.Refinement!=null&&mesh.BaselineDirty)
-                    {
-                        if(published<MaxPublishMeshes&&publishVertices+mesh.Vertices.Length<=MaxPublishVertices)
-                        {if(RefreshRefinedDisplay(mesh)){published++;publishVertices+=mesh.Vertices.Length;}}
-                        else{SuspendRefinement(mesh,"refinement publication capacity; original source restored without buffer upload");continue;}
-                    }
-                    if(mesh.Uploaded&&mesh.NormalBlendRevision!=mesh.BlendRevision)
-                    {
-                        // Native blends can change while an asynchronous result is
-                        // pending. Refresh normals from the displayed delta, never
-                        // from that newer pending output, and never reset solver age.
-                        if(published<MaxPublishMeshes&&publishVertices+mesh.Vertices.Length<=MaxPublishVertices)
-                        {
-                            if(RefreshDisplayedNormals(mesh)) { published++; publishVertices+=mesh.Vertices.Length; }
-                        }
-                        else
-                        { Restore(mesh); mesh.Status="unsupported publication capacity: native blend normals unavailable; native skin restored"; }
-                    }
-                    if(mesh.Uploaded&&mesh.DisplayedDelta!=null)UpdateBounds(mesh,mesh.DisplayedDelta);
-                    Submit(mesh,dt,collisions);
-                }
-                followerStarted=Stopwatch.GetTimestamp();
-                try { if(allCaptured)ApplySurfaceFollowers(); else RestoreSurfaceFollowers(); }
-                finally { followerTiming.Add(followerStarted); }
-                UpdateDiagnosticOverlay();
-                note=factory==null?"unsupported: no qualified backend connected":
-                    collisionStatus+"; raw material settings require backend calibration";
-                if(Settings.On(SB.ContactOnly)&&factory!=null)
-                {
-                    bool rest=allCaptured&&meshes.Count>0;
-                    for(int m=0;m<meshes.Count&&rest;m++)
-                    {
-                        if(!meshes[m].CapturedNow)continue;
-                        IC2RestState state=meshes[m].Backend as IC2RestState;
-                        if(state==null||!state.Resting)rest=false;
-                    }
-                    if(rest&&(!UpdateBreastSpheres()||Near(collisions,breastCentre,breastRadius,breastCount,WakeMargin)||
-                        NearCapsules(boneCapsules,breastCentre,breastRadius,breastCount,WakeMargin)))rest=false;
-                    if(C2CharacterContactMeshes.InspectAll)rest=false;
-                    restFrames=rest?restFrames+1:0;
-                    if(restFrames>=SleepFrames)EnterSleep();
-                }
-            }
-            catch(Exception error)
-            { note="retaining valid skin after "+error.GetType().Name+"; retrying fresh capture"; }
-            finally
-            {
-                long elapsed=Stopwatch.GetTimestamp()-applyStarted;applyTiming.Calls++;applyTiming.Ticks+=elapsed;
-                lastMilliseconds=(float)TicksToMilliseconds(elapsed);
-            }
-        }
         C2NativeCollisionSnapshot CaptureCollisions(C2Environment world)
         {
-            long started=Stopwatch.GetTimestamp();
-            try { return CaptureCollisionsCore(world); } finally { collisionTiming.Add(started); }
+            long started=0;Clock(ref started);
+            try { return CaptureCollisionsCore(world); } finally { Took("collision",started); }
         }
         C2NativeCollisionSnapshot CaptureCollisionsCore(C2Environment world)
         {
@@ -463,29 +252,56 @@ namespace StudioSoftBody
                 Lease mesh=meshes[m];
                 if(mesh.Body&&mesh.CapturedNow)IncludeNativeSoftRegions(mesh,collisionRegions,collisionRegionUsed);
             }
-            int count=0;
+            Bounds lowerBox=new Bounds();bool hasLower=(Settings.Lower||SkirtWorn)&&LowerBox(out lowerBox);Bounds skirtRoom=lowerBox;if(hasLower){if(SkirtWorn)SkirtRoom(ref skirtRoom);lowerBox.Expand(.4f);skirtRoom.Expand(.4f);}
+            int count=0;bool found=false,breasts=Settings.On(SB.Breasts);
             for(int region=0;region<collisionRegions.Length;region++)
                 if(collisionRegionUsed[region])
                 {
                     Bounds bounds=collisionRegions[region];
-                    if(region==0){Bounds q=bounds;q.Expand(.4f);UpdateCapsules(q);}
+                    if(region==0){Bounds q=bounds;q.Expand(.4f);UpdateCapsules(q,hasLower,skirtRoom);}
                     // The host accepts up to 0.5m Euclidean displacement. This
                     // per-axis envelope covers that entire admitted movement.
-                    bounds.Expand(2f*MaximumWorldDelta);collisionRegions[count++]=bounds;
+                    bounds.Expand(2f*MaximumWorldDelta);found=true;if(breasts)collisionRegions[count++]=bounds;
                 }
+            if(found&&hasLower&&Settings.Lower)collisionRegions[count++]=lowerBox;if(found&&hasLower&&SkirtWorn)collisionRegions[count++]=skirtRoom;
+            regionsNow=count;
             if(count==0)
             {
-                collisionStatus="unsupported: no current native body soft-region bounds";return null;
+                collisionStatus=found?"nothing soft is switched on":"unsupported: no current native body soft-region bounds";return null;
             }
             if(collisionExporter==null)collisionExporter=new C2NativeCollisionSnapshotExporter();
             C2NativeCollisionSnapshot snapshot=collisionExporter.Capture(world,collisionRegions,count,true);
             collisionStatus=snapshot.Status;return snapshot;
         }
         // Other characters as capsules, by this character's collision switches.
-        void UpdateCapsules(Bounds query)
+        void UpdateCapsules(Bounds query,bool withLower,Bounds lower)
         {
             boneCapsules.Update(actor,query,Settings.On(SB.OwnArms),Settings.On(SB.BodyContact),Settings.On(SB.HandContact),
-                Settings.On(SB.EnvironmentContact),Settings.On(SB.DetailedFingers));
+                Settings.On(SB.EnvironmentContact),Settings.On(SB.DetailedFingers),withLower,lower);
+        }
+        // Butt and upper thighs as spheres round their bones (the volume's points in the rest pose, 14 to 15 cm round).
+        static readonly string[] LowerBones={"cf_s_siri_","cf_s_thigh01_","cf_s_thigh02_","cf_s_thigh03_"}; static readonly float[] LowerRadius={.145f,.15f,.15f,.1f};
+        Transform[] lowerOf;readonly List<Transform> lowerBones=new List<Transform>();readonly List<float> lowerWide=new List<float>(); // found by name once: reading a name makes a new string
+        bool LowerBox(out Bounds box)
+        {
+            box=new Bounds();bool any=false;Lease body=null;
+            for(int i=0;i<meshes.Count;i++)if(meshes[i].Body&&meshes[i].CapturedNow&&meshes[i].Bones!=null){body=meshes[i];break;}
+            if(body==null)return false;
+            if(!ReferenceEquals(lowerOf,body.Bones))
+            {
+                lowerOf=body.Bones;lowerBones.Clear();lowerWide.Clear();
+                for(int i=0;i<body.Bones.Length;i++)
+                {
+                    if(body.Bones[i]==null)continue;string n=body.Bones[i].name;
+                    for(int k=0;k<LowerBones.Length;k++)if(n.Length==LowerBones[k].Length+1&&n.StartsWith(LowerBones[k],StringComparison.Ordinal)){lowerBones.Add(body.Bones[i]);lowerWide.Add(LowerRadius[k]);break;}
+                }
+            }
+            for(int i=0;i<lowerBones.Count;i++)
+            {
+                Transform b=lowerBones[i];if(b==null)continue;Vector3 s=b.lossyScale;float d=2f*lowerWide[i]*Mathf.Max(Mathf.Abs(s.x),Mathf.Max(Mathf.Abs(s.y),Mathf.Abs(s.z)));
+                Bounds one=new Bounds(b.position,new Vector3(d,d,d));if(any)box.Encapsulate(one);else{box=one;any=true;}
+            }
+            return any;
         }
         // The soft region's rows are fixed per profile array: keep their list and take the
         // box with plain floats (same box as encapsulating every soft row).
@@ -554,6 +370,7 @@ namespace StudioSoftBody
                     for(int n=0;n<meshes.Count;n++)if(meshes[n].Skin==skin) { found=true; break; }
                     if(found)continue;
                     if(C2MeshOwnership.Held(skin)) { note="paused: the mesh is being edited in KKShapeEditor"; nextRefresh=Time.realtimeSinceStartup+.2f; continue; }
+                    C2MeshOwnership.Repair(skin);
                     // Checked on the mesh we start from: another plugin's working copy carries its jiggle.
                     string why; Mesh start=C2JellyCompat.Source(skin);
                     if(!BreastBodySupported(start,out why)) { unsupported++; note="unsupported body "+start.name+": "+why; continue; }
@@ -662,17 +479,12 @@ namespace StudioSoftBody
         }
         bool Capture(Lease mesh,out string reason)
         {
-            long started=Stopwatch.GetTimestamp(),validationBuilds=mesh.MapValidationBuilds;
-            try { return CaptureCore(mesh,out reason); }
-            finally { captureTiming.Add(started);mapValidationBuilds+=mesh.MapValidationBuilds-validationBuilds; }
+            long started=0;Clock(ref started);
+            try { return CaptureCore(mesh,out reason); } finally { Took("capture",started); }
         }
-        // Profiling detail: ticks spent in parts of capture and normals (see "parts" in Performance).
-        internal static readonly string[] PartNames={"cMatrices","cBlend","cSkin","cRefined","cProof"};
-        internal static readonly long[] PartTicks=new long[10];
-        static long Lap(ref long t,int part){long now=Stopwatch.GetTimestamp();PartTicks[part]+=now-t;t=now;return now;}
         bool CaptureCore(Lease mesh,out string reason)
         {
-            reason="";mesh.CapturedMaps=null;long lap=Stopwatch.GetTimestamp();
+            reason="";mesh.CapturedMaps=null;long lap=0;Clock(ref lap);
             for(int b=0;b<mesh.Bones.Length;b++)
                 if(mesh.UsedBones[b]&&mesh.Bones[b]==null) { reason="native skin bone removed"; return false; }
             UpdateMatrices(mesh);
@@ -683,13 +495,13 @@ namespace StudioSoftBody
             Lap(ref lap,1);
             int originalCount=mesh.SourceVertices.Length;
             // Rows are independent: each reads the shared matrices and writes only its own
-            // slots. Chunks keep their own failure and counter; the first failing row wins.
+            // slots. Chunks keep their own failure; the first failing row wins.
             int chunks=C2HostParallel.ChunkCount(originalCount);
-            for(int c=0;c<chunks;c++){skinFail[c]=int.MaxValue;skinBuilds[c]=0;}
+            for(int c=0;c<chunks;c++)skinFail[c]=int.MaxValue;
             skinMesh=mesh;
             try { C2HostParallel.For(originalCount,chunks,SkinRows); } finally { skinMesh=null; }
             int failed=int.MaxValue;
-            for(int c=0;c<chunks;c++){mesh.MapValidationBuilds+=skinBuilds[c];failed=Math.Min(failed,skinFail[c]);}
+            for(int c=0;c<chunks;c++)failed=Math.Min(failed,skinFail[c]);
             if(failed!=int.MaxValue) { reason="singular/nonfinite weighted skin map at vertex "+failed; return false; }
             Lap(ref lap,2);
             if(mesh.Refinement!=null&&!CaptureRefinedBaseline(mesh,out reason))return false;
@@ -750,8 +562,8 @@ namespace StudioSoftBody
         }
         void Submit(Lease mesh,float dt,C2NativeCollisionSnapshot collisions)
         {
-            long started=Stopwatch.GetTimestamp();
-            try { SubmitCore(mesh,dt,collisions); } finally { submitTiming.Add(started); }
+            long started=0;Clock(ref started);
+            try { SubmitCore(mesh,dt,collisions); } finally { Took("submit",started); }
         }
         void SubmitCore(Lease mesh,float dt,C2NativeCollisionSnapshot collisions)
         {
@@ -770,7 +582,6 @@ namespace StudioSoftBody
                 MaterialRevision=materialRevision, NativeWorld=pooled?PackInto(mesh.World,TakePacked(mesh,mesh.World.Length*3)):Pack(mesh.World),
                 PooledNativeWorld=pooled, Matrices=pooled?CopyMatrices(mesh):(Matrix4x4[])mesh.Matrices.Clone() };
             submission.ValidatedMaps=ProveSubmittedMaps(mesh,submission,Time.frameCount);
-            if(submission.ValidatedMaps!=null)validatedMapSubmissions++;
             mesh.Submitted.Add(submission.Sequence,submission);
             float[] renderNative=submission.NativeWorld,sourceNative=renderNative;
             if(mesh.Refinement!=null)
@@ -782,12 +593,11 @@ namespace StudioSoftBody
             C2DeformationInput input=new C2DeformationInput(mesh.Instance,mesh.Generation,submission.Sequence,submission.Time,dt,
                 sourceNative,
                 collisions,mesh.Refinement==null?null:renderNative);
+            bool breasts=Settings.On(SB.Breasts);
             if(C2BoneCapsules.Enabled)
             {
-                float[] caps=new float[boneCapsules.Count*7];
-                Array.Copy(boneCapsules.Data,caps,caps.Length);
-                float[] ends=new float[boneCapsules.Count]; Array.Copy(boneCapsules.Ends,ends,ends.Length);
-                input.Capsules=caps; input.CapsuleEnds=ends; float[] wide=new float[boneCapsules.Count*5]; Array.Copy(boneCapsules.Wide,wide,wide.Length); input.CapsuleWide=wide; input.CapsuleCount=boneCapsules.Count;
+                if(Settings.Lower)input.LowerCapsuleCount=CapsulesOf(2,out input.LowerCapsules,out input.LowerCapsuleEnds,out input.LowerCapsuleWide);
+                if(breasts)input.CapsuleCount=CapsulesOf(1,out input.Capsules,out input.CapsuleEnds,out input.CapsuleWide); // the rest is near the skirt or the butt only
                 int fn=boneCapsules.FingerCount;
                 if(fn>0)
                 {
@@ -795,7 +605,7 @@ namespace StudioSoftBody
                     Array.Copy(boneCapsules.FingerSdfs,input.FingerSdfs,fn); Array.Copy(boneCapsules.FingerSegments,input.FingerSegments,fn);
                     Array.Copy(boneCapsules.FingerPoses,input.FingerPoses,fn*12);
                 }
-                if(boneCapsules.MouthCount>0)
+                if(breasts&&boneCapsules.MouthCount>0)
                 {
                     float[] mouths=new float[boneCapsules.MouthCount*7];
                     Array.Copy(boneCapsules.Mouths,mouths,mouths.Length);
@@ -803,15 +613,40 @@ namespace StudioSoftBody
                 }
             }
             input.Settings=Settings;
-            if(globalPrepared&&peerVertices!=null&&Settings.On(SB.BodyContact)){input.PeerVertices=peerVertices;input.PeerTriangles=peerTriangles;}
+            if(pooled){ReadySkin ready=submission.Ready=TakeReady(mesh,submission);if(ready!=null)input.Finish=ready.Run;}
+            if(Settings.Lower)input.BoneMatrices=submission.PooledBones=PackMatrices(mesh,submission.Matrices);
+            if(collisions!=null&&pooled){submission.Collisions=collisions;collisions.Users++;}
+            if(breasts&&globalPrepared&&peerVertices!=null&&Settings.On(SB.BodyContact)){input.PeerVertices=peerVertices;input.PeerTriangles=peerTriangles;}
             try { mesh.Backend.Submit(input); }
             catch(Exception error)
             { mesh.Submitted.Remove(submission.Sequence); mesh.Status="unsupported Submit: "+error.GetType().Name; if(globalPrepared)globalInvalid=true;else Restore(mesh); InvalidateBackend(mesh); }
         }
+        static float[] PackMatrices(Lease mesh,Matrix4x4[] m)
+        {
+            float[] p=null;while(mesh.FreeBones.Count>0&&p==null){p=mesh.FreeBones.Pop();if(p.Length!=m.Length*12)p=null;}if(p==null)p=new float[m.Length*12];
+            for(int b=0;b<m.Length;b++)
+            {
+                int o=b*12;Matrix4x4 a=m[b];p[o]=a.m00;p[o+1]=a.m01;p[o+2]=a.m02;p[o+3]=a.m03;p[o+4]=a.m10;p[o+5]=a.m11;p[o+6]=a.m12;p[o+7]=a.m13;
+                p[o+8]=a.m20;p[o+9]=a.m21;p[o+10]=a.m22;p[o+11]=a.m23;
+            }
+            return p;
+        }
+        // The capsules near one part of the body (C2BoneCapsules.Parts).
+        int CapsulesOf(int part,out float[] caps,out float[] ends,out float[] wide)
+        {
+            int n=0;for(int k=0;k<boneCapsules.Count;k++)if((boneCapsules.Parts[k]&part)!=0)n++;
+            caps=new float[n*7];ends=new float[n];wide=new float[n*5];int at=0;
+            for(int k=0;k<boneCapsules.Count;k++)
+            {
+                if((boneCapsules.Parts[k]&part)==0)continue;
+                Array.Copy(boneCapsules.Data,k*7,caps,at*7,7);ends[at]=boneCapsules.Ends[k];Array.Copy(boneCapsules.Wide,k*5,wide,at*5,5);at++;
+            }
+            return n;
+        }
         void Consume(Lease mesh)
         {
-            long started=Stopwatch.GetTimestamp();
-            try { ConsumeCore(mesh); } finally { consumeTiming.Add(started); }
+            long started=0;Clock(ref started);
+            try { ConsumeCore(mesh); } finally { Took("consume",started); }
         }
         void ConsumeCore(Lease mesh)
         {
@@ -846,16 +681,23 @@ namespace StudioSoftBody
                     (output.Coordinates!=C2DeformationCoordinates.SubmittedWorldPositions&&output.Coordinates!=C2DeformationCoordinates.BindLocalDeltas)||
                     double.IsNaN(output.SolverMilliseconds)||double.IsInfinity(output.SolverMilliseconds)||output.SolverMilliseconds<0)
                 { Reject(mesh,"rejected invalid complete-frame layout/diagnostics"); continue; }
+                ReadySkin ready=submitted.Ready;
+                if(ready!=null&&ready.Ok&&ReferenceEquals(AcceptSparseRows(mesh,output.MovableRows,mesh.Vertices.Length),ready.Rows))
+                {
+                    mesh.Pending=ready.Delta; mesh.PendingSequence=output.SourceSequence; mesh.PendingReady=ready;
+                    mesh.SolverMilliseconds=output.SolverMilliseconds; mesh.Status="completed: "+SafeStatus(output.Status); continue;
+                }
+                mesh.PendingReady=null;
                 Vector3[] deltas=TakeDeltaStage(mesh,mesh.Vertices.Length); bool valid=true,anyDelta=false;
                 int[] rows=AcceptSparseRows(mesh,output.MovableRows,deltas.Length);
                 if(rows!=null){if(mesh.UncleanDeltaStages.Remove(deltas))Array.Clear(deltas,0,deltas.Length);}
                 else mesh.UncleanDeltaStages.Add(deltas);
                 int rowCount=rows!=null?rows.Length:deltas.Length;
                 bool provenMaps=submitted.ValidatedMaps!=null&&submitted.ValidatedMaps.Matches(mesh,submitted,deltas.Length);
-                // Rows are independent; chunks keep their own counters and first failure,
+                // Rows are independent; chunks keep their own first failure,
                 // and the lowest failing row gives the same rejection as the serial loop.
                 int chunks=C2HostParallel.ChunkCount(rowCount);
-                for(int c=0;c<chunks;c++){consumeFail[c]=int.MaxValue;consumeZero[c]=0;consumeAny[c]=false;}
+                for(int c=0;c<chunks;c++){consumeFail[c]=int.MaxValue;consumeAny[c]=false;}
                 consumeOutput=output;consumeSubmitted=submitted;consumeDeltas=deltas;consumeMesh=mesh;consumeRowList=rows;
                 consumeFast=provenMaps||mesh.Refinement!=null;
                 try { C2HostParallel.For(rowCount,chunks,ConsumeRows); }
@@ -863,7 +705,7 @@ namespace StudioSoftBody
                 int bad=int.MaxValue,badChunk=-1;
                 for(int c=0;c<chunks;c++)
                 {
-                    zeroWorldDeltaFastPaths+=consumeZero[c];anyDelta|=consumeAny[c];
+                    anyDelta|=consumeAny[c];
                     if(consumeFail[c]<bad){bad=consumeFail[c];badChunk=c;}
                 }
                 if(badChunk>=0)
@@ -873,7 +715,7 @@ namespace StudioSoftBody
                     valid=false;
                 }
                 if(!valid)continue;
-                mesh.Pending=deltas; mesh.PendingHasDelta=anyDelta; mesh.PendingSequence=output.SourceSequence;
+                mesh.Pending=deltas; mesh.PendingSequence=output.SourceSequence;
                 mesh.SolverMilliseconds=output.SolverMilliseconds; mesh.Status="completed: "+SafeStatus(output.Status);
                 }
                 finally{ReturnPacked(mesh,submitted);}
@@ -883,12 +725,11 @@ namespace StudioSoftBody
         static Vector3[] consumeDeltas;static bool consumeFast;static int[] consumeRowList;
         static readonly int[] consumeFail=new int[C2HostParallel.MaxChunks],consumeFailKind=new int[C2HostParallel.MaxChunks];
         static readonly float[] consumeFailDistance=new float[C2HostParallel.MaxChunks];
-        static readonly long[] consumeZero=new long[C2HostParallel.MaxChunks];
         static readonly bool[] consumeAny=new bool[C2HostParallel.MaxChunks];
         static readonly C2WorkerPool.Body ConsumeRows=delegate(int start,int end,int chunk)
         {
             Lease mesh=consumeMesh;C2DeformationOutput output=consumeOutput;Submission submitted=consumeSubmitted;
-            Vector3[] deltas=consumeDeltas;bool fast=consumeFast,any=false;long zero=0;int[] list=consumeRowList;
+            Vector3[] deltas=consumeDeltas;bool fast=consumeFast,any=false;int[] list=consumeRowList;
             bool world=output.Coordinates==C2DeformationCoordinates.SubmittedWorldPositions;
             for(int q=start;q<end;q++)
             {
@@ -902,7 +743,7 @@ namespace StudioSoftBody
                     // Refined capture checks every row's map at this pose, and
                     // zero world motion is zero bind motion for any such map.
                     if(fast&&Finite(value)&&Finite(submittedWorld)&&Exact(worldDelta,Vector3.zero))
-                    {deltas[v]=Vector3.zero;zero++;continue;}
+                    {deltas[v]=Vector3.zero;continue;}
                     W12 map;Weighted12(submitted.Matrices,mesh.Weights[v],out map);
                     if(!Finite(value)||!InverseDisplacement(map.m00,map.m10,map.m20,map.m01,map.m11,map.m21,map.m02,map.m12,map.m22,worldDelta,out delta))
                     { consumeFail[chunk]=v;consumeFailKind[chunk]=1;break; }
@@ -913,21 +754,23 @@ namespace StudioSoftBody
                 deltas[v]=delta;
                 if(!Exact(delta,Vector3.zero))any=true;
             }
-            consumeZero[chunk]=zero;consumeAny[chunk]=any;
+            consumeAny[chunk]=any;
         };
         static float[] TakePacked(Lease mesh,int length)
         {
             while(mesh.FreePacked.Count>0){float[] free=mesh.FreePacked.Pop();if(free.Length==length)return free;}
             return new float[length];
         }
-        static void ReturnPacked(Lease mesh,Submission done)
+        void ReturnPacked(Lease mesh,Submission done)
         {
             if(done==null||!done.PooledNativeWorld||done.NativeWorld==null)return;
             float[] buffer=done.NativeWorld;done.NativeWorld=null;done.PooledNativeWorld=false;
             if(mesh.FreePacked.Count<MaxOutstanding+2)mesh.FreePacked.Push(buffer);
             if(done.Matrices!=null&&mesh.FreeMatrices.Count<MaxOutstanding+2)mesh.FreeMatrices.Push(done.Matrices);
             if(done.PooledSource!=null&&mesh.FreeSource.Count<MaxOutstanding+2)mesh.FreeSource.Push(done.PooledSource);
-            done.Matrices=null;done.PooledSource=null;
+            if(done.PooledBones!=null&&mesh.FreeBones.Count<MaxOutstanding+2)mesh.FreeBones.Push(done.PooledBones);
+            if(done.Collisions!=null&&--done.Collisions.Users==0)done.Collisions.Release();
+            done.Matrices=null;done.PooledSource=null;done.PooledBones=null;done.Collisions=null;
         }
         static Matrix4x4[] CopyMatrices(Lease mesh)
         {
@@ -960,125 +803,10 @@ namespace StudioSoftBody
         }
         void Reject(Lease mesh,string reason)
         { rejectedFrames++; lastRejection=SafeStatus(reason); mesh.Status=reason; }
-        bool Publish(Lease mesh)
-        {
-            long started=Stopwatch.GetTimestamp();
-            try { return PublishCore(mesh); } finally { publishTiming.Add(started); }
-        }
-        bool PublishCore(Lease mesh)
-        {
-            Vector3[] delta=mesh.Pending;
-            if(delta==null||!Active(mesh))return false;
-            if(!mesh.PendingHasDelta&&!mesh.Uploaded&&mesh.DisplayedDelta==null)
-            {
-                // The clone already matches the native skinned mesh. Accept the
-                // solver sequence without rebuilding normals or uploading an
-                // identical full mesh. Keep the CPU path allocation-free here.
-                mesh.DisplayedSequence=mesh.PendingSequence;
-                mesh.LastPublishedAt=Time.realtimeSinceStartup;
-                mesh.Pending=null;mesh.PendingHasDelta=false;RestoreBounds(mesh);
-                mesh.Status="display unchanged; last accepted solver result";unchangedOutputsSkipped++;
-                return false;
-            }
-            Vector3[] vertices=StageDisplayVertices(mesh,delta.Length);
-            bool any=false;
-            {
-                // Sparse: rows outside SparseRows have zero delta, so a stage that already holds
-                // the original rows there needs only the movable rows written.
-                int[] rows=SparseFor(mesh,delta.Length);
-                if(rows!=null&&!mesh.SyncedVertexStages.Contains(vertices))
-                { Array.Copy(mesh.OriginalVertices,vertices,vertices.Length); mesh.SyncedVertexStages.Add(vertices); }
-                int rowCount=rows!=null?rows.Length:vertices.Length;
-                // Rows are independent; the lowest failing row gives the serial loop's rejection.
-                int chunks=C2HostParallel.ChunkCount(rowCount);
-                for(int c=0;c<chunks;c++){publishFail[c]=int.MaxValue;publishAny[c]=false;}
-                publishMesh=mesh;publishDelta=delta;publishOut=vertices;publishRowList=rows;
-                try { C2HostParallel.For(rowCount,chunks,PublishRows); } finally { publishMesh=null;publishDelta=publishOut=null;publishRowList=null; }
-                if(rows==null)mesh.SyncedVertexStages.Add(vertices);
-                int bad=int.MaxValue,badChunk=-1;
-                for(int c=0;c<chunks;c++){any|=publishAny[c];if(publishFail[c]<bad){bad=publishFail[c];badChunk=c;}}
-                if(badChunk>=0)
-                {
-                    mesh.Pending=null;mesh.PendingHasDelta=false;
-                    if(publishFailKind[badChunk]==1)Reject(mesh,"rejected nonfinite bind vertex "+bad);
-                    else Reject(mesh,"rejected current-pose displacement at vertex "+bad+"; distance="+publishFailDistance[badChunk].ToString("R")+"m, cap="+MaximumWorldDelta+"m");
-                    return false;
-                }
-            }
-            Vector3[] normals;
-            if(!BuildNormals(mesh,delta,any,out normals))
-            { mesh.Pending=null;mesh.PendingHasDelta=false; Reject(mesh,"unsupported matching normal reconstruction"); return false; }
-            // All CPU work completes first. Unity renders after this main-thread
-            // phase; no deferred normal cycle can belong to a different display.
-            Vector3[] previousVertices=mesh.Vertices, previousNormals=mesh.UploadedNormals;
-            mesh.Dirty=true;
-            try
-            {
-                UploadMeshBuffers(mesh,vertices,normals);
-                mesh.Vertices=vertices; mesh.UploadedNormals=normals;
-                mesh.Uploaded=any; mesh.DisplayedDelta=any?delta:null; mesh.NormalBlendRevision=mesh.BlendRevision;
-                mesh.DisplayedSequence=mesh.PendingSequence;
-                mesh.LastPublishedAt=Time.realtimeSinceStartup;
-                UpdateBounds(mesh,delta); mesh.Pending=null;mesh.PendingHasDelta=false; mesh.Dirty=false;mesh.BaselineDirty=false;
-                mesh.Status="display "+mesh.DisplayedSequence+"; solver "+mesh.SolverMilliseconds.ToString("F2")+" ms";
-                totalPublished++;
-                return true;
-            }
-            catch
-            {
-                // Retain a complete previous display if either Unity setter fails.
-                if(mesh.Skin!=null&&mesh.Clone!=null&&mesh.Skin.sharedMesh==mesh.Clone)
-                { UploadMeshBuffers(mesh,previousVertices,previousNormals); }
-                mesh.Vertices=previousVertices; mesh.UploadedNormals=previousNormals; mesh.Dirty=false;
-                throw;
-            }
-        }
-        static Lease publishMesh;static Vector3[] publishDelta,publishOut;static int[] publishRowList;
-        static readonly int[] publishFail=new int[C2HostParallel.MaxChunks],publishFailKind=new int[C2HostParallel.MaxChunks];
-        static readonly float[] publishFailDistance=new float[C2HostParallel.MaxChunks];
-        static readonly bool[] publishAny=new bool[C2HostParallel.MaxChunks];
-        static readonly C2WorkerPool.Body PublishRows=delegate(int start,int end,int chunk)
-        {
-            Lease mesh=publishMesh;Vector3[] delta=publishDelta,vertices=publishOut;bool any=false;int[] list=publishRowList;
-            for(int q=start;q<end;q++)
-            {
-                int v=list!=null?list[q]:q;
-                // Zero bind motion is zero world motion; only the bind sum is left to check.
-                if(Exact(delta[v],Vector3.zero))
-                {
-                    vertices[v]=mesh.OriginalVertices[v]+delta[v];
-                    if(!Finite(vertices[v])){publishFail[chunk]=v;publishFailKind[chunk]=1;break;}
-                    continue;
-                }
-                Vector3 worldDelta=Forward(mesh,v,delta[v]);
-                if(!Finite(worldDelta)||worldDelta.sqrMagnitude>MaximumWorldDelta*MaximumWorldDelta)
-                {publishFail[chunk]=v;publishFailKind[chunk]=2;publishFailDistance[chunk]=worldDelta.magnitude;break;}
-                vertices[v]=mesh.OriginalVertices[v]+delta[v];
-                if(!Finite(vertices[v])){publishFail[chunk]=v;publishFailKind[chunk]=1;break;}
-                any=true;
-            }
-            publishAny[chunk]=any;
-        };
-        bool RefreshDisplayedNormals(Lease mesh)
-        {
-            long started=Stopwatch.GetTimestamp();
-            try { return RefreshDisplayedNormalsCore(mesh); } finally { publishTiming.Add(started); }
-        }
-        bool RefreshDisplayedNormalsCore(Lease mesh)
-        {
-            Vector3[] normals;
-            if(mesh.DisplayedDelta==null||!BuildNormals(mesh,mesh.DisplayedDelta,true,out normals))
-            { Restore(mesh); mesh.Status="unsupported matching normals after native blend change"; return false; }
-            // Vertex buffer is unchanged; the renderer has applied its current
-            // native blend. Rebuild only its matching base normal buffer here.
-            UploadMeshBuffers(mesh,null,normals); mesh.UploadedNormals=normals;
-            mesh.NormalBlendRevision=mesh.BlendRevision;
-            return true;
-        }
         bool BuildNormals(Lease mesh,Vector3[] delta,bool any,out Vector3[] normals)
         {
-            long started=Stopwatch.GetTimestamp();
-            try { return BuildNormalsCore(mesh,delta,any,out normals); } finally { normalTiming.Add(started); }
+            long started=0;Clock(ref started);
+            try { return BuildNormalsCore(mesh,delta,any,out normals); } finally { Took("normal",started); }
         }
         bool BuildNormalsCore(Lease mesh,Vector3[] delta,bool any,out Vector3[] normals)
         {
@@ -1178,11 +906,6 @@ namespace StudioSoftBody
             Array.Copy(mesh.CapturedWeights,mesh.BlendWeights,mesh.BlendWeights.Length);
             mesh.BlendRevision=AdvanceSkinRevision(mesh); return true;
         }
-        static bool InverseDisplacement(Matrix4x4 map,Vector3 world,out Vector3 local)
-        {
-            Vector3 x=new Vector3(map.m00,map.m10,map.m20), y=new Vector3(map.m01,map.m11,map.m21), z=new Vector3(map.m02,map.m12,map.m22);
-            return InverseDisplacement(x,y,z,world,out local);
-        }
         static bool InverseDisplacement(Vector3 x,Vector3 y,Vector3 z,Vector3 world,out Vector3 local)
         {
             return InverseDisplacement(x.x,x.y,x.z,y.x,y.y,y.z,z.x,z.y,z.z,world,out local);
@@ -1212,34 +935,21 @@ namespace StudioSoftBody
             {
                 Vector3 ignored;mesh.ValidMapRevision[vertex]=revision;
                 mesh.ValidMap[vertex]=InverseDisplacement(mesh.AxisX[vertex],mesh.AxisY[vertex],mesh.AxisZ[vertex],Vector3.zero,out ignored);
-                mesh.MapValidationBuilds++;
-            }
-            return mesh.ValidMap[vertex];
-        }
-        // ValidNativeSkinMap for worker chunks: the build counter is the chunk's own.
-        static bool ValidNativeSkinMap(Lease mesh,int vertex,ref long builds)
-        {
-            int revision=mesh.SkinFrame[vertex];
-            if(mesh.ValidMapRevision[vertex]!=revision)
-            {
-                Vector3 ignored;mesh.ValidMapRevision[vertex]=revision;
-                mesh.ValidMap[vertex]=InverseDisplacement(mesh.AxisX[vertex],mesh.AxisY[vertex],mesh.AxisZ[vertex],Vector3.zero,out ignored);
-                builds++;
             }
             return mesh.ValidMap[vertex];
         }
         static Lease skinMesh;
         static readonly int[] skinFail=new int[C2HostParallel.MaxChunks];
-        static readonly long[] skinBuilds=new long[C2HostParallel.MaxChunks];
         static readonly C2WorkerPool.Body SkinRows=delegate(int start,int end,int chunk)
         {
-            Lease mesh=skinMesh;long builds=0;
+            Lease mesh=skinMesh;
+            if(C2Vectors.On&&C2ClothLanes.Skin(mesh.Matrices,mesh.BoneRevision,mesh.BlendRevision,mesh.PoseRevision,mesh.Weights,mesh.OriginalVertices,mesh.BlendOffset,
+                mesh.SkinFrame,mesh.SkinCheckedRevision,mesh.ValidMapRevision,mesh.ValidMap,mesh.World,mesh.AxisX,mesh.AxisY,mesh.AxisZ,start,end))return;
             for(int v=start;v<end;v++)
             {
                 SkinVertex(mesh,v);
-                if(!Finite(mesh.World[v])||!ValidNativeSkinMap(mesh,v,ref builds)){skinFail[chunk]=v;break;}
+                if(!Finite(mesh.World[v])||!ValidNativeSkinMap(mesh,v)){skinFail[chunk]=v;break;}
             }
-            skinBuilds[chunk]=builds;
         };
         static void CheckBoundsOwnership(Lease mesh)
         {
@@ -1251,8 +961,8 @@ namespace StudioSoftBody
         internal static float BoundsScale=3f;
         void UpdateBounds(Lease mesh,Vector3[] delta)
         {
-            long started=Stopwatch.GetTimestamp();
-            try { UpdateBoundsCore(mesh,delta); } finally { boundsTiming.Add(started); }
+            long started=0;Clock(ref started);
+            try { UpdateBoundsCore(mesh,delta); } finally { Took("bounds",started); }
         }
         void UpdateBoundsCore(Lease mesh,Vector3[] delta)
         {
@@ -1264,7 +974,7 @@ namespace StudioSoftBody
             // Reuse only that successful exact capture, after ownership checks.
             if(mesh.BoundsLease&&mesh.BoundsFrame==Time.frameCount&&mesh.BoundsPoseRevision==mesh.PoseRevision&&
                 ReferenceEquals(mesh.BoundsDelta,delta)&&SameSkinMatrix(mesh.BoundsBasis,inverse))
-            {boundsDuplicateSkips++;return;}
+            return;
             // Only a conservative extent is needed (culling): the longest bind-space offset,
             // grown by BoundsScale for the skin maps (breast bones may be scaled up), on every
             // axis. Mapping each row to world and back (two matrix blends per row) cost about
@@ -1293,16 +1003,19 @@ namespace StudioSoftBody
             mesh.BoundsLease=false;
             mesh.BoundsFrame=-1;mesh.BoundsDelta=null;
         }
-        void UploadMeshBuffers(Lease mesh,Vector3[] vertices,Vector3[] normals)
+        void UploadMeshBuffers(Lease mesh,Vector3[] vertices,Vector3[] normals) { UploadMeshBuffers(mesh,vertices,normals,false); }
+        // display: a new display. While cloth or another plugin's jiggle changes what is shown, LayerJiggle
+        // sends the vertices at the end of this frame anyway: sending them here too would only cost time. The normals wait for it as well.
+        void UploadMeshBuffers(Lease mesh,Vector3[] vertices,Vector3[] normals,bool display)
         {
-            long started=Stopwatch.GetTimestamp();
+            long started=0;Clock(ref started);
             try
             {
                 mesh.Reuploaded=true; CloseSeams(mesh,vertices,normals);
-                if(vertices!=null)mesh.Clone.vertices=vertices;
-                if(normals!=null)mesh.Clone.normals=normals;
+                bool late=display&&Spread&&(mesh.WallShown||mesh.JiggleShown);mesh.LateNormals=late?normals:null;if(late)return;
+                if(vertices!=null)mesh.Clone.vertices=vertices;if(normals!=null)mesh.Clone.normals=normals;
             }
-            finally { setterTiming.Add(started); }
+            finally { Took("setter",started); }
         }
         static Vector3[] StageDisplayVertices(Lease mesh,int count)
         {
@@ -1320,7 +1033,7 @@ namespace StudioSoftBody
         }
         void Restore(Lease mesh)
         {
-            mesh.Pending=null;mesh.PendingHasDelta=false; mesh.PendingSequence=mesh.DisplayedSequence;
+            mesh.Pending=null; mesh.PendingSequence=mesh.DisplayedSequence;
             if((mesh.Uploaded||mesh.Dirty||mesh.BaselineDirty)&&mesh.Clone!=null&&mesh.Skin!=null&&mesh.Skin.sharedMesh==mesh.Clone)
             { UploadMeshBuffers(mesh,mesh.OriginalVertices,mesh.OriginalNormals); }
             if(mesh.OriginalVertices!=null)mesh.Vertices=mesh.OriginalVertices;
@@ -1332,148 +1045,16 @@ namespace StudioSoftBody
             IC2DeformationBackend backend=mesh.Backend;
             if(backend!=null||mesh.BackendAttempted||mesh.Submitted.Count>0||mesh.Pending!=null)mesh.Generation++;
             mesh.Backend=null; mesh.BackendAttempted=false;
-            mesh.Submitted.Clear(); mesh.Pending=null;mesh.PendingHasDelta=false; mesh.PendingSequence=mesh.DisplayedSequence;
+            mesh.Submitted.Clear(); mesh.Pending=null; mesh.PendingSequence=mesh.DisplayedSequence; DropReady(mesh);
             if(backend!=null)
             {
                 try { backend.Reset(); } catch { }
                 try { backend.Dispose(); } catch { }
             }
         }
-        void EnterSleep()
-        {
-            asleep=true; restFrames=0; probeCounter=0;
-            for(int i=0;i<meshes.Count;i++)
-            {
-                Lease mesh=meshes[i];
-                foreach(KeyValuePair<long,Submission> pair in mesh.Submitted)ReturnPacked(mesh,pair.Value);
-                mesh.Submitted.Clear(); mesh.Generation++;
-                if(mesh.Backend!=null){try{mesh.Backend.Reset();}catch{}}
-                Restore(mesh); mesh.Status="resting: no contact";
-            }
-            RestoreSurfaceFollowers();
-            InspectionFrame=null; if(diagnosticOverlay!=null)diagnosticOverlay.Clear();
-            diagnosticStatus="Resting: nothing near the breasts; simulation stopped.";
-        }
-        void WakeUp()
-        {
-            asleep=false; restFrames=0;
-            for(int i=0;i<meshes.Count;i++)
-                if(meshes[i].Backend!=null){try{meshes[i].Backend.Reset();}catch{}}
-        }
-        // Breast bounding spheres from this frame's capture, kept in the local space of the nearest
-        // bust (or chest) bone so they follow the breasts' bone motion while resting.
-        bool UpdateBreastSpheres()
-        {
-            Lease body=null;
-            for(int i=0;i<meshes.Count;i++)if(meshes[i].Body&&meshes[i].CapturedNow&&meshes[i].World!=null&&meshes[i].Profiles!=null){body=meshes[i];break;}
-            if(body==null||root==null)return false;
-            Vector3[] w=body.World; Vector3 min0=Vector3.zero,max0=Vector3.zero,min1=Vector3.zero,max1=Vector3.zero; bool any0=false,any1=false;
-            for(int v=0;v<w.Length;v++)
-            {
-                if(body.Profiles[v].Region!=C2TissueProfiles.Region.Breast)continue;
-                Vector3 p=w[v]; bool left=root.InverseTransformPoint(p).x<0f;
-                if(left){if(!any0){min0=max0=p;any0=true;}else{min0=Vector3.Min(min0,p);max0=Vector3.Max(max0,p);}}
-                else{if(!any1){min1=max1=p;any1=true;}else{min1=Vector3.Min(min1,p);max1=Vector3.Max(max1,p);}}
-            }
-            breastCount=0;
-            if(any0)AddBreastSphere(body,(min0+max0)*.5f,(max0-min0).magnitude*.5f);
-            if(any1)AddBreastSphere(body,(min1+max1)*.5f,(max1-min1).magnitude*.5f);
-            return breastCount>0;
-        }
-        void AddBreastSphere(Lease body,Vector3 centre,float radius)
-        {
-            Transform best=null; float bestD=float.MaxValue;
-            Transform[] bones=body.Skin!=null?body.Skin.bones:null;
-            if(bones!=null)
-                for(int i=0;i<bones.Length;i++)
-                {
-                    Transform b=bones[i]; if(b==null)continue;
-                    string n=b.name; if(n!="cf_j_bust01_L"&&n!="cf_j_bust01_R"&&n!="cf_j_spine03")continue;
-                    float d=(b.position-centre).sqrMagnitude; if(d<bestD){bestD=d;best=b;}
-                }
-            int k=breastCount++;
-            breastBone[k]=best; breastLocal[k]=best!=null?best.InverseTransformPoint(centre):centre;
-            breastRadius[k]=radius; breastCentre[k]=centre;
-        }
-        bool ProbeWake(C2Environment world)
-        {
-            if(world==null||breastCount==0)return true;
-            if(++probeCounter%ProbeEvery!=0)return false;
-            for(int i=0;i<breastCount;i++)
-            {
-                breastCentre[i]=breastBone[i]!=null?breastBone[i].TransformPoint(breastLocal[i]):breastLocal[i];
-                float r=2f*(breastRadius[i]+WakeMargin);
-                probeRegions[i]=new Bounds(breastCentre[i],new Vector3(r,r,r));
-            }
-            if(collisionExporter==null)collisionExporter=new C2NativeCollisionSnapshotExporter();
-            C2NativeCollisionSnapshot probe;
-            long started=Stopwatch.GetTimestamp();
-            try{probe=collisionExporter.Capture(world,probeRegions,breastCount,true);}
-            catch{return true;}
-            finally{collisionTiming.Add(started);}
-            if(Near(probe,breastCentre,breastRadius,breastCount,WakeMargin))return true;
-            Bounds all=probeRegions[0]; for(int i=1;i<breastCount;i++)all.Encapsulate(probeRegions[i]);
-            UpdateCapsules(all);
-            return NearCapsules(boneCapsules,breastCentre,breastRadius,breastCount,WakeMargin);
-        }
-        static bool NearCapsules(C2BoneCapsules caps,Vector3[] centres,float[] radii,int count,float margin)
-        {
-            if(!C2BoneCapsules.Enabled)return false;
-            float[] d=caps.Data;
-            for(int c=0;c<caps.Count;c++)
-            {
-                int o=c*7; Vector3 a=new Vector3(d[o],d[o+1],d[o+2]),b=new Vector3(d[o+3],d[o+4],d[o+5]); float r=d[o+6],end=caps.Ends[c];
-                Vector3 ab=b-a;
-                for(int s=0;s<count;s++)
-                {
-                    float u=ab.sqrMagnitude>1e-12f?Mathf.Clamp01(Vector3.Dot(centres[s]-a,ab)/ab.sqrMagnitude):0f;
-                    float here=r; if(end!=r){Vector3 ap=centres[s]-a;here=C2FastColliders.Taper(ab.x,ab.y,ab.z,ap.x,ap.y,ap.z,r,end,out u);}
-                    if((a+ab*u-centres[s]).magnitude<radii[s]+here+Math.Max(caps.Wide[c*5+3],caps.Wide[c*5+4])+margin)return true;
-                }
-            }
-            return false;
-        }
-        // Any collider within margin of a breast sphere (spheres/capsules exactly, meshes by vertices).
-        static bool Near(C2NativeCollisionSnapshot snapshot,Vector3[] centres,float[] radii,int count,float margin)
-        {
-            if(snapshot==null||snapshot.Colliders==null||count==0)return false;
-            foreach(C2NativeCollisionFrame frame in snapshot.Colliders)
-            {
-                C2NativeCollisionGeometry g=frame==null?null:frame.Geometry;
-                if(g==null||!g.RigidDefinitionSupported||frame.RigidPose==null||frame.RigidPose.Length!=7)continue;
-                float[] pose=frame.RigidPose;
-                Quaternion q=new Quaternion(pose[3],pose[4],pose[5],pose[6]); Vector3 t=new Vector3(pose[0],pose[1],pose[2]);
-                if(g.Kind=="sphere"||g.Kind=="capsule")
-                {
-                    float[] c=g.RigidCenter; if(c==null||c.Length!=3)continue;
-                    Vector3 a=q*new Vector3(c[0],c[1],c[2])+t,b=a; float r=g.RigidRadius+Math.Max(0f,frame.ContactOffset);
-                    if(g.Kind=="capsule"&&g.RigidCapsuleAxis!=null&&g.RigidCapsuleAxis.Length==3)
-                    {
-                        Vector3 axis=new Vector3(g.RigidCapsuleAxis[0],g.RigidCapsuleAxis[1],g.RigidCapsuleAxis[2]);
-                        if(axis.sqrMagnitude>1e-12f){axis=q*axis.normalized*Math.Max(0f,.5f*g.RigidHeight-g.RigidRadius);b=a+axis;a-=axis;}
-                    }
-                    for(int s=0;s<count;s++)
-                    {
-                        Vector3 ab=b-a; float u=ab.sqrMagnitude>1e-12f?Mathf.Clamp01(Vector3.Dot(centres[s]-a,ab)/ab.sqrMagnitude):0f;
-                        if((a+ab*u-centres[s]).magnitude<radii[s]+r+margin)return true;
-                    }
-                    continue;
-                }
-                float[] local=g.DeformingMesh&&frame.DeformingVertices!=null?frame.DeformingVertices:g.RigidVertices;
-                if(local==null)continue;
-                for(int v=0;v+2<local.Length;v+=3)
-                {
-                    Vector3 p=q*new Vector3(local[v],local[v+1],local[v+2])+t;
-                    for(int s=0;s<count;s++)if((p-centres[s]).sqrMagnitude<(radii[s]+margin)*(radii[s]+margin))return true;
-                }
-            }
-            return false;
-        }
         void Reset()
         {
-            asleep=false; restFrames=0;
-            InspectionFrame=null;
-            if(diagnosticOverlay!=null)diagnosticOverlay.Clear();
+            if(overlay!=null)overlay.Clear();
             RestoreSurfaceFollowers();
             ReleaseCollisionExporter();collisionStatus="unsupported: collision export reset";
             for(int i=0;i<meshes.Count;i++) { Restore(meshes[i]); InvalidateBackend(meshes[i]); }
@@ -1491,7 +1072,7 @@ namespace StudioSoftBody
         public void Dispose()
         {
             if(disposed)return; disposed=true; RestoreSurfaceFollowers();
-            if(diagnosticOverlay!=null)UnityEngine.Object.Destroy(diagnosticOverlay.gameObject);
+            if(overlay!=null)UnityEngine.Object.Destroy(overlay.gameObject);
             ReleaseCollisionExporter();
             ReleaseGarments();
             for(int i=0;i<meshes.Count;i++)Release(meshes[i]); meshes.Clear();

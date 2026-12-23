@@ -25,3 +25,10 @@ KKAPI*.dll
 *.user
 Thumbs.db
 Desktop.ini
+# Made by the test scripts, or only right on one computer
+tests/SkirtColliders.cs
+tests/local.sh
+docs/ROADMAP.md
+tests/mono/Snapshot*.cs
+tests/mono/OldBuilder.cs
+tests/mono/*.dll

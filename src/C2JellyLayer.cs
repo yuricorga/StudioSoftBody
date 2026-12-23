@@ -16,15 +16,25 @@ namespace StudioSoftBody
         // Once per frame, after the display for the frame is final (SBPlugin, every path).
         internal void LayerJiggle()
         {
-            if (disposed || jiggleFrame == Time.frameCount) return;
-            jiggleFrame = Time.frameCount;
+            if (disposed || jiggleFrame == Time.frameCount) { EndWall(); return; }
+            jiggleFrame = Time.frameCount; long lap = 0; Clock(ref lap); bool jelly = false;
+            for (int m = 0; m < meshes.Count; m++) if (meshes[m].JiggleShown || Active(meshes[m]) && C2JellyCompat.For(meshes[m].Skin) != null) jelly = true;
+            // What does not need the wall goes first: it is being worked out beside this (HoldSkin). A skirt hangs over skin that jiggles too.
+            if (!jelly) { SendNormals(); Lap(ref lap, 11); LayerGarments(); LaySkirts(); Lap(ref lap, 12); }
+            EndWall(); Lap(ref lap, 13);
             for (int m = 0; m < meshes.Count; m++)
             {
                 Lease mesh = meshes[m];
                 if (!Active(mesh)) { mesh.JiggleShown = false; continue; }
                 LayerJiggle(mesh);
             }
-            for (int i = 0; i < garments.Count; i++) LayerJiggle(garments[i]);
+            Lap(ref lap, 11); if (jelly) { LayerGarments(); LaySkirts(); Lap(ref lap, 12); }
+            Inspect();
+        }
+        void LayerGarments() { for (int i = 0; i < garments.Count; i++) LayerJiggle(garments[i]); }
+        void SendNormals()
+        {
+            for (int m = 0; m < meshes.Count; m++) { Lease mesh = meshes[m]; if (mesh.LateNormals != null && Active(mesh)) mesh.Clone.normals = mesh.LateNormals; mesh.LateNormals = null; }
         }
 
         static bool Walled(Lease mesh) { return mesh.WallOn && mesh.Uploaded && mesh.WallPush != null && mesh.Vertices != null && mesh.WallPush.Length == mesh.Vertices.Length; }
@@ -49,7 +59,7 @@ namespace StudioSoftBody
                     if (!mesh.Reuploaded && !mesh.WallNew && !mesh.JiggleShown) return;
                     int count = shown.Length; if (mesh.JiggleV == null || mesh.JiggleV.Length != count) { mesh.JiggleV = new Vector3[count]; mesh.JiggleN = new Vector3[count]; }
                     Array.Copy(shown, mesh.JiggleV, count); for (int i = 0; i < mesh.WallRows.Length; i++) { int r = mesh.WallRows[i]; mesh.JiggleV[r] = shown[r] + mesh.WallPush[r]; }
-                    UploadMeshBuffers(mesh, mesh.JiggleV, mesh.JiggleShown ? shownNormals : null);
+                    UploadMeshBuffers(mesh, mesh.JiggleV, mesh.JiggleShown || mesh.LateNormals != null ? shownNormals : null);
                     mesh.JiggleShown = mesh.WallNew = mesh.Reuploaded = false; mesh.WallShown = true; return;
                 }
                 // It stopped: show our own display again.
@@ -89,7 +99,7 @@ namespace StudioSoftBody
             int n = g.Vertices.Length;
             if (j == null || j.Offset.Length != n || g.Normals.Length != n || g.OriginalVertices == null || g.OriginalVertices.Length != n)
             {
-                if (g.JiggleShown) { g.JiggleShown = false; g.Clone.vertices = g.Vertices; g.Clone.normals = g.Normals; }
+                if (g.JiggleShown) { g.JiggleShown = false; Put(g, g.Vertices, g.Normals); }
                 return;
             }
             if (g.JiggleV == null || g.JiggleV.Length != n) { g.JiggleV = new Vector3[n]; g.JiggleN = new Vector3[n]; }
@@ -100,7 +110,7 @@ namespace StudioSoftBody
                 Vector3 nn = g.Normals[v] + (j.HasNormal ? j.Normal[v] * k : Vector3.zero); float length = nn.magnitude;
                 g.JiggleN[v] = length > 1e-6f ? nn / length : g.Normals[v];
             }
-            g.Clone.vertices = g.JiggleV; g.Clone.normals = g.JiggleN; g.JiggleShown = true;
+            Put(g, g.JiggleV, g.JiggleN); g.JiggleShown = true;
         }
     }
 }

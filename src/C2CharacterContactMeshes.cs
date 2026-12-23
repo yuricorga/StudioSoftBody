@@ -18,11 +18,8 @@ namespace StudioSoftBody
         internal readonly Matrix4x4 LocalToWorld;
         internal readonly bool SharedOwned;
         internal C2CharacterContactMesh(int renderer, int mesh, string path, bool skinned,
-            float[] vertices, int[] triangles, Matrix4x4 matrix)
-            : this(renderer,mesh,path,skinned,vertices,triangles,matrix,-1,-1,false) { }
-        internal C2CharacterContactMesh(int renderer, int mesh, string path, bool skinned,
-            float[] vertices, int[] triangles, Matrix4x4 matrix, int ownerActorId, int ownerSlot,
-            bool sharedOwned)
+            float[] vertices, int[] triangles, Matrix4x4 matrix, int ownerActorId = -1, int ownerSlot = -1,
+            bool sharedOwned = false)
         { RendererId=renderer; MeshId=mesh; SourcePath=path; Skinned=skinned;
           Vertices=vertices; Triangles=triangles; LocalToWorld=matrix;
           OwnerActorId=ownerActorId; OwnerSlot=ownerSlot; SharedOwned=sharedOwned; }
@@ -39,13 +36,15 @@ namespace StudioSoftBody
         private sealed class Source
         {
             internal Renderer Renderer;
-            internal Mesh Mesh, Baked;
+            internal Mesh Baked;
             internal SkinnedMeshRenderer Skin;
             internal int Seen;
             internal readonly List<Vector3> Points=new List<Vector3>();
             internal readonly List<int> Indices=new List<int>();
             internal int[] Topology;
             internal int[] MouthTopology, MouthKey;   // face: only the triangles around the mouth (for Topology MouthKey)
+            internal float[] Packed, PackedOther;     // written in turn: a shared copy is read in the frame it was made in only
+            internal string Path; internal Transform PathParent; internal int PathAge;
             internal int[] RimUp, RimLow;             // face: the edge of the upper and lower lip at the mouth opening
         }
         private sealed class Actor
@@ -68,24 +67,9 @@ namespace StudioSoftBody
         private float nextRegistry;
         private bool registryReady, registryLimited, registryScanLimited, disposed;
         private int hiddenActors, farActors, selfActors, sourceCount, captured, skinned, vertices, triangles, failed;
-        private string captureIssue="not captured";
         private double captureMs, capturePeakMs;
         internal C2CharacterContactMeshes(OCIChar own)
         { owner=own; self=own!=null&&own.charInfo!=null?own.charInfo.transform:null; }
-        internal string Note
-        {
-            get
-            {
-                int preparing=0;
-                foreach(Actor actor in actors.Values)if(!actor.Ready||actor.Scan.Count>0)preparing++;
-                return "native character meshes: actors "+actors.Count+"/"+MaxActors+", sources "+sourceCount+
-                    ", registry "+(registryReady?"ready":"preparing")+(registryLimited?" limited":"")+
-                    ", hidden/far/self "+hiddenActors+"/"+farActors+"/"+selfActors+", discovering "+preparing+
-                    "; captured "+captured+" (skinned "+skinned+"), "+vertices+" vertices, "+triangles+
-                    " triangles; failed "+failed+"; "+captureIssue+"; capture last/peak "+
-                    captureMs.ToString("F2")+"/"+capturePeakMs.ToString("F2")+"ms";
-            }
-        }
         internal void Tick(Vector3 centre,long deadline)
         {
             if(disposed)return;
@@ -179,7 +163,7 @@ namespace StudioSoftBody
             MeshFilter filter=skin==null?renderer.GetComponent<MeshFilter>():null;
             Mesh mesh=skin!=null?skin.sharedMesh:filter!=null?filter.sharedMesh:null;
             if(mesh==null||mesh.vertexCount==0)return;
-            actor.Sources.Add(id,new Source{Renderer=renderer,Skin=skin,Mesh=mesh,Seen=actor.ScanGeneration});sourceCount++;
+            actor.Sources.Add(id,new Source{Renderer=renderer,Skin=skin,Seen=actor.ScanGeneration});sourceCount++;
         }
         // The face: with the other characters as bone capsules it
         // is still captured as a mesh, so the lips and the open mouth
@@ -192,13 +176,11 @@ namespace StudioSoftBody
             // drawn-in skin flipped across, back and forth (twitching).
             return name=="cf_O_face";
         }
-        internal bool Capture(Bounds[] regions,int regionCount,List<C2CharacterContactMesh> output,List<string> exclusions)
-        { return Capture(regions,regionCount,output,exclusions,false); }
-        internal bool Capture(Bounds[] regions,int regionCount,List<C2CharacterContactMesh> output,List<string> exclusions,bool mouthOnly)
+        internal bool Capture(Bounds[] regions,int regionCount,List<C2CharacterContactMesh> output,bool mouthOnly)
         {
-            captured=skinned=vertices=triangles=failed=0;captureIssue="complete admitted renderer copies";
-            if(disposed||regions==null||regionCount<1||regionCount>regions.Length||output==null||exclusions==null)
-            {captureIssue="invalid/disposed character capture";return false;}
+            captured=skinned=vertices=triangles=failed=0;
+            if(disposed||regions==null||regionCount<1||regionCount>regions.Length||output==null)
+            return false;
             bool complete=registryReady&&!registryLimited;long started=Stopwatch.GetTimestamp();
             try
             {
@@ -211,7 +193,7 @@ namespace StudioSoftBody
                     Vector3 queryCentre=regions!=null&&regionCount>0?regions[0].center:self!=null?self.position:Vector3.zero;
                     if(!NearActor(actor,queryCentre))continue;
                     if(!actor.Ready||actor.Limited)
-                    {complete=false;exclusions.Add("character "+actor.Id+": renderer discovery pending or source capacity");}
+                    complete=false; // renderer discovery pending or source capacity
                     foreach(Source source in actor.Sources.Values)
                     {
                         Renderer renderer=source.Renderer;
@@ -220,7 +202,7 @@ namespace StudioSoftBody
                         if(C2SharedSceneCapture.Active)
                         {
                             try{CaptureShared(actor,source,renderer,regions,regionCount,output);}
-                            catch(Exception error){complete=false;failed++;exclusions.Add("character "+actor.Id+"/"+renderer.name+": "+error.GetType().Name+": "+error.Message);}
+                            catch(Exception){complete=false;failed++;}
                             continue;
                         }
                         Bounds bounds=renderer.bounds;
@@ -249,15 +231,14 @@ namespace StudioSoftBody
                             if(C2BoneCapsules.Enabled&&MouthPart(renderer)){indices=AroundMouth(source,indices);PublishRim(actor,source,points,PoseMatrix(source,renderer));}
                             if(points.Count!=mesh.vertexCount||indices.Length<3||indices.Length%3!=0||
                                 triangles+indices.Length/3>MaxCaptureTriangles)throw new InvalidOperationException("invalid/oversized character topology");
-                            float[] packed=PackPosedVertices(points,"nonfinite posed character vertex");
-                            output.Add(new C2CharacterContactMesh(renderer.GetInstanceID(),mesh.GetInstanceID(),Path(renderer.transform),
+                            float[] packed=PackPosedVertices(source,points,"nonfinite posed character vertex");
+                            output.Add(new C2CharacterContactMesh(renderer.GetInstanceID(),mesh.GetInstanceID(),PathOf(source,renderer),
                                 source.Skin!=null,packed,indices,PoseMatrix(source,renderer),actor.Id,-1,false));
                             captured++;if(source.Skin!=null)skinned++;vertices+=points.Count;triangles+=indices.Length/3;
                         }
-                        catch(Exception error){complete=false;failed++;exclusions.Add("character "+actor.Id+"/"+renderer.name+": "+error.GetType().Name+": "+error.Message);}
+                        catch(Exception){complete=false;failed++;}
                     }
                 }
-                if(!complete)captureIssue="partial; absent geometry is not empty space";
                 return complete;
             }
             finally{captureMs=(Stopwatch.GetTimestamp()-started)*1000.0/Stopwatch.Frequency;capturePeakMs=Math.Max(capturePeakMs,captureMs);}
@@ -327,15 +308,14 @@ namespace StudioSoftBody
             if(C2BoneCapsules.Enabled&&MouthPart(renderer)){indices=AroundMouth(source,indices);PublishRim(actor,source,points,PoseMatrix(source,renderer));}
             if(points.Count!=mesh.vertexCount||indices.Length<3||indices.Length%3!=0||indices.Length/3>MaxCaptureTriangles)
                 throw new InvalidOperationException("invalid/oversized shared character topology");
-            float[] packed=PackPosedVertices(points,"nonfinite shared posed character vertex");
-            return new C2CharacterContactMesh(renderer.GetInstanceID(),mesh.GetInstanceID(),Path(renderer.transform),source.Skin!=null,
+            float[] packed=PackPosedVertices(source,points,"nonfinite shared posed character vertex");
+            return new C2CharacterContactMesh(renderer.GetInstanceID(),mesh.GetInstanceID(),PathOf(source,renderer),source.Skin!=null,
                 packed,indices,PoseMatrix(source,renderer),actor.Id,C2SharedSceneCapture.GetOwnerSlot(actor.Id,actor.Root),false);
         }
-        private static float[] PackPosedVertices(List<Vector3> points,string nonfiniteReason)
+        private static float[] PackPosedVertices(Source source,List<Vector3> points,string nonfiniteReason)
         {
-            // This remains a fresh immutable snapshot. Reusing this packed
-            // buffer would let later frames rewrite an outstanding native input.
-            float[] packed=new float[points.Count*3];
+            // What outlives the frame is copied from it by the exporter.
+            float[] packed=source.PackedOther;source.PackedOther=source.Packed;if(packed==null||packed.Length!=points.Count*3)packed=new float[points.Count*3];source.Packed=packed;
             for(int v=0;v<points.Count;v++)
             {
                 Vector3 point=points[v];if(!Finite(point))throw new InvalidOperationException(nonfiniteReason);
@@ -615,6 +595,12 @@ namespace StudioSoftBody
             foreach(Transform bone in bones)if(bone!=null&&bone.IsChildOf(actor.Root))
             {string boneName=(bone.name??"").ToLowerInvariant();if((boneName.StartsWith("cf_j_")||boneName.StartsWith("cm_j_"))&&boneName.IndexOf("hair")<0)return true;}
             return false;
+        }
+        // Every name read makes a new string: kept while its parent is the same, and read again now and then.
+        private static string PathOf(Source source,Renderer renderer)
+        {
+            Transform t=renderer.transform;if(source.Path==null||source.PathParent!=t.parent||++source.PathAge>120){source.Path=Path(t);source.PathParent=t.parent;source.PathAge=0;}
+            return source.Path;
         }
         private static string Path(Transform source)
         {string result="";int depth=0;for(Transform t=source;t!=null&&depth++<64;t=t.parent){result=t.name+(result.Length==0?"":"/"+result);if(result.Length>1024)return ".../"+result.Substring(result.Length-1024);}return result;}

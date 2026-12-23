@@ -12,7 +12,7 @@ namespace StudioSoftBody
             Warn = new Color(.95f, .75f, .42f), OnAccent = new Color(.04f, .13f, .13f), Knob = new Color(.95f, .97f, .98f);
 
         internal static GUISkin Skin;
-        internal static GUIStyle Label, Bold, Title, Small, Note, Caption, Center, Field, Page, Section, SliderTrack, SliderKnob, WindowStyle, Tip;
+        internal static GUIStyle Label, Bold, Title, Small, Note, Caption, Center, Field, Page, Section, SliderTrack, SliderKnob, WindowStyle, Tip, Lesson;
         internal static Texture2D Reset;
         static readonly Dictionary<int, GUIStyle> round = new Dictionary<int, GUIStyle>();
 
@@ -29,6 +29,7 @@ namespace StudioSoftBody
             Caption = Words(10, TextAnchor.MiddleLeft); Caption.fontStyle = FontStyle.Bold;
             Center = Words(12, TextAnchor.MiddleCenter);
             Tip = new GUIStyle(Note) { padding = new RectOffset(9, 9, 7, 8) };
+            Lesson = new GUIStyle(Note) { fontSize = 12, padding = new RectOffset(8, 8, 2, 8) };
             Field = Words(12, TextAnchor.MiddleRight); Field.padding = new RectOffset(4, 5, 0, 0); Field.border = new RectOffset(4, 4, 4, 4);
             Field.normal.background = Field.hover.background = Field.focused.background = Field.active.background = Shape(4, Color.white);
             Field.normal.textColor = Field.hover.textColor = Field.focused.textColor = Field.active.textColor = Text;

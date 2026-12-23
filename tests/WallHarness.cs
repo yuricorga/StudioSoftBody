@@ -15,7 +15,7 @@ static class WallHarness
     static void Out(string n, Vector3[] v) { byte[] b = new byte[v.Length * 12]; Buffer.BlockCopy(v.SelectMany(p => new[] { p.x, p.y, p.z }).ToArray(), 0, b, 0, b.Length); File.WriteAllBytes(D + "out_" + n, b); }
     static int Main(string[] a)
     {
-        D = a[0] + "/b0_"; string e = Environment.GetEnvironmentVariable("EVEN"); if (e != null) C2ClothWall.Sheet.Even = int.Parse(e); e = Environment.GetEnvironmentVariable("SLOPE"); if (e != null) C2ClothWall.Sheet.Slope = int.Parse(e) * .01f; X = V("AxisX"); Y = V("AxisY"); Z = V("AxisZ"); Vector3[] W = V("World"), del = V("DisplayedDelta"), on = V("OriginalNormals"), un = V("UploadedNormals");
+        D = a[0] + "/b0_"; { string side = Environment.GetEnvironmentVariable("SIDE"); if (side != null) C2ClothWall.Side = int.Parse(side) * .001f; } string e = Environment.GetEnvironmentVariable("EVEN"); if (e != null) C2ClothWall.Sheet.Even = int.Parse(e); e = Environment.GetEnvironmentVariable("SLOPE"); if (e != null) C2ClothWall.Sheet.Slope = int.Parse(e) * .01f; X = V("AxisX"); Y = V("AxisY"); Z = V("AxisZ"); Vector3[] W = V("World"), del = V("DisplayedDelta"), on = V("OriginalNormals"), un = V("UploadedNormals");
         int[] tri = I("Triangles"), rows = I("SparseRows"); int n = W.Length; Vector3[] N = new Vector3[n], M = new Vector3[n], S = new Vector3[n]; bool[] may = new bool[n]; foreach (int r in rows) may[r] = true;
         for (int i = 0; i < n; i++) { N[i] = Fw(i, on[i]).normalized; M[i] = Fw(i, un[i]).normalized; S[i] = W[i] + Fw(i, del[i]); }
         Console.WriteLine("largest skin motion {0:F1} mm", rows.Max(r => (S[r] - W[r]).magnitude) * 1000);
@@ -40,17 +40,39 @@ static class WallHarness
         }
         foreach (bool tight in new[] { false, true }) foreach (int rounds in new[] { 1, 2 })
         {
-            Vector3[] H = null; var t = new List<double>();
+            Vector3[] H = null; var t = new List<double>(); var part = new[] { new List<double>(), new List<double>(), new List<double>() };
             for (int rep = 0; rep < 60; rep++)
             {
-                H = (Vector3[])S.Clone(); var sw = System.Diagnostics.Stopwatch.StartNew(); sheet.Set(S, M);
-                C2HostParallel.For(gs.Count, gs.Count, (x, y, c) => { for (int k = x; k < y; k++) gs[k].Wall.Pose(tight ? gs[k].T : gs[k].S); });
-                for (int q = 0; q < rounds; q++) foreach (G g in gs) g.Wall.Hold(tight ? g.T : g.S);
+                H = (Vector3[])S.Clone(); var sw = System.Diagnostics.Stopwatch.StartNew(); sheet.Set(S, M); part[0].Add(sw.Elapsed.TotalMilliseconds);
+                if (Environment.GetEnvironmentVariable("SPREAD") != null) foreach (G g in gs) g.Wall.Pose(tight ? g.T : g.S, true); else C2HostParallel.For(gs.Count, gs.Count, (x, y, c) => { for (int k = x; k < y; k++) gs[k].Wall.Pose(tight ? gs[k].T : gs[k].S); }); part[1].Add(sw.Elapsed.TotalMilliseconds);
+                for (int q = 0; q < rounds; q++) foreach (G g in gs) g.Wall.Hold(tight ? g.T : g.S); part[2].Add(sw.Elapsed.TotalMilliseconds);
                 sheet.Spread(); for (int q = 0; q < sheet.Rows.Length; q++) H[sheet.Rows[q]] += sheet.Push(sheet.PointOf[q]); t.Add(sw.Elapsed.TotalMilliseconds);
             }
+            if (rounds == 1) { ulong hash = 14695981039346656037UL; foreach (Vector3 h in H) foreach (float f in new[] { h.x, h.y, h.z }) hash = (hash ^ (uint)BitConverter.ToInt32(BitConverter.GetBytes(f), 0)) * 1099511628211UL; foreach (var l in part) l.Sort(); Console.WriteLine("   set {0:F2}, with pose {1:F2}, with hold {2:F2} ms (medians); result {3:x8}", part[0][30], part[1][30], part[2][30], (uint)(hash ^ hash >> 32)); }
             t.Sort(); float[] mv = rows.Select(r => (H[r] - S[r]).magnitude * 1000).OrderBy(x => x).ToArray();
             Console.WriteLine("wall x{0}{1}: {2:F2} ms (worst {6:F2}), skin moved median {3:F2} 95% {4:F2} most {5:F1} mm", rounds, tight ? " tight" : "", t[30], mv[mv.Length / 2], mv[mv.Length * 95 / 100], mv.Last(), t.Last());
             Out("H" + (tight ? "t" : "") + rounds, H); if (tight) for (int k = 0; k < gs.Count; k++) Out("T" + k, gs[k].T);
+        }
+        // The same with vector instructions, on one thread and on several.
+        var pool = new C2WorkerPool(2, "test "); float[] alone = null; foreach (bool tight in new[] { false, true }) foreach (bool threads in new[] { false, true })
+        {
+            Vector3[] H = (Vector3[])S.Clone(); sheet.Set(S, M); foreach (G g in gs) g.Wall.Pose(tight ? g.T : g.S); foreach (G g in gs) g.Wall.Hold(tight ? g.T : g.S); sheet.Spread(); for (int q = 0; q < sheet.Rows.Length; q++) H[sheet.Rows[q]] += sheet.Push(sheet.PointOf[q]); float[] deep = (float[])sheet.Depth.Clone();
+            float[][] cloth = gs.Select(g => (tight ? g.T : g.S).SelectMany(v => new[] { v.x, v.y, v.z, 0f }).ToArray()).ToArray(); var part = new[] { new List<double>(), new List<double>(), new List<double>(), new List<double>() }; float[] flat = null;
+            Vector3[] back = new Vector3[n]; bool moves = false;
+            for (int rep = 0; rep < 60; rep++)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew(); sheet.SetFast(W, X, Y, Z, del, un); part[0].Add(sw.Elapsed.TotalMilliseconds); if (threads) { int next = 0; C2HostParallel.For(gs.Count, gs.Count, (x, y, c) => { for (int k; (k = System.Threading.Interlocked.Increment(ref next) - 1) < gs.Count; ) gs[k].Wall.PoseFast(cloth[k]); }); } else for (int k = 0; k < gs.Count; k++) gs[k].Wall.PoseFast(cloth[k]); part[1].Add(sw.Elapsed.TotalMilliseconds);
+                for (int k = 0; k < gs.Count; k++) gs[k].Wall.HoldFast(cloth[k], threads ? pool : null); part[2].Add(sw.Elapsed.TotalMilliseconds); sheet.SpreadFast(); moves = sheet.BackFast(X, Y, Z, back); part[3].Add(sw.Elapsed.TotalMilliseconds);
+            }
+            double far = 0, dd = 0; int over = 0; flat = sheet.Normal4; for (int q = 0; q < sheet.Rows.Length; q++) { int i = sheet.PointOf[q]; Vector3 f = S[sheet.Rows[q]] + new Vector3(flat[i * 4], flat[i * 4 + 1], flat[i * 4 + 2]) * -sheet.Depth[i]; double gone = Math.Max((f - H[sheet.Rows[q]]).magnitude, (S[sheet.Rows[q]] + Fw(sheet.Rows[q], back[sheet.Rows[q]]) - H[sheet.Rows[q]]).magnitude) * 1000; far = Math.Max(far, gone); if (!(gone < .1)) over++; dd = Math.Max(dd, Math.Abs(sheet.Depth[i] - deep[i]) * 1000); }
+            if (Environment.GetEnvironmentVariable("PARTS") != null) for (int k = 0; k < gs.Count; k++)
+            {
+                sheet.SetFast(W, X, Y, Z, del, un); gs[k].Wall.PoseFast(cloth[k]); int rays, cells, fours; gs[k].Wall.Count(out rays, out cells, out fours); double best = 9e9, all = 9e9;
+                for (int rep = 0; rep < 40; rep++) { Array.Clear(sheet.Depth, 0, sheet.Depth.Length); var sw = System.Diagnostics.Stopwatch.StartNew(); gs[k].Wall.PoseFast(cloth[k]); all = Math.Min(all, sw.Elapsed.TotalMilliseconds); sw = System.Diagnostics.Stopwatch.StartNew(); gs[k].Wall.HoldFast(cloth[k]); best = Math.Min(best, sw.Elapsed.TotalMilliseconds); }
+                Console.WriteLine("garment {0}: pose {1:F2} hold {2:F2} ms; {3} rays, {4:F1} cells and {5:F1} fours each; {6} points", k, all, best, rays, (double)cells / rays, (double)fours / rays, gs[k].Wall.Points);
+            }
+            if (!threads) alone = back.SelectMany(v => new[] { v.x, v.y, v.z }).ToArray(); else { float[] now = back.SelectMany(v => new[] { v.x, v.y, v.z }).ToArray(); int off = 0; for (int q = 0; q < now.Length; q++) if (now[q] != alone[q]) off++; Console.WriteLine("several threads: " + off + " numbers differ from one thread's"); }
+            foreach (var l in part) l.Sort(); Console.WriteLine((threads ? "THREADS " : "") + "VECTORS{0}: set {1:F2}, with pose {2:F2}, with hold {3:F2}, with spread {4:F2} ms; apart at most {5:F4} mm, depth {6:F4} mm, over .1 mm: {7}", tight ? " tight" : "", part[0][30], part[1][30], part[2][30], part[3][30], far, dd, over);
         }
         return 0;
     }

@@ -41,8 +41,7 @@ namespace StudioSoftBody
             internal float[] BlendWeights;
             internal int ShapeCursor, BlendVertex, Vertex, Stride, Reserved;
             internal int BuildCursor;
-            internal bool ShapeLoaded, Built, Complete, FullCoverage, LastVisible, Dirty;
-            internal int UnmeasuredShapes;
+            internal bool ShapeLoaded, Built, Complete, FullCoverage;
             internal readonly Dictionary<int, Group> Groups = new Dictionary<int, Group>();
             internal readonly List<Group> Ordered = new List<Group>();
             internal readonly List<Volume> Volumes = new List<Volume>();
@@ -53,7 +52,7 @@ namespace StudioSoftBody
             internal OCIChar Character;
             internal Transform Root;
             internal float NextScan;
-            internal int Volumes, Skipped;
+            internal int Volumes;
             internal readonly Stack<Transform> Scan = new Stack<Transform>();
             internal readonly Dictionary<int, Source> ByRenderer = new Dictionary<int, Source>();
             internal readonly List<Source> Sources = new List<Source>();
@@ -61,28 +60,16 @@ namespace StudioSoftBody
         }
         private readonly Transform self;
         private readonly Action<Collider> add, remove;
-        private readonly Action changed;
         private readonly Dictionary<int, Actor> actors = new Dictionary<int, Actor>();
         private readonly List<Actor> ordered = new List<Actor>();
         private readonly List<int> gone = new List<int>();
         private readonly List<int> staleActors = new List<int>(MaxActors);
-        private int actorCursor, volumeCount, reservedVertices, skippedVertices, failedSources, preparedSources, blendApproximations;
+        private int actorCursor, volumeCount, reservedVertices;
         private Vector3 centre;
         private bool disposed;
 
-        internal C2CharacterGeometry(Transform owner, Action<Collider> onAdd, Action<Collider> onRemove, Action onChanged)
-        { self = owner; add = onAdd; remove = onRemove; changed = onChanged; }
-        internal string Note
-        {
-            get
-            {
-                int pending = 0, skipped = 0;
-                foreach (Actor actor in ordered) { if (actor.Pending != null || actor.Scan.Count > 0) pending++; skipped += actor.Skipped; }
-                return "measured character silhouettes " + volumeCount + "/" + MaxVolumes + " volumes, " + preparedSources +
-                    " sources; preparing " + pending + "; reserved mesh vertices " + reservedVertices + "/" + MaxReservedVertices +
-                    "; unmeasured sources " + (skipped + skippedVertices + failedSources) + "; extra blend shapes " + blendApproximations;
-            }
-        }
+        internal C2CharacterGeometry(Transform owner, Action<Collider> onAdd, Action<Collider> onRemove)
+        { self = owner; add = onAdd; remove = onRemove; }
 
         internal void Register(int id, OCIChar character)
         {
@@ -127,7 +114,7 @@ namespace StudioSoftBody
                 if (actor.Pending != null)
                 {
                     try { if (PrepareChunk(actor, actor.Pending)) actor.Pending = null; }
-                    catch (Exception) { failedSources++; DestroySource(actor, actor.Pending); actor.Pending = null; }
+                    catch (Exception) { DestroySource(actor, actor.Pending); actor.Pending = null; }
                     continue;
                 }
                 if (actor.Scan.Count == 0)
@@ -153,8 +140,7 @@ namespace StudioSoftBody
                 int rendererId = renderer.GetInstanceID();
                 Source existing;
                 if (actor.ByRenderer.TryGetValue(rendererId, out existing)) continue;
-                if (actor.Sources.Count >= MaxSourcesPerActor || actor.Volumes >= MaxPerActor || volumeCount >= MaxVolumes)
-                { actor.Skipped++; continue; }
+                if (actor.Sources.Count >= MaxSourcesPerActor || actor.Volumes >= MaxPerActor || volumeCount >= MaxVolumes) continue;
                 try
                 {
                     SkinnedMeshRenderer skin = renderer as SkinnedMeshRenderer;
@@ -162,9 +148,9 @@ namespace StudioSoftBody
                     Mesh mesh = skin != null ? skin.sharedMesh : filter != null ? filter.sharedMesh : null;
                     if (mesh == null || mesh.vertexCount == 0) continue;
                     int count = mesh.vertexCount;
-                    if (count > MaxSourceVertices || reservedVertices + count > MaxReservedVertices) { skippedVertices++; continue; }
+                    if (count > MaxSourceVertices || reservedVertices + count > MaxReservedVertices) continue;
                     Source source = new Source { Renderer = renderer, Skin = skin, Mesh = mesh, Reserved = count,
-                        Vertices = mesh.vertices, Stride = Mathf.Max(1, (count + MaxSamples - 1) / MaxSamples), LastVisible = true };
+                        Vertices = mesh.vertices, Stride = Mathf.Max(1, (count + MaxSamples - 1) / MaxSamples) };
                     if (skin != null)
                     {
                         source.Bones = skin.bones; source.TrackedBones = source.Bones;
@@ -176,14 +162,14 @@ namespace StudioSoftBody
                         {
                             float weight = skin.GetBlendShapeWeight(b);
                             source.BlendWeights[b] = weight;
-                            if (Mathf.Abs(weight) > .001f && ++active > 4) source.UnmeasuredShapes++;
+                            if (Mathf.Abs(weight) > .001f) ++active;
                         }
                         if (active > 0) source.BlendDelta = new Vector3[count];
                     }
                     actor.ByRenderer.Add(rendererId, source); actor.Sources.Add(source);
                     reservedVertices += count; actor.Pending = source;
                 }
-                catch (Exception) { failedSources++; }
+                catch (Exception) { }
             }
         }
 
@@ -255,12 +241,10 @@ namespace StudioSoftBody
                 if (CreateVolume(source, group)) { actor.Volumes++; volumeCount++; }
             }
             if (source.BuildCursor < source.Ordered.Count && actor.Volumes < MaxPerActor && volumeCount < MaxVolumes) return false;
-            if (source.BuildCursor < source.Ordered.Count) actor.Skipped += source.Ordered.Count - source.BuildCursor;
             source.FullCoverage = source.BuildCursor >= source.Ordered.Count;
             source.Vertices = null; source.Weights = null; source.Bind = null; source.Bones = null; source.BlendDelta = null;
-            source.Groups.Clear(); source.Ordered.Clear(); source.Dirty = false; preparedSources++;
+            source.Groups.Clear(); source.Ordered.Clear();
             source.Complete = true;
-            blendApproximations += source.UnmeasuredShapes;
             return true;
         }
 
@@ -307,7 +291,6 @@ namespace StudioSoftBody
                 foreach (Source source in actor.Sources)
                 {
                     bool visible = SourceCurrent(source) && source.Renderer.enabled && source.Renderer.gameObject.activeInHierarchy;
-                    if (visible != source.LastVisible) { source.LastVisible = visible; changed(); }
                     if (!visible) continue;
                     foreach (Volume volume in source.Volumes)
                     {
@@ -396,7 +379,6 @@ namespace StudioSoftBody
             else { gone.Clear(); foreach (KeyValuePair<int, Source> row in actor.ByRenderer) if (ReferenceEquals(row.Value, source)) gone.Add(row.Key); foreach (int id in gone) actor.ByRenderer.Remove(id); }
             actor.Sources.Remove(source);
             if (ReferenceEquals(actor.Pending, source)) actor.Pending = null;
-            changed();
         }
         internal void Remove(int id)
         {

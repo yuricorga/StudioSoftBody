@@ -23,7 +23,6 @@ namespace StudioSoftBody
             internal bool Off;
             internal bool Straight;           // made before limbs were fitted to the skin: keeps the straight shape it was made on
             internal bool Plain { get { return !Off && Offset.sqrMagnitude < 1e-12f && OffsetEnd.sqrMagnitude < 1e-12f && Mathf.Abs(Scale - 1f) < 1e-4f && Mathf.Abs(ScaleEnd - 1f) < 1e-4f && Mathf.Abs(Start) < 1e-6f && Mathf.Abs(End) < 1e-6f && Mathf.Abs(Wide) < 1e-6f && Mathf.Abs(WideEnd) < 1e-6f && Mathf.Abs(Turn) < 1e-3f; } }
-            internal Edit Copy() { return new Edit { Offset = Offset, OffsetEnd = OffsetEnd, Scale = Scale, ScaleEnd = ScaleEnd, Start = Start, End = End, Wide = Wide, WideEnd = WideEnd, Turn = Turn, Off = Off, Straight = Straight }; }
         }
 
         const string Ending = ".sbcaps";

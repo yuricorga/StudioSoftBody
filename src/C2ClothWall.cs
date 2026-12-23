@@ -10,7 +10,7 @@ namespace StudioSoftBody
     // skin does, is cloth it has come out through, and it goes back under it. Where the cloth is now counts,
     // not where it was at rest (skin of the cleavage comes out through a panel that never lay on it). Skin with
     // no cloth behind it (a neckline, a hole) is left alone, and so is skin worn over the cloth at rest.
-    internal sealed class C2ClothWall
+    internal sealed partial class C2ClothWall
     {
         internal const float Clear = .001f;    // the skin is kept this far under the cloth
         const float Over = .035f, Inside = .004f; // at rest: cloth this far above, or this little below, covers the skin
@@ -21,11 +21,14 @@ namespace StudioSoftBody
         readonly int[] tri; readonly sbyte[] outward; // cloth faces (three points each), and which way is out of the body
         int[] point, sa, sb, sc; float[] su, sv; sbyte[] sideSkin; // cloth point -> the skin face it lies on at rest
         readonly Sheet sheet; readonly Vector3[] restSkin, restNormal, restFace; // rest: by sheet point, by face corner
-        internal int Rows { get { return over.Length; } } internal int Points { get { return point.Length; } } internal int Faces3 { get { return outward.Length; } }
+        internal int Faces3 { get { return outward.Length; } }
+#if TESTVER
+        internal int Rows { get { return over.Length; } } internal int Points { get { return point.Length; } }
+#endif
 
         // The skin as one sheet: rows at the same place (a seam) are one point, and how deep a point is pushed
         // in changes only gradually to its neighbours, so a push never tears or folds it.
-        internal sealed class Sheet
+        internal sealed partial class Sheet
         {
             const float Same = 3e-5f; internal static float Slope = .7f; internal static int Even = 8;
             internal readonly int[] Rows, PointOf, Head; internal readonly int[] Start, Next; internal readonly float[] Way; readonly float[] most; // most: by the way to skin that stays
@@ -120,6 +123,9 @@ namespace StudioSoftBody
             for (int i = 0; i < skin.Length; i++) held[i] = grid.Hit(skin[i], skinNormal[i], Inside, Over, out face, out at, out h, out same);
             over = new bool[skin.Length]; already = new float[skin.Length]; Pose(cloth);
             for (int i = 0; i < over.Length; i++) { already[i] = Out(-1, skin[i], skinNormal[i]); over[i] = already[i] > Inside; }
+            // Each garment looks only at the skin it covers (with its neighbours): every garment over all of it was most of the time.
+            { bool[] look = new bool[skin.Length]; for (int i = 0; i < skin.Length; i++) if (held[i] && !over[i]) { look[i] = true; for (int k = skinSheet.Start[i]; k < skinSheet.Start[i + 1]; k++) look[skinSheet.Next[k]] = true; }
+              List<int> l = new List<int>(); for (int i = 0; i < skin.Length; i++) if (look[i] && !over[i]) l.Add(i); covered = l.ToArray(); }
 
             // Cloth points over a skin face: skin faces are often larger than the cloth's.
             Vector3[] clothNormal = Normals(cloth, clothTri, clothFaces, clothOut); Faces under = new Faces(skin, skinTri, parts); r.Clear(); f.Clear(); uv.Clear(); sd.Clear();
@@ -147,11 +153,13 @@ namespace StudioSoftBody
             for (int i = 0; i < n; i++) { a[i] = tri[f[i]]; b[i] = tri[f[i] + 1]; c[i] = tri[f[i] + 2]; u[i] = uv[i].x; v[i] = uv[i].y; }
         }
         // The cloth's faces as they are now, in a grid.
-        const float Side = .015f, Grow = .0003f; const int MostCells = 60000;
+        const float Grow = .0003f; internal static float Side = .015f; const int MostCells = 60000;
         float ox, oy, oz; int gx, gy, gz; int[] cellStart = new int[1], cellFace = new int[0]; int[] lo, hi; Face[] fc; bool posed;
-        struct Face { internal float X, Y, Z, NX, NY, NZ, D, UX, UY, UZ, UD, VX, VY, VZ, VD; } // plane, and the two edge coordinates as planes
-        void Make() { int n = outward.Length; lo = new int[n * 3]; hi = new int[n * 3]; fc = new Face[n]; }
-        internal void Pose(Vector3[] cloth)
+        struct Face { internal float NX, NY, NZ, D, UX, UY, UZ, UD, VX, VY, VZ, VD; } // plane, and the two edge coordinates as planes
+        void Make() { int n = outward.Length; lo = new int[n * 3]; hi = new int[n * 3]; fc = new Face[n]; many = new int[n]; }
+        int[] many; readonly int[][] cellsOf = new int[C2HostParallel.MaxChunks][]; Vector3[] poseCloth; C2WorkerPool.Body poseRows; // the cells each face passes through, in face order
+        // spread: over several threads (never from inside another such loop); the same grid.
+        internal void Pose(Vector3[] cloth, bool spread = false)
         {
             posed = false; float x0 = float.MaxValue, y0 = x0, z0 = x0, x1 = -x0, y1 = x1, z1 = x1; int n = outward.Length;
             for (int i = 0; i < sheet.Skin.Length; i++)
@@ -160,41 +168,46 @@ namespace StudioSoftBody
             ox = x0 - Grow; oy = y0 - Grow; oz = z0 - Grow; gx = (int)((x1 + Grow - ox) / Side) + 1; gy = (int)((y1 + Grow - oy) / Side) + 1; gz = (int)((z1 + Grow - oz) / Side) + 1;
             int cells = gx * gy * gz; if (cells > MostCells) return;
             if (cellStart.Length < cells + 1) cellStart = new int[cells + 1]; else Array.Clear(cellStart, 0, cells + 1);
-            for (int f = 0; f < n; f++)
-            {
-                Vector3 A = cloth[tri[f * 3]], B = cloth[tri[f * 3 + 1]], C = cloth[tri[f * 3 + 2]]; int q = f * 3;
-                float e1x = B.x - A.x, e1y = B.y - A.y, e1z = B.z - A.z, e2x = C.x - A.x, e2y = C.y - A.y, e2z = C.z - A.z;
-                float nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x, l = nx * nx + ny * ny + nz * nz;
-                if (!(l > 1e-20f)) { lo[q] = 1; hi[q] = 0; continue; }
-                Face e; e.X = A.x; e.Y = A.y; e.Z = A.z; float k = outward[f] / Mathf.Sqrt(l); e.NX = nx * k; e.NY = ny * k; e.NZ = nz * k; e.D = e.NX * A.x + e.NY * A.y + e.NZ * A.z; k = 1f / l;
-                e.UX = (e2y * nz - e2z * ny) * k; e.UY = (e2z * nx - e2x * nz) * k; e.UZ = (e2x * ny - e2y * nx) * k; e.UD = e.UX * A.x + e.UY * A.y + e.UZ * A.z;
-                e.VX = (ny * e1z - nz * e1y) * k; e.VY = (nz * e1x - nx * e1z) * k; e.VZ = (nx * e1y - ny * e1x) * k; e.VD = e.VX * A.x + e.VY * A.y + e.VZ * A.z; fc[f] = e;
-                Span1(A.x, B.x, C.x, ox, gx, out lo[q], out hi[q]); Span1(A.y, B.y, C.y, oy, gy, out lo[q + 1], out hi[q + 1]); Span1(A.z, B.z, C.z, oz, gz, out lo[q + 2], out hi[q + 2]);
-            }
-            for (int f = 0; f < n; f++) Fill(f, false);
+            if (poseRows == null) poseRows = PoseRows; int chunks = spread ? C2HostParallel.ChunkCount(n) : 1;
+            poseCloth = cloth; try { C2HostParallel.For(n, chunks, poseRows); } finally { poseCloth = null; }
+            for (int k = 0; k < chunks; k++)
+            { int[] list = cellsOf[k]; int end = 0; for (int f = (int)((long)n * k / chunks), last = (int)((long)n * (k + 1) / chunks); f < last; f++) end += many[f]; for (int i = 0; i < end; i++) cellStart[list[i]]++; }
             int sum = 0; for (int c = 0; c <= cells; c++) { int m = cellStart[c]; cellStart[c] = sum; sum += m; }
             if (cellFace.Length < sum) cellFace = new int[sum + sum / 4];
-            for (int f = 0; f < n; f++) Fill(f, true);
+            for (int k = 0; k < chunks; k++)
+            { int[] list = cellsOf[k]; int i = 0; for (int f = (int)((long)n * k / chunks), last = (int)((long)n * (k + 1) / chunks); f < last; f++) for (int end = i + many[f]; i < end; i++) cellFace[cellStart[list[i]]++] = f; }
             for (int c = cells; c > 0; c--) cellStart[c] = cellStart[c - 1]; cellStart[0] = 0; posed = true;
+        }
+        void PoseRows(int start, int end, int chunk)
+        {
+            Vector3[] cloth = poseCloth; int[] list = cellsOf[chunk]; int used = 0; if (list == null) cellsOf[chunk] = list = new int[4096]; float half = Side * .5f + Grow;
+            for (int f = start; f < end; f++)
+            {
+                int q = f * 3, a = tri[q], b = tri[q + 1], c = tri[q + 2]; many[f] = 0;
+                float ax = cloth[a].x, ay = cloth[a].y, az = cloth[a].z, bx = cloth[b].x, by = cloth[b].y, bz = cloth[b].z, cx = cloth[c].x, cy = cloth[c].y, cz = cloth[c].z;
+                float e1x = bx - ax, e1y = by - ay, e1z = bz - az, e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+                float nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x, l = nx * nx + ny * ny + nz * nz;
+                if (!(l > 1e-20f)) { lo[q] = 1; hi[q] = 0; continue; }
+                Span1(ax, bx, cx, ox, gx, out lo[q], out hi[q]); Span1(ay, by, cy, oy, gy, out lo[q + 1], out hi[q + 1]); Span1(az, bz, cz, oz, gz, out lo[q + 2], out hi[q + 2]);
+                int x0 = lo[q], x1 = hi[q], y0 = lo[q + 1], y1 = hi[q + 1], z0 = lo[q + 2], z1 = hi[q + 2]; if (x0 > x1 || y0 > y1 || z0 > z1) continue; // off the grid: no point looks at it
+                float k = outward[f] / (float)Math.Sqrt(l), NX = nx * k, NY = ny * k, NZ = nz * k, D = NX * ax + NY * ay + NZ * az; fc[f].NX = NX; fc[f].NY = NY; fc[f].NZ = NZ; fc[f].D = D; k = 1f / l;
+                float ux = (e2y * nz - e2z * ny) * k, uy = (e2z * nx - e2x * nz) * k, uz = (e2x * ny - e2y * nx) * k; fc[f].UX = ux; fc[f].UY = uy; fc[f].UZ = uz; fc[f].UD = ux * ax + uy * ay + uz * az;
+                ux = (ny * e1z - nz * e1y) * k; uy = (nz * e1x - nx * e1z) * k; uz = (nx * e1y - ny * e1x) * k; fc[f].VX = ux; fc[f].VY = uy; fc[f].VZ = uz; fc[f].VD = ux * ax + uy * ay + uz * az;
+                // The cells it passes through (its plane within half a cell's diagonal).
+                int room = used + (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1); if (room > list.Length) { Array.Resize(ref list, room * 2); cellsOf[chunk] = list; }
+                float reach = ((NX < 0f ? -NX : NX) + (NY < 0f ? -NY : NY) + (NZ < 0f ? -NZ : NZ)) * half; int first = used;
+                for (int z = z0; z <= z1; z++) for (int y = y0; y <= y1; y++)
+                {
+                    float d = (oy + (y + .5f) * Side) * NY + (oz + (z + .5f) * Side) * NZ - D;
+                    for (int x = x0; x <= x1; x++) { float e = d + (ox + (x + .5f) * Side) * NX; if (e <= reach && e >= -reach) list[used++] = (z * gy + y) * gx + x; }
+                }
+                many[f] = used - first;
+            }
         }
         static void Span1(float a, float b, float c, float o, int cells, out int lo, out int hi)
         {
             float l = a < b ? a : b, h = a < b ? b : a; if (c < l) l = c; if (c > h) h = c; l = (l - Grow - o) / Side; h = (h + Grow - o) / Side;
             if (h < 0f || l >= cells) { lo = 1; hi = 0; return; } lo = l < 0f ? 0 : (int)l; hi = h >= cells ? cells - 1 : (int)h;
-        }
-        // The cells a face passes through (its plane within half a cell's diagonal): counts them, or writes it in.
-        void Fill(int f, bool write)
-        {
-            int q = f * 3; if (lo[q] > hi[q]) return; float nx = fc[f].NX, ny = fc[f].NY, nz = fc[f].NZ, reach = (Math.Abs(nx) + Math.Abs(ny) + Math.Abs(nz)) * (Side * .5f + Grow);
-            for (int z = lo[q + 2]; z <= hi[q + 2]; z++) for (int y = lo[q + 1]; y <= hi[q + 1]; y++)
-            {
-                float d = (oy + (y + .5f) * Side) * ny + (oz + (z + .5f) * Side) * nz - fc[f].D;
-                for (int x = lo[q]; x <= hi[q]; x++)
-                {
-                    if (Math.Abs(d + (ox + (x + .5f) * Side) * nx) > reach) continue;
-                    int c = (z * gy + y) * gx + x; if (write) cellFace[cellStart[c]++] = f; else cellStart[c]++;
-                }
-            }
         }
         static bool Clip(float p, float d, float size, ref float from, ref float to)
         {
@@ -202,23 +215,12 @@ namespace StudioSoftBody
             float a = -p / d, b = (size - p) / d; if (a > b) { float t = a; a = b; b = t; }
             if (a > from) from = a; if (b < to) to = b; return from <= to;
         }
-        void Out1(int i, int at, ref Vector3 p, ref Vector3 n, ref float best, ref bool hit)
-        {
-            Face f = fc[at]; float above = p.x * f.NX + p.y * f.NY + p.z * f.NZ - f.D; if (above <= 0f || above >= best) return;
-            float cos = n.x * f.NX + n.y * f.NY + n.z * f.NZ; if (cos < Facing || above >= best * cos) return; float d = above / cos, x = p.x - n.x * d, y = p.y - n.y * d, z = p.z - n.z * d;
-            float u = x * f.UX + y * f.UY + z * f.UZ - f.UD; if (u < -1e-3f) return; float v = x * f.VX + y * f.VY + z * f.VZ - f.VD; if (v < -1e-3f || u + v > 1.001f) return;
-            if (i >= 0)
-            {
-                at *= 3; Vector3 a = restFace[at], b = restFace[at + 1], c = restFace[at + 2], o = restSkin[i], m = restNormal[i]; float w = 1f - u - v;
-                if ((a.x * w + b.x * u + c.x * v - o.x) * m.x + (a.y * w + b.y * u + c.y * v - o.y) * m.y + (a.z * w + b.z * u + c.z * v - o.z) * m.z < -Inside) return;
-            }
-            best = d; hit = true;
-        }
         // How far behind p (against its normal n) it left the cloth; 0 when it has not.
         // i: the sheet point, whose cloth must have lain outside it at rest (-1: any).
         float Out(int i, Vector3 p, Vector3 n)
         {
-            if (!posed) return 0f; float best = MostPush, dx = -n.x, dy = -n.y, dz = -n.z, px = p.x - ox, py = p.y - oy, pz = p.z - oz, from = 0f, to = MostPush; bool hit = false;
+            if (!posed) return 0f; float look = MostPush; float best = look, dx = -n.x, dy = -n.y, dz = -n.z, px = p.x - ox, py = p.y - oy, pz = p.z - oz, from = 0f, to = look; bool hit = false;
+            float wx = p.x, wy = p.y, wz = p.z, nx = n.x, ny = n.y, nz = n.z; Face[] faces = fc; int[] start = cellStart, list = cellFace;
             if (!Clip(px, dx, gx * Side, ref from, ref to) || !Clip(py, dy, gy * Side, ref from, ref to) || !Clip(pz, dz, gz * Side, ref from, ref to)) return 0f;
             int x = Math.Min(gx - 1, Math.Max(0, (int)((px + dx * from) / Side))), y = Math.Min(gy - 1, Math.Max(0, (int)((py + dy * from) / Side))), z = Math.Min(gz - 1, Math.Max(0, (int)((pz + dz * from) / Side)));
             float stepX = dx != 0f ? Side / Math.Abs(dx) : 1e9f, stepY = dy != 0f ? Side / Math.Abs(dy) : 1e9f, stepZ = dz != 0f ? Side / Math.Abs(dz) : 1e9f;
@@ -226,9 +228,18 @@ namespace StudioSoftBody
             while (true)
             {
                 int c = (z * gy + y) * gx + x;
-                for (int k = cellStart[c]; k < cellStart[c + 1]; k++)
+                for (int k = start[c], last = start[c + 1]; k < last; k++)
                 {
-                    Out1(i, cellFace[k], ref p, ref n, ref best, ref hit);
+                    int f = list[k]; float NX = faces[f].NX, NY = faces[f].NY, NZ = faces[f].NZ, above = wx * NX + wy * NY + wz * NZ - faces[f].D; if (above <= 0f || above >= best) continue;
+                    float cos = nx * NX + ny * NY + nz * NZ; if (cos < Facing || above >= best * cos) continue; float d = above / cos, hx = wx - nx * d, hy = wy - ny * d, hz = wz - nz * d;
+                    float u = hx * faces[f].UX + hy * faces[f].UY + hz * faces[f].UZ - faces[f].UD; if (u < -1e-3f) continue; float v = hx * faces[f].VX + hy * faces[f].VY + hz * faces[f].VZ - faces[f].VD; if (v < -1e-3f || u + v > 1.001f) continue;
+                    if (i >= 0)
+                    {   // it must have lain outside this point at rest
+                        int q = f * 3; float w = 1f - u - v;
+                        if ((restFace[q].x * w + restFace[q + 1].x * u + restFace[q + 2].x * v - restSkin[i].x) * restNormal[i].x + (restFace[q].y * w + restFace[q + 1].y * u + restFace[q + 2].y * v - restSkin[i].y) * restNormal[i].y +
+                            (restFace[q].z * w + restFace[q + 1].z * u + restFace[q + 2].z * v - restSkin[i].z) * restNormal[i].z < -Inside) continue;
+                    }
+                    best = d; hit = true;
                 }
                 float at;
                 if (nextX <= nextY && nextX <= nextZ) { at = nextX; nextX += stepX; x += dx > 0f ? 1 : -1; if (x < 0 || x >= gx) break; }
@@ -239,12 +250,15 @@ namespace StudioSoftBody
             return hit ? best : 0f;
         }
 
-        C2WorkerPool.Body rows;
+        C2WorkerPool.Body rows; int[] covered;
+#if TESTVER
+        internal int Covered { get { return covered.Length; } }
+#endif
         void HoldRows(int start, int end, int chunk)
         {
-            for (int i = start; i < end; i++)
+            for (int c = start; c < end; c++)
             {
-                if (over[i]) continue; Vector3 n = sheet.Normal[i], p = sheet.Skin[i]; float at = Clear - sheet.Depth[i]; p.x += n.x * at; p.y += n.y * at; p.z += n.z * at;
+                int i = covered[c]; Vector3 n = sheet.Normal[i], p = sheet.Skin[i]; float at = Clear - sheet.Depth[i]; p.x += n.x * at; p.y += n.y * at; p.z += n.z * at;
                 float d = Out(i, p, n); if (already[i] > 0f) d -= already[i] + Clear; if (d > 0f) sheet.Need(i, sheet.Depth[i] + d);
             }
         }
@@ -252,7 +266,7 @@ namespace StudioSoftBody
         internal void Hold(Vector3[] cloth)
         {
             if (!posed) return; if (rows == null) rows = HoldRows;
-            C2HostParallel.For(over.Length, C2HostParallel.ChunkCount(over.Length), rows);
+            C2HostParallel.For(covered.Length, C2HostParallel.ChunkCount(covered.Length), rows);
             Vector3[] skin = sheet.Skin, normal = sheet.Normal; float[] depth = sheet.Depth;
             for (int i = 0; i < point.Length; i++)
             {

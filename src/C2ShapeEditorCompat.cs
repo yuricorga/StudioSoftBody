@@ -13,14 +13,18 @@ namespace StudioSoftBody
     // mesh again once nothing holds the renderer.
     internal static class C2MeshOwnership
     {
-        internal sealed class Entry { internal SkinnedMeshRenderer Skin; internal Mesh Clone, Original; }
+        internal sealed class Entry { internal Mesh Clone, Original; }
         static readonly Dictionary<int, Entry> shown = new Dictionary<int, Entry>();
         static readonly Dictionary<int, float> heldUntil = new Dictionary<int, float>();
         internal static Func<SkinnedMeshRenderer, bool> EditedElsewhere;
 
         internal static void Show(SkinnedMeshRenderer skin, Mesh clone, Mesh original)
         {
-            shown[skin.GetInstanceID()] = new Entry { Skin = skin, Clone = clone, Original = original };
+            int id = skin.GetInstanceID(); gone.Clear();
+            foreach (KeyValuePair<int, Made> each in made) if (each.Value.Skin == null) gone.Add(each.Key);
+            foreach (int old in gone) made.Remove(old);
+            made[id] = new Made { Skin = skin, Name = clone.name, Original = original };
+            shown[id] = new Entry { Clone = clone, Original = original };
             SetMesh(skin, clone);
         }
         // Puts the original back if the clone is still shown, and forgets the clone.
@@ -30,6 +34,58 @@ namespace StudioSoftBody
             Entry e; int id = skin.GetInstanceID();
             if (shown.TryGetValue(id, out e) && ReferenceEquals(e.Clone, clone)) shown.Remove(id);
             if (skin != null && clone != null && skin.sharedMesh == clone) SetMesh(skin, original);
+            else Repair(skin);
+        }
+        // PregnancyPlus (every time it adds its shape) and Material Editor (normals) replace the shown
+        // mesh with a copy of it. Taken while our clone is shown, that copy has our dents for a rest
+        // shape, and the body is not recognised again. It gets the original's shape back; what they
+        // added to it stays.
+        sealed class Made { internal SkinnedMeshRenderer Skin; internal string Name; internal Mesh Original; }
+        static readonly Dictionary<int, Made> made = new Dictionary<int, Made>(); static readonly List<int> gone = new List<int>();
+        internal static void Repair(SkinnedMeshRenderer skin)
+        {
+            Made m; Mesh copy = skin != null ? skin.sharedMesh : null;
+            if (copy == null || !made.TryGetValue(skin.GetInstanceID(), out m) || m.Original == null || copy == m.Original ||
+                !copy.name.StartsWith(m.Name + "(Clone)", StringComparison.Ordinal)) return;
+            if (!copy.isReadable || !m.Original.isReadable || copy.vertexCount < m.Original.vertexCount) { SetMesh(skin, m.Original); return; }
+            if (copy.vertexCount > m.Original.vertexCount) { Coarse(skin, copy, m.Original); return; }
+            copy.vertices = m.Original.vertices; copy.normals = m.Original.normals; copy.tangents = m.Original.tangents;
+            copy.bounds = m.Original.bounds; copy.name = m.Original.name;
+        }
+        // A copy with finer skin: the original, with the shapes others added to the copy. The finer mesh
+        // keeps the original's vertices first. PregnancyPlus writes the vertex count into the name of
+        // its shape: the finer one is the same belly made anew, so it takes the place of the old one
+        // (side by side they would both show).
+        static void Coarse(SkinnedMeshRenderer skin, Mesh copy, Mesh original)
+        {
+            int n = original.vertexCount, all = copy.vertexCount; string there = "_" + all + "_", here = "_" + n + "_";
+            Dictionary<string, int> added = new Dictionary<string, int>(); Dictionary<string, float> weights = new Dictionary<string, float>();
+            for (int i = 0; i < copy.blendShapeCount; i++)
+            {
+                string name = copy.GetBlendShapeName(i), fits = name.Replace(there, here); float w = skin.GetBlendShapeWeight(i);
+                if (fits != name || original.GetBlendShapeIndex(name) < 0) { added[fits] = i; weights[fits] = w; }
+                else if (!added.ContainsKey(name)) weights[name] = w;
+            }
+            Mesh mesh = original;
+            if (added.Count > 0)
+            {
+                mesh = UnityEngine.Object.Instantiate(original) as Mesh; mesh.name = original.name; mesh.ClearBlendShapes();
+                for (int i = 0; i < original.blendShapeCount; i++)
+                { string name = original.GetBlendShapeName(i); int at; if (added.TryGetValue(name, out at)) { Frames(mesh, copy, at, name); added.Remove(name); } else Frames(mesh, original, i, name); }
+                foreach (KeyValuePair<string, int> each in added) Frames(mesh, copy, each.Value, each.Key);
+            }
+            skin.sharedMesh = mesh;
+            for (int i = 0; i < mesh.blendShapeCount; i++) { float w; if (weights.TryGetValue(mesh.GetBlendShapeName(i), out w)) skin.SetBlendShapeWeight(i, w); }
+        }
+        static void Frames(Mesh to, Mesh from, int shape, string name)
+        {
+            int n = to.vertexCount, all = from.vertexCount; Vector3[] v = new Vector3[all], u = new Vector3[all], t = new Vector3[all];
+            for (int f = 0; f < from.GetBlendShapeFrameCount(shape); f++)
+            {
+                from.GetBlendShapeFrameVertices(shape, f, v, u, t);
+                Vector3[] a = v, b = u, c = t; if (all != n) { a = new Vector3[n]; b = new Vector3[n]; c = new Vector3[n]; Array.Copy(v, a, n); Array.Copy(u, b, n); Array.Copy(t, c, n); }
+                to.AddBlendShapeFrame(name, from.GetBlendShapeFrameWeight(shape, f), a, b, c);
+            }
         }
         internal static bool Showing(SkinnedMeshRenderer skin, out Entry entry)
         {

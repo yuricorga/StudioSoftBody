@@ -57,12 +57,26 @@ namespace StudioSoftBody
             for (int c = 0; c < cells; ++c) cellStart[c + 1] += cellStart[c];
             if (order.Length < srcCount) { order = new int[src.Length]; keys = new float[src.Length]; }
             for (int k = 0; k < srcCount; ++k) { order[k] = k; keys[k] = -push[k * 4 + 3]; }
-            Array.Sort(keys, order, 0, srcCount);
+            Sort(keys, order, 0, srcCount - 1);
             for (int o = 0; o < srcCount; ++o) { int k = order[o], c = Cell(tissue, src[k]); cellItems[cellStart[c] + fill[c]++] = k; }
 
             this.tissue = tissue; this.output = output; this.share = share;
             if (pullBody == null) pullBody = PullRows;
             if (Pool != null) Pool.For(rows.Length, 256, pullBody); else pullBody(0, rows.Length, 0);
+        }
+        // Array.Sort wraps every number it compares in an object in the game's Mono: 20 KB a step.
+        static void Sort(float[] key, int[] item, int from, int to)
+        {
+            while (from < to)
+            {
+                float pivot = key[(from + to) >> 1]; int i = from, j = to;
+                while (i <= j)
+                {
+                    while (key[i] < pivot) ++i; while (key[j] > pivot) --j; if (i > j) break;
+                    float k = key[i]; key[i] = key[j]; key[j] = k; int n = item[i]; item[i++] = item[j]; item[j--] = n;
+                }
+                if (j - from < to - i) { Sort(key, item, from, j); from = i; } else { Sort(key, item, i, to); to = j; }
+            }
         }
         internal C2WorkerPool Pool; C2WorkerPool.Body pullBody; float[] tissue, output; float share; int[] order = new int[0]; float[] keys = new float[0];
         // Each row writes only itself and reads its sources' pushes, taken before: any split gives the same.

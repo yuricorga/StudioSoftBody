@@ -1,11 +1,37 @@
-# Studio Soft Body 0.4.12 (prototype test build)
+# Studio Soft Body 0.4.13 (prototype test build)
 
-Soft, physically simulated breasts for **Koikatsu CharaStudio**. Hands, other
-characters, Studio items and the other breast press, squeeze and dent the skin, and the
-tissue keeps its volume. Her own bra and top dent along with the skin.
+Soft, physically simulated breasts, butt and thighs for **Koikatsu CharaStudio**, and skirts
+that hang like cloth. Hands, other characters and Studio items press, squeeze and dent the
+skin, and the tissue keeps its volume. Her own clothes move along with it.
 
 This is a **prototype test build**. Please report what looks wrong (see the end of this
 file), especially together with other body, shader, overlay and clothing mods.
+
+### New in 0.4.13
+
+- **Soft butt and soft thighs** (new Butt and Thighs tabs, off by default): hands and items
+  press into them, and they jiggle when she moves or is slapped. Shorts, stockings and
+  other clothes there move with the skin.
+- **Skirts lie on her** (Look tab, off by default): skirts and dresses hang like cloth. They
+  rest on her hips and thighs, on the ground and on furniture, and hands, arms, bodies and
+  items push them. Layered skirts, long skirts and one-piece dresses too.
+- **A short tutorial** shows the panel and what is new. It opens by itself the first time Studio
+  starts with this version. You can skip it, and see it again with Tools > Show tutorial.
+- **Choose what is simulated:** breasts, butt and thighs each have their own switch, at the top
+  of their own tab. What is off costs almost nothing.
+- **Much less CPU:** in tests the breast physics needs about a third of what 0.4.12 did while
+  she moves, and almost nothing in a completely still pose (animation and breathing off).
+  Keeping clothes on the skin costs much less too.
+- **Fewer freezes:** the plugin leaves much less memory for the game to clean up, which could
+  stop Studio for half a second.
+- Big rooms and floors that touch her no longer slow the simulation down.
+- The soft body now follows poses that other plugins add late in the frame (tested with an
+  animation plugin that moves the bones itself).
+- Fixed: some clothes never followed the skin because their files name bones the game doesn't
+  have (some thigh-highs and parts of sailor tops).
+- The **Feel** tab is now called **Breasts**.
+- **Detailed fingers** is under maintenance: it is off and can't be turned on in this version. It
+  comes back in a later update.
 
 ### New in 0.4.12
 
@@ -24,20 +50,6 @@ file), especially together with other body, shader, overlay and clothing mods.
 - Fixed: a short freeze about every ten seconds, gloves stretching into spikes near the
   breasts, double-sided tops flickering, and clothes that stayed behind on outfits with many
   pieces (such as a half-open bra).
-
-### New in 0.4.11
-
-- **Detailed fingers** (Contact tab, off by default): other characters' fingers touch with
-  their real shape, and the skin rises between and around them. Works on the normal body mesh.
-- **A lifted breast comes up whole** and keeps its round shape. **Lift as one piece** (Feel
-  tab) makes it stronger.
-- **Nipple hardness** (Feel tab), and nipples now press, bend and sink as one piece.
-- **Collision switches** for bodies, hands and environment (Contact tab), per character.
-- **Hide what is behind** (Tools tab, Inspection): draws only the lines you could see.
-- **Skin detail** is now Body mesh, x2 or x4. The global setting starts at Body mesh again; a
-  scene's own x4 or x16 is read as x4.
-- Fixed: hands and items pushing a breast through the chest, folds on a pressed nipple, and
-  belly skin pulled up under a lifted breast.
 
 Older versions: <https://github.com/yuricorga/StudioSoftBody/releases>
 
@@ -103,12 +115,12 @@ Delete:
   | ❌ No | The game's Default (censored) body, the Outlined Slit bodies, and the EV bodies (Gardevoir, Muscle) |
 
   For a body that isn't supported, the soft body doesn't start. She keeps her normal
-  breasts and nothing breaks. Other uncensors not in this list work if their breast
+  body and nothing breaks. Other uncensors not in this list work if their breast
   area is the standard one. Body shape sliders, breast size and skin colour don't
   matter. **UncensorSelector** must be installed for any uncensor body. BetterRepack
   already includes it.
-- **Windows 64-bit and a reasonable CPU.** The simulation runs on the CPU (480
-  substeps per second, two threads, one per breast). No GPU or CUDA is needed.
+- **Windows 64-bit and a reasonable CPU.** The simulation runs on the CPU, on several threads,
+  and on more of them with the butt and thighs on. No CUDA is needed.
 
 ### Soft requirements (help, but not needed)
 
@@ -128,7 +140,7 @@ Not needed: Python, CUDA, Blender, VNGE.
 
 1. Open CharaStudio and load or create a scene with a female character.
 2. Press **F9**, or click the soft-ball button on Studio's left toolbar, to show the
-   Studio Soft Body panel. It starts closed every time Studio starts. Drag its title to
+   Studio Soft Body panel. Except for the tutorial, it starts closed every time. Drag its title to
    move it and its edges to resize it; it only takes the mouse while the pointer is over it.
 3. Select the character in Studio's workspace, then turn on **Soft body** in the panel.
    Two characters can be on at once.
@@ -136,6 +148,9 @@ Not needed: Python, CUDA, Blender, VNGE.
      turn it on again. The character's own settings are saved in the scene.
 4. Touch the breasts with the character's own or another character's hands, another body, a
    penis, or a Studio item. Pose, drag or animate them into contact.
+   - For the butt and thighs, first turn on **Soft butt** or **Soft thighs** on their tabs.
+   - For skirts, turn on **Skirts lie on her** on the Look tab.
+   - If you only want the butt, thighs or skirts, turn off **Soft breasts** on the Breasts tab.
 5. Turn **Soft body** off to give back the original mesh. Global → **•••** → **Turn all off**
    does it for everyone.
 
@@ -151,11 +166,12 @@ Not needed: Python, CUDA, Blender, VNGE.
 
 ### The panel
 
-- **Feel:** only when touched or always, softness, movement and weight.
-- **Contact:** what can touch the breasts, hands, items, mouth suction, left and
+- **Breasts:** on or off, only when touched or always, softness, movement and weight.
+- **Butt** and **Thighs:** on or off, how firm they are, and how they jiggle.
+- **Contact:** what can touch the soft skin and the skirt, hands, items, mouth suction, left and
   right breast; on Global also what counts
   for the whole scene (mouth shapes, characters as simple shapes).
-- **Look:** skin detail, smooth dents, clothes, small breast volume.
+- **Look:** skin detail, smooth dents, clothes, skirts, small breast volume.
 - **Paint:** make parts of the breast softer or firmer than the Elasticity slider, for one
   character or (on Global) the map shared by everyone without their own. The breast is coloured:
   blue softer, red firmer. Hold the left button on it to paint with Softer, Firmer, Smooth, Erase
@@ -168,7 +184,13 @@ Not needed: Python, CUDA, Blender, VNGE.
 - **Capsules:** the shapes a character touches the breasts with. Show them, choose one, and
   move, thicken, flatten or switch it off. Changes are kept for that character in every scene;
   sets can be saved by name and loaded on others.
-- **Tools:** panel background, inspection, the shared map's file, and status.
+- **Tools:** the tutorial, panel background, inspection, the shared map's file, and status.
+  Inspection pauses the soft body or moves it one step at a time, and draws what it works with:
+  the simulated parts (cyan: breasts, butt and thighs; blue: skirt), the points that hold them
+  (yellow), and what they can touch (pink: hands and bodies, pale while too far away; green: items
+  and rooms; red: mouths). On the Global tab it shows every character with the soft body on, on a
+  character's tab only that one. The cyan net is the physics, not the skin: under a deep press it
+  can lie above the dent.
 - **Every number** has a slider and a box to type the exact value: press Enter or click
   elsewhere to apply it, Esc to cancel.
 - **Help:** hover a setting, or click **?** at the top to show the help under every setting.
@@ -177,14 +199,21 @@ Not needed: Python, CUDA, Blender, VNGE.
 
 | Setting | Default | Meaning |
 |---|---|---|
+| Soft breasts | on | The breasts are soft. Off: they keep the shape and movement the game and other plugins give them, and cost almost nothing; butt, thighs and skirts can still be on |
 | Simulate | Only when touched | The breasts are simulated only while something touches them, and then they only deform. Always: also weight, sway and bounce (costs more) |
 | Nipple hardness | 0.5 | How firm the nipples are under a finger. 0: they flatten to about 60% of their height. 1: they hardly flatten and press into the breast instead |
 | Lift as one piece | 0 | How strongly a lifted or pulled breast comes along whole. 0 is the normal lift, 1 is twice as strong. Not for the small breast volume |
 | Dent spread | 0.5 | How far the skin around a press is pulled in with it. 0: a sharp mark where the finger touches. Higher: a soft dip around every finger |
 | Nipple pull | 0.3 | How much of the skin around a nipple goes in with it when it is pushed. 1 is as before 0.4.12 |
-| Body / Hand / Environment collisions | on | What touches this character's breasts: other bodies and her own arms; hands and fingers; Studio items and scenery |
-| Detailed fingers | off | Other characters' fingers touch with their real mesh shape; palms stay simple. Costs more |
-| Clothes follow the skin | on | The top, the bra and accessories worn on the chest move with the skin and stay over it; off leaves them native |
+| Soft butt / Soft thighs | off | They dent when touched and jiggle when she moves. They share one simulation beside the breasts, and cost more CPU |
+| Firmness, Shape hold (Butt, Thighs) | 4, 2 | How firm the flesh is to the touch, and how strongly it goes back to its shape. Higher also jiggles less |
+| Jiggle, Speed, Settling, Ripple | 1 (Jiggle) | How far they swing, how fast, how soon it stops, and how much the motion runs through as a wave. Jiggle 0 turns it off |
+| Jiggle reach (Thighs) | 0.6 | How far down the thighs the jiggle goes. It always fades out before the knee |
+| Jiggle from touch | 0.6 | How much a press, a slap or a hand letting go sets them swinging |
+| Body / Hand / Environment collisions | on | What touches this character's soft skin and skirt: other bodies and her own arms; hands and fingers; Studio items, the ground and scenery |
+| Detailed fingers | off | Under maintenance: can't be turned on in this version |
+| Clothes follow the skin | on | The top, the bra and accessories worn on the chest move with the skin and stay over it. So do clothes over the butt and thighs while those are soft. Off leaves them native |
+| Skirts lie on her | off | Skirts hang like cloth. Off: the game's own skirt. Needs Clothes follow the skin. A skirt posed by hand (FK) is left alone |
 | Press against each other | on | Left and right breast meet instead of overlapping. Paused while two characters are on, because it costs performance and can make the breasts shake; the panel lets you use it anyway |
 | Item grip | 0.1 | How much firmly pressed skin sticks to an item |
 | Hands reach the breasts | on | Removes hand and arm bone-physics colliders (KK_Colliders) from the breast bones while the soft body is on, so hands touch the skin instead of pushing the breast away |
@@ -208,13 +237,20 @@ restart Studio after changing them:
 
 ### Known limitations
 
-- Breasts only, on the supported bodies (see the hard requirements).
-- Only tops, bras and accessories worn on the chest follow the skin, and only within about
-  3.5 cm of it. Loose cloth further away keeps its native shape.
+- Breasts, butt and thighs only, on the supported bodies (see the hard requirements).
+- Clothes follow the skin only within about 3.5 cm of it. Loose cloth further away keeps its
+  native shape. Skirts are the exception. Gloves and sleeves don't follow.
+- Skirts: in very fast moves a little of the layer below can show for a moment, and after a pose
+  switch the skirt can need a frame or two to fall into place. Studio pauses briefly when a
+  skirt goes on, up to about 0.4 s for layered ones.
+- Butt and thighs: skin can show through at a few points in strong jiggles, and a hand or
+  item pushed in very deep leaves steep edges.
 - Very hard presses on a tight top or bra can still show small spots of skin.
 - A bra can come through a top worn over it.
-- Clothes that follow the breasts cost some FPS, more with several layers.
-- Detailed fingers work for male hands only for now.
+- Clothes that follow the skin cost some FPS, more with several layers, and so do soft butt and
+  thighs.
+- Two characters standing inside each other (about 20 cm apart) can make the soft body stop
+  updating until they move apart.
 - Gravity (with Simulate: Always) makes almost no visible difference.
 - Fast movement between two characters can still clip briefly.
 - Very fast slides over the breast can still make small spots of skin jump.
@@ -230,6 +266,6 @@ restart Studio after changing them:
 
 Please include:
 - `<game>\BepInEx\LogOutput.log` (from the session with the problem)
-- A screenshot, and what was touching the breasts (hand, item, other character)
+- A screenshot, and what was touching her (hand, item, other character)
 - Which uncensor or body the character uses, if you know
-- Whether she was clothed, and which clothes
+- Whether she was clothed, and the names of the clothes (for skirts especially)

@@ -1,22 +1,50 @@
 # Studio Soft Body
 
-Real-time soft-body breast physics for **Koikatsu CharaStudio** (BepInEx plugin).
+Soft **butt, thighs and breasts**, and **skirts that hang like real cloth**, for **Koikatsu
+CharaStudio** (BepInEx plugin).
 
-Hands, mouths, other characters, Studio items and the other breast press, squeeze and dent
-the skin. The tissue keeps its volume, and her own bra and top dent along with it. By
-default the simulation sleeps when nothing touches the breasts, and the game's own breast
-physics, or those of a bone-physics plugin, are shown unchanged.
+Hands, mouths, other characters and Studio items press, squeeze and dent the skin. The tissue
+keeps its volume and jiggles, skirts lie on her instead of floating around her legs, and her
+other clothes move along with the skin. You choose which parts are simulated.
 
-> **Status: prototype test build (0.4.12).** New in this version: breasts stay under tops and
-> bras, a new paint mode with colours on the skin, collision shapes you can see and edit, and
-> faster physics. The history of every version is in [docs/DEVLOG.md](docs/DEVLOG.md). Bug reports with screenshots and
-> `BepInEx\LogOutput.log` are very welcome, especially with other body, shader and
-> clothing mods.
+> **Status: prototype test build (0.4.13).** The history of every version is in
+> [docs/DEVLOG.md](docs/DEVLOG.md). Bug reports with screenshots and `BepInEx\LogOutput.log` are
+> very welcome, especially with other body, shader and clothing mods.
+
+## New in 0.4.13
+
+- **Soft butt.** Hands and items press into it, it jiggles when she moves or lands, and a slap
+  sends a wave through it.
+- **Soft thighs.** The same for the thighs: strongest at the top, fading out before the knee.
+- **Skirts as cloth.** Skirts and dresses lie on her skin, on the ground and on furniture, and
+  hands, arms, bodies and items push them. Long skirts, layered skirts and one-piece dresses too.
+- **Much less CPU** for the breast physics: about a third of 0.4.12 in tests while she moves.
+- A short **tutorial** in Studio, and an on/off switch for every part.
+
+Butt, thighs and skirts start switched off, because they cost extra CPU. Turn on **Soft butt** and
+**Soft thighs** at the top of their tabs, and **Skirts lie on her** on the Look tab.
 
 ## What it does
 
-- **Hands** press, grab, pinch, lift and twist the breasts: her own hands and arms, or
-  another character's.
+**Butt and thighs**
+
+- **Dent** under hands, other bodies and Studio items, and go back to their shape.
+- **Jiggle** when she walks, turns, lands or is slapped.
+- **A tab each,** with sliders for firmness, jiggle, speed, ripple and how far down the thighs it goes.
+- **Shorts, stockings and other clothes** there move with the skin.
+
+**Skirts and dresses**
+
+- **Lie on her** hips and thighs and fall between her legs, when she stands, walks, squats, sits
+  or dances.
+- **Rest on the ground,** on furniture and against walls. A long skirt spreads out when she kneels.
+- **Hands, arms, bodies and items** push them.
+- **Layered skirts** keep the petticoat under the top layer, also when both are one mesh.
+
+**Breasts**
+
+- **Hands** press, grab, pinch, lift and twist them: her own hands and arms, or another
+  character's.
 - **Two soft characters** press breast to breast, and both sides dent.
 - **Mouths** touch with their real shape, following the expression, and can suck the skin in.
 - **Firm nipples** press, bend and sink as one piece, as firm as you set them, and stretch
@@ -25,13 +53,19 @@ physics, or those of a bone-physics plugin, are shown unchanged.
 - **Studio items, penises and penis accessories** press and lift, also between the breasts.
 - **Tops, bras and chest accessories** follow the skin. The breasts do not come out through them.
 - **Paint** parts of the breast softer or firmer, with the colours shown on the skin.
-- **Collision shapes** of every character can be shown and edited.
-- **Settings per character,** saved with the scene. What you don't change on a character
-  follows the global settings.
 - **Small breasts** use a lighter volume made for their size.
 - **Finer breast skin** for round dents; overlays, shaders and Material Editor still apply.
-- **Always simulated, if you want:** set *Simulate* to *Always* for weight, sway
-  and bounce as well (costs more CPU).
+- **They sleep** when nothing touches them, and the game's own breast physics, or those of a
+  bone-physics plugin, are shown unchanged. Set *Simulate* to *Always* for weight, sway and
+  bounce as well (costs more CPU).
+
+**For all of it**
+
+- **Choose what is simulated:** breasts, butt, thighs and skirts each have their own switch.
+- **Settings per character,** saved with the scene. What you don't change on a character
+  follows the global settings.
+- **Collision shapes** of every character can be shown and edited, and *Inspection* draws what is
+  simulated and what it can touch.
 
 ## Support
 
@@ -57,9 +91,10 @@ supported bodies, usage and troubleshooting. In short:
 In Studio, press **F9**, select the character, and turn on **Soft body** in the panel.
 
 The panel opens with **F9** or the soft-ball button on Studio's left toolbar; it starts
-closed every time Studio starts. At its top you choose whose settings you change: Global, or
-one character (selecting a character in the workspace does the same). Its tabs are Feel,
-Contact, Look, Paint, Capsules and Tools. Hover a setting for help, or click **?** to read the help
+closed every time Studio starts, except the first time, when a short tutorial opens it
+(Tools > Show tutorial shows it again). At its top you choose whose settings you change: Global, or
+one character (selecting a character in the workspace does the same). Its tabs are Breasts,
+Butt, Thighs, Contact, Look, Paint, Capsules and Tools. Hover a setting for help, or click **?** to read the help
 under each one. The panel and the main settings are explained in
 [docs/INSTALL.md](docs/INSTALL.md#how-to-use).
 
@@ -69,7 +104,18 @@ under each one. The panel and the main settings are explained in
   breast is a tetrahedral volume (1,873 nodes for both breasts, 1,004 for small ones) solved with **XPBD**:
   goal springs to the animated pose, edge and volume constraints, friction contacts, and
   a fixed 480 Hz substep. It runs on two CPU threads, one per breast, inside the game,
-  with about one frame of latency.
+  with about one frame of latency. The inner loops use the vector instructions of the game's
+  own Mono (`src/C2Vectors.cs`, `src/C2SoftLanes.cs`), and a pose that holds still stops
+  being solved.
+- **Butt and thighs.** One more volume beside the breasts, with its own thread
+  (`src/C2LowerBody.cs`). Hands dent it like the breasts; the jiggle swings the flesh on top of
+  her pose (`src/C2LowerJiggle.cs`), and a slap sends waves over it (`src/C2LowerWaves.cs`). Its
+  skin is split finer, because the game's triangles there are 2 to 3 cm wide.
+- **Skirts.** The hanging part of a skirt or dress is simulated as cloth (`src/C2SkirtCloth.cs`)
+  against her drawn skin, hands, items and the surfaces around her (`src/C2SkirtTouch.cs`,
+  `src/C2SkirtGround.cs`). Of several layers, the one that goes all round her is simulated and
+  the others ride on it (`src/C2SkirtRide.cs`); layers sewn into one mesh are told apart first
+  (`src/C2SkirtLayers.cs`). A skirt that ends up on the wrong side of a leg is put on again.
 - **Contacts.** Other characters are simple shapes along their bones (capsules, flat boxes
   with round edges for palms, torso and feet, and a ball fitted to each breast), measured once
   from their skin. Penis accessories and skinned
@@ -164,7 +210,7 @@ files it uses are its BepInEx config, its saved skin tuning, paint maps, capsule
 |---|---|
 | `src/` | Plugin source (C# 5, .NET 3.5 profile of the game) |
 | `src/SBPlugin.cs` | Plugin entry, global settings |
-| `src/SBPanel*.cs` | F9 / toolbar panel: contents, rows, look |
+| `src/SBPanel*.cs` | F9 / toolbar panel: contents, rows, look, tutorial |
 | `src/SBSettings.cs`, `SBScene.cs` | Settings per character, and saving them in the scene |
 | `src/C2FastSoftSolver.cs`, `C2FastSoftBackend.cs` | XPBD solver and its background thread |
 | `src/C2SoftMeshContact*.cs` | Mesh leases, capture, publication to the skin |
@@ -173,8 +219,14 @@ files it uses are its BepInEx config, its saved skin tuning, paint maps, capsule
 | `src/C2BreastSubdivision.cs`, `C2SkinSmooth.cs` | Finer breast skin and smooth dents |
 | `src/C2VolumeFit.cs` | Lays the small volume into a breast |
 | `src/C2SkinEdge.cs`, `C2SurfaceNormals.cs` | Skin around the simulated area, shading of the moved skin |
-| `src/C2GarmentFollow.cs`, `C2ClothWall.cs` | Tops and bras following the skin, and the skin held under them |
+| `src/C2GarmentFollow.cs`, `C2Cloth*.cs` | Clothes following the skin, and the skin held under them |
+| `src/C2Lower*.cs` | Butt and thighs: volume, solver, jiggle, slap waves |
+| `src/C2Skirt*.cs` | Skirts as cloth: layers, contacts, ground |
+| `src/C2Vectors.cs`, `C2SoftLanes.cs`, `C2SkinLanes.cs` | The same loops with vector instructions |
+| `src/C2WorkerPool.cs` | Helper threads that sleep between jobs |
+| `src/C2Timing.cs` | Timers for development, only in the test version |
 | `src/C2MaterialBrush.cs`, `C2PaintMap.cs`, `C2SoftMeshPaint.cs` | Paint mode |
+| `src/C2Inspection.cs`, `C2DeformationOverlay.cs` | Inspection: what is simulated and what it can touch, and drawing it |
 | `src/SBCapsuleEdits.cs`, `SBCapsuleGizmo.cs` | Changes to the collision shapes, and drawing them |
 | `src/SBBuild.cs` | Name and ids of the build; `/p:TestVer=true` makes one that loads next to the released plugin |
 | `src/C2NativeCollisionSnapshot.cs`, `C2BoneCapsules.cs`, `C2CharacterContactMeshes.cs`, `C2FastSdf.cs` | Contact world: items, other characters, mouths |
@@ -185,9 +237,11 @@ files it uses are its BepInEx config, its saved skin tuning, paint maps, capsule
 | `src/breast-source-reference.txt` | Bind positions of the bank's source vertices (embedded in the DLL) |
 | `assets/isotropic10-native-bank.bin` | Prepared breast volume, a checksummed binary data file (embedded in the DLL) |
 | `assets/small-breast-volume.bin` | The lighter volume for small breasts, in the same format |
+| `assets/lower-body-volume.bin` | The volume for the butt and thighs |
+| `assets/Mono.Simd.dll`, `lib/simd/` | Types that let the game's Mono use vector instructions, and their source (embedded in the DLL) |
 | `assets/default.materials.json` | Tested skin tuning (embedded in the DLL) |
 | `StudioSoftBody.csproj` | Build project |
-| `tests/` | Offline harnesses that run the solver on the real bank without Unity |
+| `tests/` | Offline harnesses that run the solver and the cloth without Studio |
 | `docs/` | Player instructions and the development log |
 
 The bank is data, not code: node rest positions, tetrahedra, chest pins, material
@@ -218,6 +272,10 @@ dent should not twitch). Compile it with `tests\HarnessStubs.cs`,
 tests\FingerHarness.exe assets\isotropic10-native-bank.bin <innie.mesh> [depth_m=0.03]
 ```
 
+The `tests/*.sh` scripts (Git Bash) build and run the newer ones, most of them in the game's own
+Mono. Set `KK_GAME_ROOT` first. Some need poses and clothes copied from Studio, which are not
+included here.
+
 The `.mesh` files are a body's bind vertices and triangles exported from the game
 (two int32 counts, then floats and int32 indices); none are included here.
 
@@ -247,10 +305,14 @@ The `.mesh` files are a body's bind vertices and triangles exported from the gam
 - Nipples sliding directly over each other can still jump slightly.
 - Very fast slides over the breast can still make small spots of skin jump.
 - Four fingers pressed over the nipple of a small breast can crease the skin.
-- Only tops, bras and accessories worn on the chest follow the skin, and only within 3.5 cm of it.
+- Clothes follow the skin only within 3.5 cm of it; gloves and sleeves don't.
+- In very fast moves a little of a skirt's lower layer can show, and after a pose switch a skirt can
+  need a frame or two to fall into place.
+- Butt and thighs: in strong jiggles, skin can show through clothes at a few points.
+- Two characters standing inside each other can make the soft body stop updating until they move apart.
 - Very hard presses on a tight top or bra can still show small spots of skin.
 - A bra can come through a top worn over it.
-- Detailed fingers work for male hands only for now.
+- Detailed fingers (real finger shapes) is under maintenance and can't be turned on in 0.4.13.
 - Gravity (with *Simulate: Always*) makes almost no visible difference.
 
 ## License
